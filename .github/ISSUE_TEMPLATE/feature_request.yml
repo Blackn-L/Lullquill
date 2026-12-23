@@ -1,0 +1,72 @@
+name: 功能建议
+description: 为 Lullquill 提出新的功能、交互改进或体验建议。
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你为 Lullquill 提建议。请先阅读 [README](https://github.com/Blackn-L/Lullquill#readme) 的“范围与已知限制”和 [ROADMAP](https://github.com/Blackn-L/Lullquill/blob/main/ROADMAP.md)。
+
+        Lullquill 希望保持安静、轻量、专注基础写作。路线图不承诺时间表；请重点说明你的真实使用场景，而不只是功能名称。
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过已有 Issue 与 ROADMAP，没有找到相同或高度相关的建议。
+          required: true
+        - label: 我理解这是建议，不保证会被实现或排期。
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 建议涉及的方面
+      options:
+        - 编辑与 Markdown 语法
+        - 界面、主题与无障碍
+        - 文件工作流（打开、保存、恢复等）
+        - 导出、打印或分享
+        - 性能与稳定性
+        - 文档、测试或贡献体验
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的问题或使用场景
+      description: 请描述在什么写作任务中感到不便，目前如何绕过或替代。
+      placeholder: "例如：我在修改一份较长的文档时，需要反复滚动寻找某个术语……"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你期望的行为
+      description: 描述希望 Lullquill 如何工作、如何触发、成功或失败时反馈是什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案（可选）
+      description: 是否有其他工具或折中方案可以解决？为什么仍希望内置到 Lullquill？
+
+  - type: textarea
+    id: scope_impact
+    attributes:
+      label: 对现有范围的影响（可选）
+      description: 是否会影响“只提供 GitHub 浅色主题”“纯本地写作”等当前边界？是否愿意帮助实现或测试？
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: 参与意愿（可选）
+      options:
+        - label: 我愿意在方向确认后协助提交实现或测试。

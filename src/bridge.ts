@@ -1,0 +1,115 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open, save } from '@tauri-apps/plugin-dialog';
+
+export interface MarkdownFile {
+  path: string;
+  name: string;
+  content: string;
+}
+
+export const MARKDOWN_EXTENSIONS = ['md', 'markdown', 'mdown', 'mkd', 'txt'];
+
+/** Turn an unknown rejection from invoke/dialog into readable Chinese-friendly text. */
+export function toErrorMessage(error: unknown): string {
+  if (typeof error === 'string') {
+    return error.trim() || '未知错误';
+  }
+  if (error instanceof Error) {
+    return error.message || '未知错误';
+  }
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message.trim()) {
+      return message;
+    }
+  }
+  try {
+    const serialized = JSON.stringify(error);
+    if (serialized) {
+      return serialized;
+    }
+  } catch {
+    // fall through
+  }
+  return '未知错误';
+}
+
+function hasTauriInternals(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * Thin facade over the Rust command contract. In a normal browser every method
+ * rejects with a clear message; the app checks `isTauri` first and shows a
+ * friendly preview-mode notice instead of calling into a missing runtime.
+ */
+export const desktop = {
+  get isTauri(): boolean {
+    return hasTauriInternals();
+  },
+
+  async getStartupFile(): Promise<string | null> {
+    const value = await invoke<string | null>('get_startup_file');
+    return typeof value === 'string' && value.trim() ? value : null;
+  },
+
+  async readMarkdownFile(path: string): Promise<MarkdownFile> {
+    return invoke<MarkdownFile>('read_markdown_file', { path });
+  },
+
+  async writeMarkdownFile(path: string, content: string): Promise<string> {
+    const result = await invoke<string>('write_markdown_file', { path, content });
+    return typeof result === 'string' && result ? result : path;
+  },
+
+  async openExternal(url: string): Promise<void> {
+    await invoke<void>('open_external', { url });
+  },
+
+  async startDrag(): Promise<void> {
+    await invoke<void>('start_drag');
+  },
+
+  async minimizeWindow(): Promise<void> {
+    await invoke<void>('minimize_window');
+  },
+
+  async toggleMaximizeWindow(): Promise<boolean> {
+    return Boolean(await invoke<boolean>('toggle_maximize_window'));
+  },
+
+  async forceClose(): Promise<void> {
+    await invoke<void>('force_close');
+  },
+
+  async pickOpenFile(): Promise<string | null> {
+    const selected = await open({
+      title: '打开 Markdown 文件',
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Markdown 文件', extensions: MARKDOWN_EXTENSIONS }],
+    });
+    return typeof selected === 'string' && selected ? selected : null;
+  },
+
+  async pickSaveFile(defaultName: string): Promise<string | null> {
+    const selected = await save({
+      title: '另存为',
+      defaultPath: defaultName,
+      filters: [
+        { name: 'Markdown 文件', extensions: ['md', 'markdown'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    return typeof selected === 'string' && selected ? selected : null;
+  },
+
+  async onCloseRequested(handler: () => void): Promise<UnlistenFn> {
+    return listen('app-close-requested', () => handler());
+  },
+
+  async onWindowMaximized(handler: (maximized: boolean) => void): Promise<UnlistenFn> {
+    return listen<boolean>('window-maximized', event => handler(Boolean(event.payload)));
+  },
+};

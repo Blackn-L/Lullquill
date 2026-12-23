@@ -1,0 +1,48 @@
+{
+  "name": "lullquill",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Lullquill — a quiet, Typora-inspired WYSIWYG Markdown editor",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Blackn-L/Lullquill.git"
+  },
+  "homepage": "https://github.com/Blackn-L/Lullquill",
+  "bugs": {
+    "url": "https://github.com/Blackn-L/Lullquill/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-code-block-lowlight": "3.35.3",
+    "@tiptap/extension-image": "3.35.3",
+    "@tiptap/extension-link": "3.35.3",
+    "@tiptap/extension-placeholder": "3.35.3",
+    "@tiptap/extension-table": "3.35.3",
+    "@tiptap/extension-task-item": "3.35.3",
+    "@tiptap/extension-task-list": "3.35.3",
+    "@tiptap/markdown": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
+    "lowlight": "3.3.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "happy-dom": "^20.0.11",
+    "playwright-core": "^1.56.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2",
+    "vitest": "^4.0.8"
+  }
+}

@@ -1,0 +1,130 @@
+name: Bug 报告
+description: 报告 Lullquill 中可复现的缺陷、崩溃或异常行为。
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你报告问题。提交前请先阅读 [README](https://github.com/Blackn-L/Lullquill#readme)、搜索已有 Issue，并移除日志与截图中的个人路径、真实文档、邮箱、密钥等隐私信息。
+
+        **如果怀疑是安全漏洞，请不要在这里公开细节**，改走 [私密漏洞报告](https://github.com/Blackn-L/Lullquill/security)。
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过已有 Issue（包括已关闭的），没有找到重复报告。
+          required: true
+        - label: 我已阅读 README 与已知限制，确认这不是文档中说明的预期行为。
+          required: true
+        - label: 我提供的是脱敏后的最小复现，不包含 secrets、个人邮箱或真实私人文档。
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Lullquill 版本
+      description: 可在“帮助 → 关于 Lullquill”或可执行文件属性中查看。
+      placeholder: "例如 0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: distribution
+    attributes:
+      label: 分发形式
+      options:
+        - NSIS 安装版（Lullquill_0.1.0_x64-setup.exe）
+        - 便携版 zip
+        - 从源码自行构建
+        - 不确定
+    validations:
+      required: true
+
+  - type: dropdown
+    id: windows_version
+    attributes:
+      label: Windows 版本
+      description: 可在 PowerShell 运行 winver 查看。其他版本请在“补充信息”中注明。
+      options:
+        - Windows 11
+        - Windows 10
+        - Windows Server 或其他版本
+        - 不确定
+    validations:
+      required: true
+
+  - type: input
+    id: webview2_version
+    attributes:
+      label: WebView2 Runtime 版本
+      description: 如无法确认可留空，并在“补充信息”中说明。
+      placeholder: "例如 131.0.2903.112"
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请从启动或新建文档开始，写出最少的按键、点击、菜单路径或输入内容。
+      placeholder: |
+        1. 启动 Lullquill，按 Ctrl+N 新建空白文档
+        2. 输入 ...
+        3. 按 ... / 点击 ...
+        4. 观察到 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      description: 你认为应该发生什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 实际发生了什么？是否弹出错误提示或 toast？
+    validations:
+      required: true
+
+  - type: textarea
+    id: sample_markdown
+    attributes:
+      label: 最小样例 Markdown（可选）
+      description: 把触发问题的最小内容放进代码块。若与编码或换行有关（UTF-8 BOM、UTF-16、CRLF 等），请注明。
+      placeholder: |
+        ```markdown
+        # 示例标题
+
+        - [ ] 示例任务
+        ```
+      render: markdown
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图、录屏或日志（可选）
+      description: 可直接拖入脱敏后的图片或文本。请先遮挡个人路径、文档内容与其他隐私。
+
+  - type: dropdown
+    id: reproducibility
+    attributes:
+      label: 可复现性
+      options:
+        - 每次都出现
+        - 偶尔出现
+        - 只出现一次，尚未再次尝试
+        - 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 例如窗口尺寸、输入法、源码模式、是否为首次保存、使用的工具链，或已经尝试过的排查办法。
