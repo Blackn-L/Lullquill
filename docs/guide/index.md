@@ -1,0 +1,67 @@
+# 快速开始
+
+Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与云同步。打开它，直接开始写，闲置与专注都留在同一页。
+
+## 安装与运行
+
+### 下载安装包（Windows x64）
+
+前往 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 下载最新版本。每个 Release 提供：
+
+| 文件 | 说明 |
+| --- | --- |
+| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。 |
+| `Lullquill_<版本>_windows-x64-portable.zip` | Windows 便携版。完整解压即用，包含 `Lullquill.exe`、`使用说明.txt` 与 `示例文档.md`；官方 MSVC 构建已静态链接 WebView2 加载器，GNU 构建还会附带需与 exe 同目录的 `WebView2Loader.dll`。 |
+| `Lullquill_<版本>_macos-aarch64.dmg` | macOS Apple Silicon 安装镜像（ad-hoc 签名、未公证）。 |
+| `Lullquill_<版本>_macos-x64.dmg` | macOS Intel 安装镜像（ad-hoc 签名、未公证）。 |
+| `Lullquill_<版本>_linux-x86_64.deb` | Debian / Ubuntu x86_64 安装包。 |
+| `Lullquill_<版本>_linux-x86_64.AppImage` | Linux x86_64 便携可执行文件（已设置可执行位）。 |
+| `SHA256SUMS.txt` | 以上全部分发文件的 SHA-256 校验值。 |
+
+**系统要求**：Windows 10/11 x64 + WebView2；macOS 10.15+（Apple Silicon 或 Intel）；Ubuntu 22.04 或兼容的 GTK3/WebKitGTK 4.1 发行版。macOS 与 Linux 的首次实机体验仍建议在对应设备上验收。
+
+**未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.0_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.0_windows-x64-portable.zip
+```
+
+### 从源码运行
+
+需要 Node.js `^22.12.0` 或 `>=24.0.0`、Rust stable（`cargo` / `rustc` 在 `PATH` 中）与对应平台的 Tauri WebView 运行时。
+
+```powershell
+npm ci
+npm run build
+cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+只预览前端可运行 `npm run dev` 并打开 `http://127.0.0.1:1420/`；浏览器预览不支持原生文件对话框、写盘、外部程序打开与窗口控制，并会自动使用纯 TypeScript 的统计/规范化回退。
+
+## 第一次打开
+
+1. 首次启动会打开一份可编辑的欢迎文档，它是普通草稿，不会写回安装目录。
+2. `Ctrl+N` 新建空白文档，直接输入 Markdown。例如键入 `# 标题`、`- 列表`、`> 引用` 或 ```` ```rust ````，观察语法即时变成排版。
+3. `Ctrl+S` 保存。新文档会弹出原生保存对话框；文件名不带扩展名时自动保存为 `.md`。标题栏的未保存圆点消失、状态栏显示“已保存”即已写入磁盘。
+4. `Ctrl+Shift+L` 打开大纲侧栏；`Ctrl+/` 进入源码模式，再按一次返回排版视图。
+5. `Ctrl+O` 打开已有 `.md` 文件，也可以把文件路径作为启动参数传给 `Lullquill.exe`。
+
+::: tip 先保存再插入相对路径图片
+相对路径图片以当前已打开文件所在目录为基准。尚未保存的新文档还没有目录，请先保存并重新打开（或切换一次源码模式）再插入 `./images/a.png` 之类的地址。
+:::
+
+## 常用快捷键速览
+
+Windows / Linux 桌面使用 `Ctrl`，macOS 习惯使用 `Cmd`；界面目前统一显示 `Ctrl` 文案。应用内“帮助 → 快捷键速查”列出完整列表。
+
+| 场景 | 快捷键 |
+| --- | --- |
+| 文件 | `Ctrl+N` 新建 · `Ctrl+O` 打开 · `Ctrl+S` 保存 · `Ctrl+Shift+S` 另存为 · `Ctrl+Q` 退出 |
+| 标题 | `Ctrl+0` 正文 · `Ctrl+1` … `Ctrl+6` 一至六级标题 |
+| 段落 | `Ctrl+Shift+Q` 引用 · `Ctrl+Shift+K` 代码块 · `Ctrl+Shift+[` 有序列表 · `Ctrl+Shift+]` 无序列表 · `Ctrl+Shift+X` 任务列表 · `Ctrl+T` 插入 3×3 表格 |
+| 行内格式 | `Ctrl+B` 加粗 · `Ctrl+I` 斜体 · `Alt+Shift+5` 删除线 · `Ctrl+E` 行内代码 · `Ctrl+K` 超链接 · `Ctrl+Shift+I` 图片 |
+| 视图 | `Ctrl+Shift+L` 大纲 · `Ctrl+/` 源码模式 |
+| 通用 | `Ctrl+Z` 撤销 · `Ctrl+Y` 重做 · `Esc` 关闭菜单或对话框 |
+
+下一步：[编辑与快捷键](/guide/editing) · [主题与界面](/guide/themes) · [文件与可靠性](/guide/files)

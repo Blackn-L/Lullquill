@@ -1,0 +1,333 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build and publish (for example v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+        type: string
+
+# Least privilege by default; only the publish job may write the release.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            rust-target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            rust-target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            platform: macos-aarch64
+            rust-target: aarch64-apple-darwin
+          - os: macos-15-intel
+            platform: macos-x64
+            rust-target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve and validate release version
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: node packaging/scripts/release-version.mjs
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+          key: release-${{ matrix.rust-target }}
+
+      # Tauri v2 Linux prerequisites (webkit2gtk 4.1 / libsoup 3), plus the
+      # tools linuxdeploy / debian-bundler expect on the runner.
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            curl \
+            file \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            patchelf \
+            wget
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check and build frontend
+        run: npm run build
+
+      - name: Frontend unit tests
+        run: npm test
+
+      # macOS notes: src-tauri/tauri.macos.conf.json is auto-merged by the Tauri
+      # CLI on macOS. It requests ad-hoc signing ("-") with hardened runtime off,
+      # so no Apple certificate, Team ID or notarization secrets are needed.
+      - name: Build Windows bundles (NSIS)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: npm run tauri build -- --ci --target ${{ matrix.rust-target }} --bundles nsis
+
+      - name: Build Linux bundles (deb, AppImage)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: npm run tauri build -- --ci --target ${{ matrix.rust-target }} --bundles deb,appimage
+
+      - name: Build macOS bundles (app, DMG)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: npm run tauri build -- --ci --target ${{ matrix.rust-target }} --bundles app,dmg
+
+      - name: Stage Windows release assets
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = Join-Path 'src-tauri/target' "$env:RUST_TARGET/release"
+          $nsisDir = Join-Path $releaseDir 'bundle/nsis'
+          $setup = Join-Path $nsisDir "Lullquill_$($env:VERSION)_x64-setup.exe"
+          $exe = Join-Path $releaseDir 'lullquill.exe'
+          # MSVC links the WebView2 loader statically, so the official build has
+          # no adjacent DLL; GNU builds do emit one and it must travel with the exe.
+          $dll = Join-Path $releaseDir 'WebView2Loader.dll'
+          $hasDll = Test-Path -LiteralPath $dll -PathType Leaf
+          foreach ($path in @($setup, $exe)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing expected Windows build output: $path"
+            }
+          }
+
+          $stageDir = Join-Path (Get-Location) 'dist/release'
+          if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -LiteralPath $setup -Destination (Join-Path $stageDir "Lullquill_$($env:VERSION)_x64-setup.exe")
+
+          # Portable zip: exactly these four files at the archive root.
+          $portableDir = Join-Path $env:RUNNER_TEMP 'Lullquill-portable'
+          if (Test-Path -LiteralPath $portableDir) { Remove-Item -LiteralPath $portableDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $portableDir 'Lullquill.exe')
+          if ($hasDll) {
+            Copy-Item -LiteralPath $dll -Destination (Join-Path $portableDir 'WebView2Loader.dll')
+          }
+          Copy-Item -LiteralPath 'examples/示例文档.md' -Destination (Join-Path $portableDir '示例文档.md')
+
+          $usage = Get-Content -Raw -Encoding UTF8 -LiteralPath 'packaging/windows/使用说明.txt'
+          if (-not $usage.Contains('__VERSION__')) {
+            throw 'packaging/windows/使用说明.txt is missing the __VERSION__ placeholder.'
+          }
+          $usage = $usage.Replace('__VERSION__', $env:VERSION)
+          Set-Content -LiteralPath (Join-Path $portableDir '使用说明.txt') -Value $usage -NoNewline -Encoding utf8NoBOM
+
+          $portableZip = Join-Path $stageDir "Lullquill_$($env:VERSION)_windows-x64-portable.zip"
+          Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $portableZip -CompressionLevel Optimal -Force
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($portableZip)
+          try {
+            $entries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+          } finally {
+            $zip.Dispose()
+          }
+          $expected = @('Lullquill.exe', '使用说明.txt', '示例文档.md')
+          if ($hasDll) { $expected += 'WebView2Loader.dll' }
+          $expected = @($expected | Sort-Object)
+          if (Compare-Object -ReferenceObject $expected -DifferenceObject $entries) {
+            throw "Portable zip contains unexpected entries: $($entries -join ', ')"
+          }
+          Write-Host "Portable zip entries (WebView2Loader.dll bundled: $hasDll):"
+          $entries | ForEach-Object { Write-Host "  $_" }
+          Get-ChildItem -LiteralPath $stageDir | Format-Table Name, Length
+
+      - name: Stage Linux release assets
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUST_TARGET" != "x86_64-unknown-linux-gnu" ]]; then
+            echo "::error::Unexpected Linux target: $RUST_TARGET"
+            exit 1
+          fi
+          out="src-tauri/target/${RUST_TARGET}/release"
+          deb_src="${out}/bundle/deb/Lullquill_${VERSION}_amd64.deb"
+          appimage_src="${out}/bundle/appimage/Lullquill_${VERSION}_amd64.AppImage"
+          for file in "$deb_src" "$appimage_src"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing expected Linux bundle output: $file"
+              ls -laR "${out}/bundle" || true
+              exit 1
+            fi
+          done
+
+          rm -rf dist/release
+          mkdir -p dist/release
+          cp "$deb_src" "dist/release/Lullquill_${VERSION}_linux-x86_64.deb"
+          cp "$appimage_src" "dist/release/Lullquill_${VERSION}_linux-x86_64.AppImage"
+          chmod +x "dist/release/Lullquill_${VERSION}_linux-x86_64.AppImage"
+          ls -lh dist/release
+
+      - name: Stage macOS release assets
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          set -euo pipefail
+          case "$RUST_TARGET" in
+            aarch64-apple-darwin) arch="aarch64" ;;
+            x86_64-apple-darwin) arch="x64" ;;
+            *)
+              echo "::error::Unexpected macOS target: $RUST_TARGET"
+              exit 1
+              ;;
+          esac
+          out="src-tauri/target/${RUST_TARGET}/release"
+          dmg_src="${out}/bundle/dmg/Lullquill_${VERSION}_${arch}.dmg"
+          if [[ ! -s "$dmg_src" ]]; then
+            echo "::error::Missing expected macOS DMG output: $dmg_src"
+            ls -laR "${out}/bundle" || true
+            exit 1
+          fi
+          if [[ ! -d "${out}/bundle/macos/Lullquill.app" ]]; then
+            echo "::error::Missing expected macOS app bundle: ${out}/bundle/macos/Lullquill.app"
+            exit 1
+          fi
+
+          rm -rf dist/release
+          mkdir -p dist/release
+          cp "$dmg_src" "dist/release/Lullquill_${VERSION}_macos-${arch}.dmg"
+          ls -lh dist/release
+
+      - name: Upload ${{ matrix.platform }} release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Verify assets and generate SHA256SUMS.txt
+        working-directory: release-assets
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          expected=(
+            "Lullquill_${version}_x64-setup.exe"
+            "Lullquill_${version}_windows-x64-portable.zip"
+            "Lullquill_${version}_linux-x86_64.deb"
+            "Lullquill_${version}_linux-x86_64.AppImage"
+            "Lullquill_${version}_macos-aarch64.dmg"
+            "Lullquill_${version}_macos-x64.dmg"
+          )
+          for file in "${expected[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing or empty release asset: $file"
+              exit 1
+            fi
+          done
+
+          shopt -s nullglob dotglob
+          unexpected=()
+          for file in *; do
+            known=false
+            for want in "${expected[@]}"; do
+              if [[ "$file" == "$want" ]]; then known=true; break; fi
+            done
+            if [[ "$known" == false ]]; then unexpected+=("$file"); fi
+          done
+          if (( ${#unexpected[@]} > 0 )); then
+            echo "::error::Unexpected files in downloaded artifacts: ${unexpected[*]}"
+            exit 1
+          fi
+
+          chmod +x "Lullquill_${version}_linux-x86_64.AppImage"
+          # LC_ALL=C keeps the checksum manifest in a stable byte order.
+          mapfile -t sorted < <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)
+          sha256sum -- "${sorted[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=( Lullquill_* SHA256SUMS.txt )
+          echo "Publishing ${#assets[@]} assets to ${RELEASE_TAG} in ${GH_REPO}:"
+          printf '  %s\n' "${assets[@]}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; uploading with --clobber."
+            gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
+          else
+            echo "Release ${RELEASE_TAG} does not exist; creating it."
+            gh release create "${RELEASE_TAG}" "${assets[@]}" --title "Lullquill ${RELEASE_TAG}" --generate-notes --verify-tag
+          fi

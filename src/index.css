@@ -1,0 +1,122 @@
+@layer theme, base, components, legacy, utilities;
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Lullquill design tokens: raw palette -> semantic tokens -> utility mapping. */
+@import "./styles/tokens.css";
+
+/* Hand-written shell/editor styles live in the `legacy` layer: after
+   Tailwind's preflight so component rules win, before `utilities` so a
+   Tailwind class passed to a React island can still override them. */
+@import "./styles/base.css" layer(legacy);
+@import "./styles/shell.css" layer(legacy);
+@import "./styles/editor.css" layer(legacy);
+@import "./styles/highlight.css" layer(legacy);
+@import "./styles/overlays.css" layer(legacy);
+
+@custom-variant dark (&:is(.dark *));
+
+/* --------------------------------------------------------------------------
+   Layer 3: Tailwind v4 / shadcn/ui mapping.
+   `inline` keeps the var() reference in the generated utility, so switching
+   [data-theme] restyles every utility without rebuilding CSS.
+   shadcn's `accent` is a quiet hover surface (--lq-surface-hover); Lullquill's
+   brand blue is `primary` (--lq-accent). The legacy `--accent` name is gone.
+   -------------------------------------------------------------------------- */
+@theme inline {
+  --font-sans: var(--lq-font-sans);
+  --font-mono: var(--lq-font-mono);
+  --font-heading: var(--lq-font-sans);
+  --font-editor: var(--lq-editor-font-family);
+
+  --radius-sm: var(--lq-radius-sm);
+  --radius-md: var(--lq-radius-md);
+  --radius-lg: var(--lq-radius-lg);
+  --radius-xl: var(--lq-radius-xl);
+
+  /* shadcn/ui standard semantic slots */
+  --color-background: var(--lq-canvas);
+  --color-foreground: var(--lq-text);
+  --color-card: var(--lq-surface-raised);
+  --color-card-foreground: var(--lq-text);
+  --color-popover: var(--lq-surface-raised);
+  --color-popover-foreground: var(--lq-text);
+  --color-primary: var(--lq-accent);
+  --color-primary-foreground: var(--lq-text-on-accent);
+  --color-secondary: var(--lq-surface);
+  --color-secondary-foreground: var(--lq-text);
+  --color-muted: var(--lq-surface-hover);
+  --color-muted-foreground: var(--lq-text-muted);
+  --color-accent: var(--lq-surface-hover);
+  --color-accent-foreground: var(--lq-text);
+  --color-destructive: var(--lq-danger);
+  --color-border: var(--lq-border);
+  --color-input: var(--lq-input-border);
+  --color-ring: var(--lq-focus-ring);
+  --color-sidebar: var(--lq-surface);
+  --color-sidebar-foreground: var(--lq-text);
+  --color-sidebar-primary: var(--lq-accent);
+  --color-sidebar-primary-foreground: var(--lq-text-on-accent);
+  --color-sidebar-accent: var(--lq-surface-hover);
+  --color-sidebar-accent-foreground: var(--lq-text);
+  --color-sidebar-border: var(--lq-border);
+  --color-sidebar-ring: var(--lq-focus-ring);
+  --color-chart-1: var(--lq-accent);
+  --color-chart-2: var(--lq-success);
+  --color-chart-3: var(--lq-attention);
+  --color-chart-4: var(--lq-danger);
+  --color-chart-5: var(--lq-syntax-function);
+
+  /* Lullquill tokens exposed as Tailwind utilities (bg-lq-*, text-lq-*, ...) */
+  --color-lq-canvas: var(--lq-canvas);
+  --color-lq-surface: var(--lq-surface);
+  --color-lq-surface-raised: var(--lq-surface-raised);
+  --color-lq-surface-hover: var(--lq-surface-hover);
+  --color-lq-surface-active: var(--lq-surface-active);
+  --color-lq-surface-hover-subtle: var(--lq-surface-hover-subtle);
+  --color-lq-surface-inverse: var(--lq-surface-inverse);
+  --color-lq-text: var(--lq-text);
+  --color-lq-text-muted: var(--lq-text-muted);
+  --color-lq-text-faint: var(--lq-text-faint);
+  --color-lq-text-on-inverse: var(--lq-text-on-inverse);
+  --color-lq-text-on-accent: var(--lq-text-on-accent);
+  --color-lq-border: var(--lq-border);
+  --color-lq-border-soft: var(--lq-border-soft);
+  --color-lq-border-strong: var(--lq-border-strong);
+  --color-lq-border-subtle: var(--lq-border-subtle);
+  --color-lq-border-overlay: var(--lq-border-overlay);
+  --color-lq-border-button-hover: var(--lq-border-button-hover);
+  --color-lq-focus-ring: var(--lq-focus-ring);
+  --color-lq-focus-ring-primary: var(--lq-focus-ring-primary);
+  --color-lq-focus-ring-menu: var(--lq-focus-ring-menu);
+  --color-lq-accent: var(--lq-accent);
+  --color-lq-accent-hover: var(--lq-accent-hover);
+  --color-lq-accent-active: var(--lq-accent-active);
+  --color-lq-accent-soft: var(--lq-accent-soft);
+  --color-lq-link: var(--lq-link);
+  --color-lq-danger: var(--lq-danger);
+  --color-lq-danger-hover: var(--lq-danger-hover);
+  --color-lq-danger-soft: var(--lq-danger-soft);
+  --color-lq-success: var(--lq-success);
+  --color-lq-attention: var(--lq-attention);
+  --color-lq-input-bg: var(--lq-input-bg);
+  --color-lq-input-border: var(--lq-input-border);
+  --color-lq-input-placeholder: var(--lq-input-placeholder);
+  --color-lq-button-bg: var(--lq-button-bg);
+  --color-lq-button-text: var(--lq-button-text);
+  --color-lq-button-border: var(--lq-button-border);
+  --color-lq-button-hover-bg: var(--lq-button-hover-bg);
+  --color-lq-button-active-bg: var(--lq-button-active-bg);
+  --color-lq-control-bg: var(--lq-control-bg);
+  --color-lq-control-border: var(--lq-control-border);
+  --color-lq-control-hover-bg: var(--lq-control-hover-bg);
+  --color-lq-code-bg: var(--lq-code-bg);
+  --color-lq-code-text: var(--lq-code-text);
+  --color-lq-inline-code-bg: var(--lq-inline-code-bg);
+  --color-lq-mark-bg: var(--lq-mark-bg);
+  --color-lq-syntax-keyword: var(--lq-syntax-keyword);
+  --color-lq-syntax-string: var(--lq-syntax-string);
+  --color-lq-syntax-function: var(--lq-syntax-function);
+}

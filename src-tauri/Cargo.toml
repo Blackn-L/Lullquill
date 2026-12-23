@@ -1,0 +1,40 @@
+[package]
+name = "lullquill"
+version = "0.1.0"
+description = "Lullquill：轻量、所见即所得的 Markdown 编辑器"
+authors = ["Lullquill Contributors"]
+license = "MIT"
+repository = "https://github.com/Blackn-L/Lullquill"
+homepage = "https://github.com/Blackn-L/Lullquill"
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# `protocol-asset` 对应 tauri.conf.json 中 app.security.assetProtocol.enable = true，
+# tauri-build 会校验这里的 features 与配置一致。
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+# Windows 下启用 ShellExecuteExW 直调（不经过 PowerShell/cmd 启动器），配合 open::that_detached 使用。
+open = { version = "5", features = ["shellexecute-on-windows"] }
+# 纯 Rust 的 CommonMark + GFM 拉取式解析器（启用 tables / strikethrough / tasklists），
+# 用于在 Rust 侧轻量统计 Markdown 的可见正文，不依赖 ProseMirror。
+pulldown-cmark = "0.13.6"
+# Unicode Script 属性（UAX #24），与前端正则的 \p{Script=...} 口径对齐。
+unicode-script = "0.5.9"
+
+[features]
+# 与 `tauri build` 产出的正式版本保持一致：启用内嵌资源自定义协议（关闭 dev 模式）。
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,42 @@
+Lullquill v__VERSION__ 便携版（Windows x64）
+落笔无声。
+============================================================
+
+感谢使用 Lullquill —— 一款本地优先、轻量、所见即所得的 Markdown 编辑器。
+
+【开始使用】
+1. 将压缩包完整解压到一个有写入权限的文件夹；不要在压缩包预览窗口中直接运行。
+2. 官方 MSVC 便携版已静态链接 WebView2 加载器，解压后可直接运行 Lullquill.exe；若压缩包内同时提供 WebView2Loader.dll（例如 GNU 构建），请保持它与 Lullquill.exe 位于同一目录。
+3. 双击 Lullquill.exe 即可运行；也可以在命令行传入 Markdown 文件路径直接打开，例如：
+   Lullquill.exe "C:\Notes\welcome.md"
+4. 首次启动会打开一份可编辑的欢迎文档。按 Ctrl+N 新建空白文档，Ctrl+S 保存，Ctrl+O 打开已有文件。
+5. 随包的“示例文档.md”可直接用 Lullquill 打开体验；完整快捷键见应用内“帮助 → 快捷键速查”。
+
+【界面与主题】
+- 内置 GitHub 浅色（默认）、GitHub 深色与暖纸（paper）三套完整主题。点击状态栏右侧的主题胶囊切换（窄窗口为调色盘图标），下次启动自动恢复；主题同时覆盖正文、代码高亮、菜单、对话框、Toast 与大纲。
+- Ctrl+Shift+L 打开大纲；Ctrl+/ 在所见即所得与 Markdown 源码模式之间切换。
+- 状态栏显示字数与字符数；统计在停止输入约 0.1 秒后刷新，不影响输入。
+
+【运行环境】
+- Windows 10 或 Windows 11，x64。
+- Microsoft Edge WebView2 Runtime（Windows 11 通常已自带；如缺失，请从 Microsoft 官方渠道安装 Evergreen Runtime）。
+
+【保存与安全】
+- 保存采用原子替换：先写同目录临时文件并落盘，再替换原文件；失败不会清空或截断原稿，也不会把半写的临时文件当作正式文件。进程被强制终止时同目录可能残留 .lullquill-*.tmp，可安全删除。
+- 本程序的 Windows 可执行文件尚未使用代码签名证书签名，首次运行可能出现 Microsoft Defender SmartScreen 提示。请仅在确认文件来源可信且 SHA-256 校验值一致后再运行。
+- 官方 SHA-256 校验值见发布附件 SHA256SUMS.txt。下载后可在 PowerShell 中核对：
+    Get-FileHash -Algorithm SHA256 .\Lullquill___VERSION___windows-x64-portable.zip
+- 请只从 Lullquill 的 GitHub 仓库（Blackn-L/Lullquill）Releases 或自己从源码构建的产物获取；不要使用来源不明的转载包。
+
+【当前版本范围】
+- 所见即所得 Markdown 编辑、Markdown 粘贴解析、GFM 表格与上下文工具条、嵌套任务列表、代码语法高亮、大纲侧栏、源码模式、字数统计与本地文件保存。
+- 当前不包含：PDF/HTML/Word 导出、打印、查找替换、拼写检查、自动保存或崩溃恢复、文件拖放打开、图片上传、数学公式、Mermaid、脚注、协同编辑、插件系统、多标签页。
+- 本便携包面向 Windows x64；macOS 与 Linux 桌面安装包请从 Releases 下载对应版本。完整 Web 版、iOS 与 Android 尚未发布。
+- 图片通过地址插入（远程 URL、data URI 或文档相对路径）。相对路径图片按当前已打开文件所在目录解析；尚未保存的新文档请先保存并重新打开（或切换一次源码模式）后再插入相对路径图片。
+- Markdown 保存时可能对表格列宽做对齐填充，并规范化围栏代码块之外的连续空行；代码围栏内部的空行、缩进与尾随空格保留。
+
+【更多信息】
+- 使用文档（GitHub Pages）：https://blackn-l.github.io/Lullquill/
+- 项目仓库与问题反馈：https://github.com/Blackn-L/Lullquill
+- 许可证：MIT License，Copyright (c) 2026 Lullquill Contributors。
+- Lullquill 与 GitHub、Microsoft 没有关联；相关名称仅用于说明配色或兼容格式。

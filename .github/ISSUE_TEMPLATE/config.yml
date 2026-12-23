@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 阅读 Lullquill README（功能、限制与安装）
+    url: https://github.com/Blackn-L/Lullquill/blob/main/README.md
+    about: 先了解已实现的能力、快捷键、下载校验和已知限制。
+  - name: 使用问题与支持指南
+    url: https://github.com/Blackn-L/Lullquill/blob/main/SUPPORT.md
+    about: 查看使用问题、缺陷、功能建议与安全问题分别应该去哪里。
+  - name: 私下报告安全漏洞
+    url: https://github.com/Blackn-L/Lullquill/security
+    about: 请不要在公开 Issue 中披露漏洞细节。通过 Security 页面的 Report a vulnerability 私密报告。
