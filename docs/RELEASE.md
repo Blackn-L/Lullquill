@@ -12,7 +12,7 @@
    - `ubuntu-22.04` x64 → `.deb` + AppImage；
    - `macos-15`（arm64）与 `macos-15-intel`（x64）→ ad-hoc 签名的 `app` + `.dmg`。
 3. 汇总六个平台文件并生成统一 `SHA256SUMS.txt`，用 `gh release upload --clobber` 更新已有 Release，或为未来新标签创建 Release。
-4. 同时 `.github/workflows/ci.yml` 在 Windows、Ubuntu 22.04、macOS arm64、macOS Intel 上执行类型检查、105 项 Vitest、`cargo fmt --check`、129 项 Rust 测试与 clippy；Windows job 还会启动 Vite dev server 并运行完整浏览器 E2E。
+4. 同时 `.github/workflows/ci.yml` 在 Windows、Ubuntu 22.04、macOS arm64、macOS Intel 上执行类型检查、362 项 Vitest（18 个文件）、`cargo fmt --check`、Rust 测试（当前 Windows 215 项，Unix 随平台条件编译）与 clippy；Windows job 还会启动 Vite dev server 并运行完整浏览器 E2E。当前功能改动仍在本地未提交，新 HEAD 的远端 CI 与发布尚未执行。
 
 本地仍有 GNU 工具链，可按下文手动构建 Windows 产物用于冒烟；正式多平台资产以 Actions 的原生工具链产物为准。自动化工作流不包含代码签名证书，产物为未签名/ad-hoc 构建。
 
@@ -45,7 +45,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 ```
 
-另开终端运行 `npm run dev`，再全量运行 `node scripts/e2e-check.mjs`（见 `TESTING.md`）。文档变更时运行 `npm ci --prefix docs && npm run build --prefix docs`。当前基线：Vitest 105、Rust 129、E2E 304，`npm outdated` 无输出；文档站构建通过。记录实际结果，失败先定位根因，不通过修改断言掩盖回归。
+另开终端运行 `npm run dev`，再全量运行 `node scripts/e2e-check.mjs`（见 `TESTING.md`）。文档变更时运行 `npm ci --prefix docs && npm run build --prefix docs`。文档站构建通过。当前本地验收基线：Vitest **18 文件 362 passed**、Rust **215 passed**（Windows）、Edge headless E2E **38 组 1830 passed**、Vite 生产构建与文档站构建通过。真实 Windows Tauri debug 窗口已由 cua 验收主要原生流程与无障碍；仍须在物理 macOS/Linux 设备及运行时 OS 文件拖放/另存为路径选择等未覆盖路径补验。
 
 ## 3. Windows 构建与产物
 
@@ -122,6 +122,8 @@ Get-Content -LiteralPath (Join-Path $releaseDir 'SHA256SUMS.txt')
 6. 发布后访问 Releases 与 Pages 页面，确认资产可下载、摘要一致、站点资源（截图、样式、搜索）可用，仓库主页 Homepage 指向文档站点。
 
 ## 6. Release 说明模板
+
+> 以下为已发布 v0.1.0 的历史说明，不代表当前 HEAD 已验证的发行包；下次版本必须更新版本号、亮点、验证计数与已知限制。
 
 ```markdown
 # Lullquill v0.1.0 · 落笔无声

@@ -27,6 +27,7 @@ import {
   isRelativeImageSrc,
   isSafeEditorHref,
 } from '../lib/url';
+import { SearchHighlight } from './search';
 
 export const lowlight = createLowlight(common);
 
@@ -292,5 +293,6 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       indentation: { style: 'space', size: 2 },
     }),
     TaskInputRule,
+    SearchHighlight,
   ];
 }

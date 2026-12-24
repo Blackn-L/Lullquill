@@ -27,8 +27,9 @@ export const MENUS: MenuDef[] = [
     id: 'file',
     label: '文件',
     items: [
-      { kind: 'item', id: 'file.new', label: '新建', shortcut: 'Ctrl+N', icon: 'filePlus' },
+      { kind: 'item', id: 'file.new', label: '新建标签页', shortcut: 'Ctrl+N', icon: 'filePlus' },
       { kind: 'item', id: 'file.open', label: '打开…', shortcut: 'Ctrl+O', icon: 'folderOpen' },
+      { kind: 'item', id: 'file.recent', label: '最近文件…', icon: 'folderOpen' },
       { kind: 'item', id: 'file.save', label: '保存', shortcut: 'Ctrl+S', icon: 'save' },
       { kind: 'item', id: 'file.saveAs', label: '另存为…', shortcut: 'Ctrl+Shift+S', icon: 'saveAs' },
       separator,
@@ -41,6 +42,9 @@ export const MENUS: MenuDef[] = [
     items: [
       { kind: 'item', id: 'edit.undo', label: '撤销', shortcut: 'Ctrl+Z', icon: 'undo' },
       { kind: 'item', id: 'edit.redo', label: '重做', shortcut: 'Ctrl+Y', icon: 'redo' },
+      separator,
+      { kind: 'item', id: 'edit.find', label: '查找…', shortcut: 'Ctrl+F' },
+      { kind: 'item', id: 'edit.replace', label: '替换…', shortcut: 'Ctrl+H' },
       separator,
       { kind: 'item', id: 'edit.cut', label: '剪切', shortcut: 'Ctrl+X', icon: 'cut' },
       { kind: 'item', id: 'edit.copy', label: '复制', shortcut: 'Ctrl+C', icon: 'copy' },
@@ -84,6 +88,8 @@ export const MENUS: MenuDef[] = [
       { kind: 'item', id: 'format.link', label: '超链接…', shortcut: 'Ctrl+K', icon: 'link', richOnly: true },
       { kind: 'item', id: 'format.image', label: '图片…', shortcut: 'Ctrl+Shift+I', icon: 'image', richOnly: true },
       separator,
+      { kind: 'item', id: 'format.assets', label: '图片资源…' },
+      separator,
       { kind: 'item', id: 'format.clear', label: '清除格式', icon: 'clearFormat', richOnly: true },
     ],
   },
@@ -114,10 +120,13 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: '文件',
     items: [
-      { label: '新建', keys: 'Ctrl+N' },
+      { label: '新建标签页', keys: 'Ctrl+N' },
       { label: '打开', keys: 'Ctrl+O' },
       { label: '保存', keys: 'Ctrl+S' },
       { label: '另存为', keys: 'Ctrl+Shift+S' },
+      { label: '关闭标签页', keys: 'Ctrl+W' },
+      { label: '下一个标签页', keys: 'Ctrl+Tab' },
+      { label: '上一个标签页', keys: 'Ctrl+Shift+Tab' },
       { label: '退出', keys: 'Ctrl+Q' },
     ],
   },
@@ -126,6 +135,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: '撤销', keys: 'Ctrl+Z' },
       { label: '重做', keys: 'Ctrl+Y' },
+      { label: '查找', keys: 'Ctrl+F' },
+      { label: '替换', keys: 'Ctrl+H' },
       { label: '剪切', keys: 'Ctrl+X' },
       { label: '复制', keys: 'Ctrl+C' },
       { label: '粘贴', keys: 'Ctrl+V' },

@@ -4,6 +4,19 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 import { CheckIcon, ChevronRightIcon } from "lucide-react"
 
 /**
+ * Shared focus treatment for every Radix menu item role. Radix focuses the
+ * highlighted item itself, so an opaque solid ring on :focus-visible gives
+ * keyboard users a >=3:1 indicator that is independent of the quiet hover
+ * fill and never collides with the selected-state check mark.
+ *
+ * `outline-solid` MUST stay inside the `focus-visible:` variant: unconditionally
+ * it sets `outline-style: solid` with the UA default medium width/currentColor,
+ * which boxes every resting menu row (seen in the native Tauri WebView).
+ */
+const menuItemFocusRing =
+  "focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-lq-focus-ring"
+
+/**
  * shadcn/ui DropdownMenu (Radix). Menus are themed entirely through
  * Lullquill's semantic tokens (mapped to Tailwind in src/index.css).
  */
@@ -45,7 +58,7 @@ function DropdownMenuContent({
         sideOffset={sideOffset}
         align={align}
         className={cn(
-          "z-[220] max-h-(--radix-dropdown-menu-content-available-height) min-w-[196px] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-[10px] border border-lq-border bg-lq-surface-raised p-[5px] text-lq-text shadow-[var(--lq-shadow-menu)] outline-hidden duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1",
+          "z-[220] max-h-(--radix-dropdown-menu-content-available-height) min-w-[196px] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-[10px] border border-lq-border bg-lq-surface-raised p-[5px] text-lq-text shadow-[var(--lq-shadow-menu)] outline-none duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1",
           className
         )}
         {...props}
@@ -77,7 +90,8 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-2 py-[5px] text-[13px] leading-5 outline-hidden select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-[variant=destructive]:text-lq-danger data-[variant=destructive]:focus:bg-lq-danger-soft data-[variant=destructive]:focus:text-lq-danger-hover data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-2 py-[5px] text-[13px] leading-5 select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-[variant=destructive]:text-lq-danger data-[variant=destructive]:focus:bg-lq-danger-soft data-[variant=destructive]:focus:text-lq-danger-hover data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        menuItemFocusRing,
         className
       )}
       {...props}
@@ -99,7 +113,8 @@ function DropdownMenuCheckboxItem({
       data-slot="dropdown-menu-checkbox-item"
       data-inset={inset}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md py-[5px] pr-8 pl-2 text-[13px] leading-5 outline-hidden select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md py-[5px] pr-8 pl-2 text-[13px] leading-5 select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        menuItemFocusRing,
         className
       )}
       checked={checked}
@@ -142,7 +157,8 @@ function DropdownMenuRadioItem({
       data-slot="dropdown-menu-radio-item"
       data-inset={inset}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md py-[5px] pr-8 pl-2 text-[13px] leading-5 outline-hidden select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md py-[5px] pr-8 pl-2 text-[13px] leading-5 select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        menuItemFocusRing,
         className
       )}
       {...props}
@@ -228,7 +244,8 @@ function DropdownMenuSubTrigger({
       data-slot="dropdown-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-md px-2 py-[5px] text-[13px] leading-5 outline-hidden select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-open:bg-lq-surface-hover-subtle data-open:text-lq-text [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "flex cursor-default items-center gap-1.5 rounded-md px-2 py-[5px] text-[13px] leading-5 select-none focus:bg-lq-surface-hover-subtle focus:text-lq-text data-inset:pl-7 data-open:bg-lq-surface-hover-subtle data-open:text-lq-text [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        menuItemFocusRing,
         className
       )}
       {...props}
@@ -247,7 +264,7 @@ function DropdownMenuSubContent({
     <DropdownMenuPrimitive.SubContent
       data-slot="dropdown-menu-sub-content"
       className={cn(
-        "z-[220] min-w-[120px] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-[10px] border border-lq-border bg-lq-surface-raised p-[5px] text-lq-text shadow-[var(--lq-shadow-menu)] outline-hidden duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+        "z-[220] min-w-[120px] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-[10px] border border-lq-border bg-lq-surface-raised p-[5px] text-lq-text shadow-[var(--lq-shadow-menu)] outline-none duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
         className
       )}
       {...props}

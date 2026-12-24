@@ -1,0 +1,464 @@
+/* ==========================================================================
+   Find & Replace
+   --------------------------------------------------------------------------
+   A quiet floating bar plus inline match highlights. Every colour, radius,
+   shadow and font comes from the theme's semantic --lq-* tokens, so the three
+   built-in themes (github-light, github-dark, paper) restyle it automatically.
+   This file is plain CSS (no Tailwind build step required) and is imported by
+   src/ui/find-bar.ts.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Inline highlights (ProseMirror decorations: .find-match + --active)
+   -------------------------------------------------------------------------- */
+
+/* Ordinary hits: a quiet warm tint plus a solid attention underline. The
+   tint uses a lower mix than the original 28% so muted text (completed
+   tasks, quotes, struck text) keeps >=4.5:1 in all three themes. */
+.find-match,
+.find-source-match {
+  border-radius: 2px;
+  background-color: var(--lq-mark-bg);
+  background-color: color-mix(in srgb, var(--lq-attention) 20%, transparent);
+  box-shadow: inset 0 -1px 0 var(--lq-attention);
+  color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* The active hit keeps its stronger blue tint and 2px accent underline. In
+   rich text it also pins an explicit ink foreground: inheriting the
+   underlying muted colour (checked task / quote / strike / h6) left the
+   current hit at 3.2-4.2:1 on the blue tint. The source-mode mirror keeps
+   `color: inherit` because its glyphs must stay transparent over the
+   textarea; the real textarea text below is always --lq-text. */
+.find-match.find-match--active,
+.find-source-match.find-source-match--active {
+  background-color: var(--lq-selection-bg);
+  background-color: color-mix(in srgb, var(--lq-accent) 42%, transparent);
+  box-shadow: inset 0 -2px 0 var(--lq-accent);
+  color: inherit;
+}
+
+.tiptap .find-match.find-match--active {
+  color: var(--lq-text);
+}
+
+/* Marks nested inside a hit must not reintroduce their own low-contrast
+   colour on top of the highlight (links are the common case). */
+.tiptap .find-match :is(a, code),
+.tiptap .find-match--active :is(a, s, strong, em, code, mark, span) {
+  color: inherit;
+}
+
+/* ProseMirror renders a hit inside a link the other way round:
+   `<a><span class="find-match">TOKEN</span></a>`. The span's own
+   `color: inherit` then picks up the link blue, which is only 3.99:1 on the
+   light warm hit tint. Pin ink for ordinary hits inside an anchor; the
+   nested-mark resets above still apply inside the span, and the active rule
+   already uses the same --lq-text foreground. Only text inside a hit span
+   changes colour; the surrounding `<a>` (and links without hits) stays
+   --lq-link. */
+.tiptap a .find-match {
+  color: var(--lq-text);
+}
+
+/* --------------------------------------------------------------------------
+   Source-mode mirror overlay
+   --------------------------------------------------------------------------
+   A native textarea cannot paint several matches at once (and Chromium hides
+   its native selection highlight while focus sits in the find bar). A
+   pointer-transparent mirror with identical typography and metrics is laid
+   over the textarea; only translucent highlight spans are painted, so the
+   real textarea text, caret and selection stay visible underneath. */
+
+.find-source-overlay {
+  position: fixed;
+  z-index: 10;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.find-source-overlay[hidden] {
+  display: none !important;
+}
+
+.find-source-overlay__mirror {
+  position: relative;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.find-source-overlay__mirror::selection {
+  background: transparent;
+  color: transparent;
+}
+
+/* --------------------------------------------------------------------------
+   Floating find / replace bar
+   -------------------------------------------------------------------------- */
+
+.find-bar,
+.find-bar *,
+.find-bar *::before,
+.find-bar *::after {
+  box-sizing: border-box;
+}
+
+.find-bar[hidden] {
+  display: none !important;
+}
+
+.find-bar {
+  position: fixed;
+  top: calc(var(--lq-titlebar-h, 40px) + 10px);
+  right: 24px;
+  /* Above the table toolbar (80) and editor, below titlebar (100), menus (200)
+     and modal dialogs (300). The top offset keeps it clear of the titlebar. */
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(440px, calc(100vw - 32px));
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  border: 1px solid var(--lq-border);
+  border-radius: var(--lq-radius-popover, 10px);
+  background: var(--lq-surface-raised);
+  color: var(--lq-text);
+  box-shadow: var(--lq-shadow-menu);
+  font-family: var(--lq-font-sans);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  animation: find-bar-in 120ms var(--lq-ease-out, ease-out);
+}
+
+@keyframes find-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.find-bar__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.find-bar__row[hidden] {
+  display: none !important;
+}
+
+/* Fields ------------------------------------------------------------------- */
+
+.find-bar__input {
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0 9px;
+  border: 1px solid var(--lq-input-border);
+  border-radius: var(--lq-radius-sm, 6px);
+  background: var(--lq-input-bg);
+  color: var(--lq-text);
+  font-family: var(--lq-font-sans);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.find-bar__input::placeholder {
+  color: var(--lq-input-placeholder);
+  opacity: 1;
+}
+
+.find-bar__input:hover {
+  border-color: var(--lq-input-border-hover);
+}
+
+.find-bar__input:focus {
+  border-color: var(--lq-focus-ring);
+  box-shadow: 0 0 0 3px var(--lq-focus-halo);
+  outline: none;
+}
+
+.find-bar__input:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Match counter ------------------------------------------------------------ */
+
+.find-bar__count {
+  flex: 0 0 auto;
+  min-width: 2.6em;
+  padding: 0 2px;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+  line-height: 1;
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.find-bar__count[data-state='empty'] {
+  color: var(--lq-text-faint);
+}
+
+/* Buttons ------------------------------------------------------------------ */
+
+.find-bar__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--lq-radius-sm, 6px);
+  background: transparent;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.find-bar__btn:hover:not(:disabled) {
+  background: var(--lq-surface-hover);
+  color: var(--lq-text);
+}
+
+.find-bar__btn:active:not(:disabled) {
+  background: var(--lq-surface-active);
+}
+
+.find-bar__btn:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: 1px;
+}
+
+.find-bar__btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.find-bar__btn[aria-pressed='true'] {
+  background: var(--lq-accent-tint);
+  color: var(--lq-link);
+}
+
+.find-bar__btn[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--lq-accent-tint-hover);
+  color: var(--lq-link);
+}
+
+.find-bar__btn[aria-pressed='true']:active:not(:disabled) {
+  background: var(--lq-accent-tint-hover);
+  color: var(--lq-accent-active);
+}
+
+.find-bar__icon-btn {
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+}
+
+.find-bar__replace-toggle {
+  width: 24px;
+  min-width: 24px;
+  padding: 0;
+}
+
+.find-bar__replace-toggle svg {
+  transition: transform 0.14s var(--lq-ease-out, ease-out);
+}
+
+.find-bar__replace-toggle[aria-expanded='true'] {
+  color: var(--lq-text);
+}
+
+.find-bar__replace-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.find-bar__toggle--case {
+  padding: 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.find-bar__toggle--word {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.find-bar__btn--text {
+  height: 28px;
+  padding: 0 9px;
+  border-color: var(--lq-button-border);
+  background: var(--lq-button-bg);
+  color: var(--lq-button-text);
+  font-weight: 500;
+}
+
+.find-bar__btn--text:hover:not(:disabled) {
+  border-color: var(--lq-button-border-hover);
+  background: var(--lq-button-hover-bg);
+  color: var(--lq-button-text);
+}
+
+.find-bar__btn--text:active:not(:disabled) {
+  background: var(--lq-button-active-bg);
+}
+
+.find-bar__btn--text:disabled {
+  background: var(--lq-button-bg);
+}
+
+.find-bar__btn svg {
+  display: block;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+
+/* Narrow windows (including a 390px phone-sized viewport) ------------------ */
+
+@media (max-width: 640px) {
+  .find-bar {
+    top: calc(var(--lq-titlebar-h, 40px) + 6px);
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-width: none;
+    gap: 4px;
+    padding: 6px;
+    border-radius: var(--lq-radius-lg, 9px);
+  }
+
+  .find-bar__row {
+    gap: 2px;
+  }
+
+  .find-bar__input {
+    height: 30px;
+    padding: 0 7px;
+  }
+
+  .find-bar__btn {
+    min-width: 26px;
+    height: 28px;
+    padding: 0 5px;
+  }
+
+  .find-bar__icon-btn {
+    width: 26px;
+    min-width: 26px;
+    padding: 0;
+  }
+
+  /* Keep the replace disclosure a 24px target even in the 390px/360px/320px
+     preview layouts; the row still has room for the query field. */
+  .find-bar__replace-toggle {
+    width: 24px;
+    min-width: 24px;
+    padding: 0;
+  }
+
+  .find-bar__toggle--case {
+    padding: 0 5px;
+  }
+
+  .find-bar__toggle--word {
+    padding: 0 5px;
+  }
+
+  .find-bar__btn--text {
+    padding: 0 6px;
+  }
+
+  .find-bar__count {
+    min-width: 2.3em;
+    padding: 0 1px;
+    font-size: 11.5px;
+  }
+}
+
+/* Coarse pointers: grow the floating bar's targets without changing the
+   compact mouse/keyboard density. Rows may wrap so the query field keeps a
+   usable width on phones instead of squeezing below its text. */
+@media (pointer: coarse) {
+  .find-bar__row {
+    flex-wrap: wrap;
+  }
+
+  .find-bar__input {
+    flex: 1 1 140px;
+    height: 40px;
+  }
+
+  .find-bar__btn {
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .find-bar__icon-btn,
+  .find-bar__replace-toggle {
+    width: 40px;
+    min-width: 40px;
+  }
+}
+
+/* Reduced motion ----------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .find-bar {
+    animation: none;
+  }
+
+  .find-bar__btn,
+  .find-bar__input,
+  .find-bar__replace-toggle svg {
+    transition: none;
+  }
+}

@@ -5,11 +5,16 @@
 // 正式构建时隐藏控制台窗口；调试构建保留控制台便于查看日志。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod close_state;
 mod commands;
 mod engine;
 mod events;
+mod file_stamp;
 mod fs_ops;
+mod noreplace;
+mod path_lock;
+mod recovery;
 mod startup;
 mod url_policy;
 
@@ -32,6 +37,19 @@ fn main() {
             commands::minimize_window,
             commands::toggle_maximize_window,
             commands::force_close,
+            // 崩溃恢复草稿
+            commands::save_recovery_snapshot,
+            commands::list_recovery_snapshots,
+            commands::delete_recovery_snapshot,
+            // 外部修改检测与带校验保存
+            commands::file_stamp,
+            commands::write_markdown_file_checked,
+            // 图片资源管理
+            commands::save_image_asset,
+            commands::import_image_asset_file,
+            commands::list_image_assets,
+            commands::rename_image_asset,
+            commands::trash_image_assets,
         ])
         .on_window_event(events::handle_window_event)
         .run(tauri::generate_context!())

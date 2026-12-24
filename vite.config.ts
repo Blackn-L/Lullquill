@@ -29,7 +29,9 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    chunkSizeWarningLimit: 1600,
+    // The React-free entry is ~882 kB raw; React lives in lazy shared chunks.
+    // 950 kB leaves feature headroom while flagging the old ~1.10 MB layout.
+    chunkSizeWarningLimit: 950,
   },
   test: {
     environment: 'happy-dom',

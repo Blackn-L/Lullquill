@@ -4,6 +4,34 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- **查找与替换**：`Ctrl+F` / `Ctrl+H`，所见即所得与源码双模式；字面量匹配、全部高亮与当前匹配强调、区分大小写/全词选项、逐个与全部替换；富文本全部替换为单次可撤销事务，输入法组合与查找栏焦点隔离。
+- **本地恢复草稿**：约 1.2 秒尾随去抖 + 最长约 5 秒等待，持续键入仍周期快照；保存到应用数据 `recovery/`，异常退出后逐份恢复/丢弃/稍后；恢复后保持未保存，不静默写回原文件。启动恢复与用户抢先输入/新建/打开竞态时保留并合并实时标签，不覆盖丢失。浏览器预览提供独立存储回退。
+- **外部修改检测与冲突安全保存**：内容指纹轮询 + 聚焦检查；干净标签外部编辑自动重载、删除时保留内容标为待保存；脏标签冲突提供重新载入、显式覆盖、另存为、取消，缺失时提供重新创建。Rust 检查写入按目标串行并原子落盘，返回最新冲突状态。
+- **本地图片资源**：粘贴/拖入 PNG/JPEG/GIF/WebP/BMP（单张 ≤ 20 MiB）保存至文档 `assets/` 并插入相对 Markdown；魔数校验、安全命名、不覆盖发布。图片资源管理器列引用/未引用/缺失，引用感知重命名，仅允许将未引用资源移入可逆 `.lullquill-trash/`。
+- **多标签、最近文件与会话恢复**：脏标签逐个确认关闭；会话恢复标签列表/活动标签并重读磁盘，脏正文通过恢复草稿恢复；最近文件最多 10 条；`Ctrl+W`、`Ctrl+Tab`、`Ctrl+Shift+Tab`。
+- **Rust 可靠 I/O 模块**：`recovery.rs`、`file_stamp.rs`、`assets.rs`、`path_lock.rs`、`noreplace.rs`，新增 10 个异步 Tauri 命令；新增 target-specific `libc` / `windows-sys` 与 `base64` 依赖。受保护 `.preserved` 中转避免大小写改名数据被陈旧清理删除；真实大小写变体目录按同目录处理，符号链接重定向拒绝。
+- **界面无障碍与响应式加固**：所有 shadcn 按钮真实实色键盘焦点（三主题高压对比 ring）；Light faint/placeholder/syntax comment/pressed toggle 达到 AA；find active/普通命中显式高亮对比；激活/未激活标签、原生菜单/任务 checkbox、Radix 下拉焦点可见；标签 ARIA 重构为纯 tablist + 独立关闭控件 + tabpanel；命中区 ≥24px、320/360 窄预览无裁切；大纲滑入改 composited transform。
+- **入口按需解耦**：框架无关 theme store 与懒加载 modal runtime 将 React/ReactDOM 移出入口，入口 JS 1,098.82→888.11 kB raw、340.26→274.10 kB gzip（约 −19%），并新增 bundle budget/theme hook/modal 懒加载测试。注意总 settle 传输基本持平，弱机节流 CPU 启动成本不一定降低。
+
+### Fixed
+
+- 独立 review 加固：源码模式替换、图片插入与图片引用重命名改走原生可撤销编辑管线（保留此前键入历史、一次编辑一步撤销；不支持环境显式降级提示或拒绝，不再静默破坏撤销栈）；富文本替换继承匹配起点的合法 marks。
+- 修复源码软换行长段落查找不滚动、查找栏内格式快捷键（含 `Ctrl+Shift+Q`）穿透；源码图片引用识别/重写区分转义、代码块、容器围栏、引用定义标题与大小写唯一组。
+- 图片资源管理器在重命名/清理在途时阻止关闭；原生拖放在模态框打开时忽略；更新前预检无法安全改写的引用，失败优先回滚或明确告知手工替换；引用分类保守保护代码示例中的路径，避免误清。
+- 保存冲突解决绑定实际尝试目标：另存为冲突的覆盖/重新载入针对目标文件；强制覆盖遇外部删除/再次变化会重新询问；系统关闭取消挂起对话框会结算 Promise，不使后续保存/恢复/监测永久卡死。
+- POSIX 路径不再被 Windows 式裁剪/反斜杠折叠；后台自动保存失败提示但不阻塞队列。
+- 真实 Tauri 窗口验收发现并修复：Radix 菜单静止行被无条件轮廓框住（仅 focus-visible 绘制）；标签 ARIA 重构后 `+` 漏绑定鼠标/键盘点击；右端活动标签首次变脏被挤出滚动视口；Windows 剪贴板位图在 `items`/`.files` 中 `lastModified` 不同导致一次粘贴重复落盘两张（忽略不稳定 mtime 交叉去重 + 精确字节去重，保留真实多图与连续粘贴）；模态 runtime 失败统一 toast/结算；`cancel(false)` 不再抢回焦点。
+
+### Known limitations
+
+- 本段对应当前开发分支源码变更，尚未发布或更新 v0.1.0 产物。
+- 查找仅字面量、不跨块；恢复是有限快照非完整历史；外部保护不构成跨进程原子 CAS；图片仅本地栅格且回收站手动还原；标签共享一个编辑器，撤销历史不按标签保留。
+- 新原生流程已过 Rust/前端单测、真实 Edge E2E 与真实 Windows Tauri debug 窗口验收；原生可撤销编辑路径为已弃用的 `execCommand('insertText')`，Windows WebView2 实测，物理 macOS WKWebView / Linux WebKitGTK 的真实撤销/拖放与运行时 OS 文件拖放、另存为路径选择仍待实机验收。
+
 ## [0.1.0] - 2026-12-23
 
 首个正式版本：安静、轻量、本地优先的所见即所得 Markdown 编辑器，提供 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64 桌面发行包。

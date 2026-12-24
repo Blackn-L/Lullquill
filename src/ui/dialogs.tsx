@@ -544,3 +544,386 @@ function AboutDialog({ api }: { api: ModalApi }) {
 export function openAboutDialog(host: ModalHost): void {
   host.present(api => <AboutDialog api={api} />);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Workspace dialogs: recovery draft / external conflict / recent files       */
+/* -------------------------------------------------------------------------- */
+
+function formatLocalTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) {
+    return '未知时间';
+  }
+  try {
+    return date.toLocaleString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  } catch {
+    return date.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function safeIsoTime(timestamp: number): string | undefined {
+  const date = new Date(timestamp);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
+export type RecoveryChoice = 'restore' | 'discard' | 'dismiss';
+
+export interface RecoveryDialogOptions {
+  title: string;
+  path: string | null;
+  updatedAt: number;
+  /** True when the original file no longer exists; restoring makes an untitled draft. */
+  missing?: boolean;
+  /** Short plain-text excerpt shown for orientation only. */
+  preview?: string;
+}
+
+function RecoveryDialog({
+  options,
+  api,
+  finish,
+}: {
+  options: RecoveryDialogOptions;
+  api: ModalApi;
+  finish: (choice: RecoveryChoice) => void;
+}) {
+  const restoreRef = useRef<HTMLButtonElement>(null);
+  const excerpt = (options.preview ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
+
+  return (
+    <Dialog
+      open
+      onOpenChange={open => {
+        if (!open) {
+          api.dismiss();
+        }
+      }}
+    >
+      <DialogContent
+        className="modal-card modal--recovery"
+        style={modalStyle(470)}
+        closeLabel="稍后处理"
+        onCloseAutoFocus={api.handleCloseAutoFocus}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          restoreRef.current?.focus({ preventScroll: true });
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>发现未保存的草稿</DialogTitle>
+        </DialogHeader>
+        <div className="modal-body">
+          <DialogDescription id="recovery-description" className="modal-text">
+            Lullquill 找到了一份尚未写入原文件的恢复草稿。你可以恢复它继续编辑，或丢弃这份草稿。
+          </DialogDescription>
+          <div className="recovery-summary">
+            <div className="recovery-summary__title">{options.title}</div>
+            <div className="recovery-summary__path">
+              {options.path ?? '未保存的新文档'}
+            </div>
+            <div className="recovery-summary__time">草稿保存于 {formatLocalTime(options.updatedAt)}</div>
+            {options.missing && (
+              <p className="recovery-summary__missing">原文件已被移动或删除，恢复后的草稿将作为未命名文档保留。</p>
+            )}
+            {excerpt && <pre className="recovery-summary__preview">{excerpt}{excerpt.length >= 160 ? '…' : ''}</pre>}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" className="btn" data-action="discard" onClick={() => finish('discard')}>
+            丢弃
+          </Button>
+          <Button
+            ref={restoreRef}
+            type="button"
+            variant="default"
+            className="btn btn--primary"
+            data-action="restore"
+            onClick={() => finish('restore')}
+          >
+            恢复草稿
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Ask what to do with one recovery draft. Escape/backdrop resolves to
+ * `dismiss`, which keeps the snapshot untouched for a later launch.
+ */
+export function confirmRecovery(host: ModalHost, options: RecoveryDialogOptions): Promise<RecoveryChoice> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (choice: RecoveryChoice) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      host.close();
+      resolve(choice);
+    };
+
+    host.present(api => <RecoveryDialog options={options} api={api} finish={finish} />, {
+      onDismiss: () => finish('dismiss'),
+    });
+  });
+}
+
+export type ConflictChoice = 'reload' | 'overwrite' | 'saveAs' | 'recreate' | 'cancel';
+
+export interface FileConflictDialogOptions {
+  title: string;
+  path: string;
+  /** Whether the conflicting disk file still exists. */
+  exists: boolean;
+}
+
+function FileConflictDialog({
+  options,
+  api,
+  finish,
+}: {
+  options: FileConflictDialogOptions;
+  api: ModalApi;
+  finish: (choice: ConflictChoice) => void;
+}) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <Dialog
+      open
+      onOpenChange={open => {
+        if (!open) {
+          api.dismiss();
+        }
+      }}
+    >
+      <DialogContent
+        className="modal-card modal--conflict"
+        style={modalStyle(490)}
+        closeLabel="关闭对话框"
+        onCloseAutoFocus={api.handleCloseAutoFocus}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          cancelRef.current?.focus({ preventScroll: true });
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{options.exists ? '文件已在外部修改' : '文件已在外部删除或移动'}</DialogTitle>
+        </DialogHeader>
+        <div className="modal-body">
+          <DialogDescription id="conflict-description" className="modal-text">
+            {options.exists
+              ? `“${options.title}”在磁盘上的内容已被其他程序修改，而当前标签页还有未保存的本地修改。请选择如何处理，Lullquill 不会在未经确认的情况下覆盖任一版本。`
+              : `“${options.title}”对应的磁盘文件已被删除或移动。你的本地修改仍然保留，可以重新创建原文件，或另存到其他位置。`}
+          </DialogDescription>
+          <div className="conflict-path">{options.path}</div>
+        </div>
+        <DialogFooter>
+          <Button
+            ref={cancelRef}
+            type="button"
+            variant="outline"
+            className="btn"
+            data-action="cancel"
+            onClick={() => finish('cancel')}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="btn"
+            data-action="saveAs"
+            onClick={() => finish('saveAs')}
+          >
+            另存为…
+          </Button>
+          {options.exists ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                className="btn conflict-overwrite"
+                data-action="overwrite"
+                onClick={() => finish('overwrite')}
+              >
+                覆盖磁盘文件
+              </Button>
+              <Button
+                type="button"
+                variant="default"
+                className="btn btn--primary"
+                data-action="reload"
+                onClick={() => finish('reload')}
+              >
+                重新载入磁盘版本
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="default"
+              className="btn btn--primary"
+              data-action="recreate"
+              onClick={() => finish('recreate')}
+            >
+              重新创建文件
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Resolve how to handle a dirty local tab whose disk file changed or vanished. */
+export function confirmFileConflict(
+  host: ModalHost,
+  options: FileConflictDialogOptions,
+): Promise<ConflictChoice> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (choice: ConflictChoice) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      host.close();
+      resolve(choice);
+    };
+
+    host.present(api => <FileConflictDialog options={options} api={api} finish={finish} />, {
+      onDismiss: () => finish('cancel'),
+    });
+  });
+}
+
+export interface RecentDialogEntry {
+  path: string;
+  title: string;
+  openedAt: number;
+}
+
+export interface RecentDialogOptions {
+  entries: RecentDialogEntry[];
+  onOpen: (entry: RecentDialogEntry) => void;
+  onClear: () => void;
+}
+
+function RecentFilesDialog({
+  options,
+  api,
+}: {
+  options: RecentDialogOptions;
+  api: ModalApi;
+}) {
+  const [entries, setEntries] = useState<RecentDialogEntry[]>(options.entries);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  const handleOpen = (entry: RecentDialogEntry) => {
+    api.close();
+    options.onOpen(entry);
+  };
+
+  const handleClear = () => {
+    setEntries([]);
+    options.onClear();
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={open => {
+        if (!open) {
+          api.dismiss();
+        }
+      }}
+    >
+      <DialogContent
+        className="modal-card modal--recent"
+        style={modalStyle(560)}
+        closeLabel="关闭对话框"
+        onCloseAutoFocus={api.handleCloseAutoFocus}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          const first = document.querySelector<HTMLButtonElement>('.recent-item');
+          (first ?? closeRef.current)?.focus({ preventScroll: true });
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>最近文件</DialogTitle>
+        </DialogHeader>
+        <div className="modal-body">
+          <DialogDescription className="sr-only">
+            最近在 Lullquill 中打开或保存过的本地 Markdown 文件，仅保存在这台设备上。
+          </DialogDescription>
+          {entries.length === 0 ? (
+            <div className="recent-empty" role="status">
+              <p className="recent-empty__title">暂无最近文件</p>
+              <p className="recent-empty__hint">打开或保存 Markdown 文件后，会出现在这里。</p>
+            </div>
+          ) : (
+            <ul className="recent-list" aria-label="最近打开的文件">
+              {entries.map(entry => (
+                <li key={entry.path}>
+                  <button
+                    type="button"
+                    className="recent-item"
+                    data-recent-path={entry.path}
+                    title={entry.path}
+                    onClick={() => handleOpen(entry)}
+                  >
+                    <span className="recent-item__text">
+                      <span className="recent-item__title">{entry.title}</span>
+                      <span className="recent-item__path">{entry.path}</span>
+                    </span>
+                    <time className="recent-item__time" dateTime={safeIsoTime(entry.openedAt)}>
+                      {formatLocalTime(entry.openedAt)}
+                    </time>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="btn recent-clear"
+            data-action="clear-recent"
+            disabled={entries.length === 0}
+            onClick={handleClear}
+          >
+            清空列表
+          </Button>
+          <span className="modal-footer__spacer" aria-hidden="true" />
+          <Button
+            ref={closeRef}
+            type="button"
+            variant="default"
+            className="btn btn--primary"
+            data-action="close"
+            onClick={() => api.close()}
+          >
+            关闭
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Open the local recent-files picker. Clearing keeps the dialog open on its empty state. */
+export function openRecentDialog(host: ModalHost, options: RecentDialogOptions): void {
+  host.present(api => <RecentFilesDialog options={options} api={api} />);
+}

@@ -9,7 +9,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { setTheme, THEMES, useTheme, type ThemeId } from '@/lib/themes';
+import { setTheme, THEMES, type ThemeId } from '@/lib/theme-store';
+import { useTheme } from '@/lib/use-theme';
 
 /**
  * Status-bar theme switcher. Radix DropdownMenu supplies the roving focus,

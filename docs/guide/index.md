@@ -45,10 +45,15 @@ cargo run --manifest-path src-tauri/Cargo.toml
 2. `Ctrl+N` 新建空白文档，直接输入 Markdown。例如键入 `# 标题`、`- 列表`、`> 引用` 或 ```` ```rust ````，观察语法即时变成排版。
 3. `Ctrl+S` 保存。新文档会弹出原生保存对话框；文件名不带扩展名时自动保存为 `.md`。标题栏的未保存圆点消失、状态栏显示“已保存”即已写入磁盘。
 4. `Ctrl+Shift+L` 打开大纲侧栏；`Ctrl+/` 进入源码模式，再按一次返回排版视图。
-5. `Ctrl+O` 打开已有 `.md` 文件，也可以把文件路径作为启动参数传给 `Lullquill.exe`。
+5. `Ctrl+F` 查找，`Ctrl+H` 替换；`Ctrl+N` 再开一个标签，`Ctrl+Tab` 切换，`Ctrl+W` 关闭当前标签。
+6. `Ctrl+O` 或“文件 → 最近文件…”打开已有 `.md` 文件，也可以把文件路径作为启动参数传给 `Lullquill.exe`。已保存的本地文档可以直接把图片粘贴或拖进编辑区，通过“格式 → 图片资源…”管理。
 
-::: tip 先保存再插入相对路径图片
-相对路径图片以当前已打开文件所在目录为基准。尚未保存的新文档还没有目录，请先保存并重新打开（或切换一次源码模式）再插入 `./images/a.png` 之类的地址。
+::: tip 先保存再让图片落盘
+图片资源、恢复草稿与外部修改保护依赖桌面端原生能力。粘贴/拖入图片保存到 `assets/` 前请先保存新文档；未保存文档只显示提示。手工插入相对路径图片可用“格式 → 图片…”对话框，地址仍以当前文档目录为基准。
+:::
+
+::: info 当前文档与下载版本
+使用文档描述当前仓库实现；GitHub Release 的 v0.1.0 安装包尚未包含查找替换、自动恢复、冲突保护、图片资源管理与多标签等本地新增能力，需从当前源码构建体验。
 :::
 
 ## 常用快捷键速览
@@ -57,11 +62,12 @@ Windows / Linux 桌面使用 `Ctrl`，macOS 习惯使用 `Cmd`；界面目前统
 
 | 场景 | 快捷键 |
 | --- | --- |
-| 文件 | `Ctrl+N` 新建 · `Ctrl+O` 打开 · `Ctrl+S` 保存 · `Ctrl+Shift+S` 另存为 · `Ctrl+Q` 退出 |
+| 文件与标签 | `Ctrl+N` 新建标签 · `Ctrl+O` 打开 · `Ctrl+S` 保存 · `Ctrl+Shift+S` 另存为 · `Ctrl+W` 关闭标签 · `Ctrl+Tab` / `Ctrl+Shift+Tab` 切换标签 · `Ctrl+Q` 退出 |
 | 标题 | `Ctrl+0` 正文 · `Ctrl+1` … `Ctrl+6` 一至六级标题 |
 | 段落 | `Ctrl+Shift+Q` 引用 · `Ctrl+Shift+K` 代码块 · `Ctrl+Shift+[` 有序列表 · `Ctrl+Shift+]` 无序列表 · `Ctrl+Shift+X` 任务列表 · `Ctrl+T` 插入 3×3 表格 |
 | 行内格式 | `Ctrl+B` 加粗 · `Ctrl+I` 斜体 · `Alt+Shift+5` 删除线 · `Ctrl+E` 行内代码 · `Ctrl+K` 超链接 · `Ctrl+Shift+I` 图片 |
 | 视图 | `Ctrl+Shift+L` 大纲 · `Ctrl+/` 源码模式 |
+| 查找替换 | `Ctrl+F` 查找 · `Ctrl+H` 替换 · `Enter` / `Shift+Enter` 下一个 / 上一个匹配 · `Esc` 关闭查找栏 |
 | 通用 | `Ctrl+Z` 撤销 · `Ctrl+Y` 重做 · `Esc` 关闭菜单或对话框 |
 
 下一步：[编辑与快捷键](/guide/editing) · [主题与界面](/guide/themes) · [文件与可靠性](/guide/files)

@@ -12,6 +12,7 @@
    Tailwind class passed to a React island can still override them. */
 @import "./styles/base.css" layer(legacy);
 @import "./styles/shell.css" layer(legacy);
+@import "./styles/workspace.css" layer(legacy);
 @import "./styles/editor.css" layer(legacy);
 @import "./styles/highlight.css" layer(legacy);
 @import "./styles/overlays.css" layer(legacy);

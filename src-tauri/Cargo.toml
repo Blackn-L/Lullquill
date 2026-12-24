@@ -20,6 +20,8 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+# 便携式 Base64 解码（纯 Rust，无系统依赖），用于粘贴图片资源时解码 data URL / 原始 Base64。
+base64 = "0.22"
 # Windows 下启用 ShellExecuteExW 直调（不经过 PowerShell/cmd 启动器），配合 open::that_detached 使用。
 open = { version = "5", features = ["shellexecute-on-windows"] }
 # 纯 Rust 的 CommonMark + GFM 拉取式解析器（启用 tables / strikethrough / tasklists），
@@ -27,6 +29,14 @@ open = { version = "5", features = ["shellexecute-on-windows"] }
 pulldown-cmark = "0.13.6"
 # Unicode Script 属性（UAX #24），与前端正则的 \p{Script=...} 口径对齐。
 unicode-script = "0.5.9"
+
+# 原子“无覆盖重命名”的 OS 原语：Linux renameat2(RENAME_NOREPLACE) / macOS renamex_np(RENAME_EXCL)。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows MoveFileExW（不传 MOVEFILE_REPLACE_EXISTING）。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [features]
 # 与 `tauri build` 产出的正式版本保持一致：启用内嵌资源自定义协议（关闭 dev 模式）。
