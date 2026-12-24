@@ -1,0 +1,352 @@
+/* Local image resource manager. Every colour comes from Lullquill semantic
+   tokens so GitHub light/dark and Paper themes stay in sync. Rules are
+   unlayered and scoped under .image-manager* so they never leak into other
+   dialogs or the editor. */
+
+.image-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.image-manager__intro {
+  margin: 0;
+  color: var(--lq-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.image-manager__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 20px;
+  border: 1px dashed var(--lq-border);
+  border-radius: var(--lq-radius-lg);
+  background: var(--lq-surface);
+  text-align: center;
+}
+
+.image-manager__empty-title {
+  margin: 0;
+  color: var(--lq-text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.image-manager__empty-hint {
+  margin: 0;
+  max-width: 420px;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.image-manager__error-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--lq-border-soft);
+  border-radius: var(--lq-radius-md);
+  background: var(--lq-danger-soft);
+  color: var(--lq-danger);
+}
+
+.image-manager__error-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.image-manager__alert {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--lq-radius-md);
+  background: var(--lq-danger-soft);
+  color: var(--lq-danger);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.image-manager__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.image-manager__dot {
+  color: var(--lq-text-faint);
+}
+
+.image-manager__summary-missing {
+  color: var(--lq-danger);
+  font-weight: 500;
+}
+
+.image-manager__list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 26px;
+  padding: 0 4px;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+}
+
+.image-manager__select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--lq-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.image-manager__select-all input[type='checkbox'],
+.image-manager__check input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--lq-accent);
+  cursor: pointer;
+}
+
+.image-manager__select-all input[type='checkbox']:disabled,
+.image-manager__check input[type='checkbox']:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.image-manager__select-all input[type='checkbox']:focus-visible,
+.image-manager__check input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.image-manager__selected-count {
+  color: var(--lq-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.image-manager__list {
+  max-height: min(48vh, 380px);
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--lq-border-soft);
+  border-radius: var(--lq-radius-lg);
+  background: var(--lq-surface-raised);
+}
+
+.image-manager__row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 6px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--lq-border-soft);
+  color: var(--lq-text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.image-manager__row:last-child {
+  border-bottom: 0;
+}
+
+.image-manager__row:hover {
+  background: var(--lq-surface-hover-subtle);
+}
+
+.image-manager__check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+}
+
+.image-manager__check-placeholder {
+  width: 15px;
+  height: 15px;
+}
+
+.image-manager__file {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.image-manager__name {
+  overflow: hidden;
+  color: var(--lq-text);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-manager__path {
+  overflow: hidden;
+  color: var(--lq-text-faint);
+  font-family: var(--lq-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-manager__size {
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.image-manager__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--lq-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.image-manager__badge--referenced {
+  background: var(--lq-accent-soft);
+  color: var(--lq-link);
+}
+
+.image-manager__badge--unused {
+  border-color: var(--lq-border-soft);
+  background: var(--lq-surface-hover);
+  color: var(--lq-text-muted);
+}
+
+.image-manager__badge--missing {
+  background: var(--lq-danger-soft);
+  color: var(--lq-danger);
+}
+
+.image-manager__rename-button {
+  min-width: 0;
+  padding: 0 8px;
+  color: var(--lq-text-muted);
+}
+
+.image-manager__rename-button:hover {
+  color: var(--lq-text);
+}
+
+.image-manager__rename-form {
+  display: flex;
+  grid-column: 2 / -1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.image-manager__rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  font-size: 13px;
+}
+
+.image-manager__rename-save {
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.image-manager__row-error {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--lq-danger);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.image-manager__missing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.image-manager__section-title {
+  margin: 0;
+  color: var(--lq-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.image-manager__section-hint {
+  margin: 0;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.image-manager__list--missing {
+  max-height: 180px;
+}
+
+.image-manager__row--missing .image-manager__name {
+  color: var(--lq-text-muted);
+}
+
+.image-manager__missing-spacer {
+  width: 52px;
+}
+
+.image-manager__footer {
+  align-items: center;
+}
+
+.image-manager__footer .image-manager__trash:not(:disabled) {
+  border-color: transparent;
+  background: var(--lq-danger-soft);
+  color: var(--lq-danger);
+}
+
+.image-manager__footer .image-manager__trash:not(:disabled):hover {
+  background: var(--lq-danger-soft-active);
+  color: var(--lq-danger-hover);
+}
+
+.image-manager__footer .image-manager__trash:not(:disabled):active {
+  background: var(--lq-danger-soft-active);
+}
+
+/* While a rename/trash operation is in flight every dismissal route is
+   ignored; dim the close affordance so the locked state is visible. */
+.image-manager-dialog[data-busy='true'] .modal-x {
+  cursor: default;
+  opacity: 0.45;
+}

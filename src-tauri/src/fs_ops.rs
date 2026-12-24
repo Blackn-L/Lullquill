@@ -250,7 +250,7 @@ fn windows_error_message(code: Option<i32>) -> Option<&'static str> {
 ///
 /// Windows 原始错误码（32 / 33 / 112 / 39 / 123 / 206）只在 `cfg(windows)` 下映射；
 /// 其它平台退回系统错误文本，不会把 Unix errno 32（EPIPE）当成“文件被占用”。
-fn describe_os_error(err: &io::Error) -> String {
+pub(crate) fn describe_os_error(err: &io::Error) -> String {
     #[cfg(windows)]
     if let Some(message) = windows_error_message(err.raw_os_error()) {
         return message.to_string();
@@ -258,7 +258,7 @@ fn describe_os_error(err: &io::Error) -> String {
     err.to_string()
 }
 
-fn map_read_error(path: &Path, err: &io::Error) -> String {
+pub(crate) fn map_read_error(path: &Path, err: &io::Error) -> String {
     let display = path.display();
     match err.kind() {
         io::ErrorKind::NotFound => format!("找不到文件“{display}”，它可能已被移动或删除。"),
@@ -331,7 +331,7 @@ fn temp_file_name(pid: u32, sequence: u64, nonce: u128) -> String {
 ///
 /// 唯一性来自 `pid + AtomicU64 序号 + 纳秒时刻`；若仍碰撞（`AlreadyExists`）则换下一个序号重试。
 /// 其它错误（父目录不存在、无权限、只读文件系统等）立即返回，由调用方用**用户目标路径**翻译成中文错误。
-fn create_temp_file(parent: &Path) -> io::Result<(PathBuf, fs::File)> {
+pub(crate) fn create_temp_file(parent: &Path) -> io::Result<(PathBuf, fs::File)> {
     let pid = std::process::id();
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -398,10 +398,10 @@ fn existing_target_permissions(absolute: &Path) -> Result<Option<fs::Permissions
 /// 任何一步失败都直接返回错误，由调用方关闭句柄、删除临时文件；此时目标文件尚未被触碰。
 fn fill_temp_file(
     file: &mut fs::File,
-    content: &str,
+    content: &[u8],
     existing_permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
-    file.write_all(content.as_bytes())?;
+    file.write_all(content)?;
     if let Some(permissions) = existing_permissions {
         // Unix 上这会保留原文件的权限位（mode）；Windows 上只读目标已在前面拒绝，这里是无害的只读位保持。
         file.set_permissions(permissions)?;
@@ -412,14 +412,14 @@ fn fill_temp_file(
 /// 尽力把父目录的元数据变更（rename）落盘。仅 Unix 支持直接打开目录并 fsync；
 /// 其它平台（包括 Windows）没有可移植的 std 目录 fsync，保持空操作。失败不影响已完成的替换。
 #[cfg(unix)]
-fn sync_parent_directory(parent: &Path) {
+pub(crate) fn sync_parent_directory(parent: &Path) {
     if let Ok(directory) = fs::File::open(parent) {
         let _ = directory.sync_all();
     }
 }
 
 #[cfg(not(unix))]
-fn sync_parent_directory(_parent: &Path) {}
+pub(crate) fn sync_parent_directory(_parent: &Path) {}
 
 /// 目标若是指向文件的符号链接，返回它实际指向的目标路径，让原子替换更新真实
 /// 文件而不销毁链接目录项；普通路径（或尚不存在的新文件）原样返回。
@@ -458,10 +458,32 @@ fn resolve_write_target(absolute: &Path) -> Result<PathBuf, String> {
 /// Windows 上目标是只读文件时直接返回中文错误且不改动原文件；Unix 上只要目录可写，
 /// 只读文件同样可以被原子替换，并保留其只读权限位。
 pub fn write_markdown(path: &Path, content: &str) -> Result<String, String> {
+    let absolute = resolve_save_path(path)?;
+    write_markdown_to_absolute(&absolute, content)?;
+    Ok(absolute.to_string_lossy().into_owned())
+}
+
+/// 校验保存路径的文本、按与 [`write_markdown`] 相同的规则补全 `.md` 扩展名，并做词法绝对化。
+///
+/// 返回的绝对路径（不解析符号链接）是后续存在性检查、指纹校验与落盘共同使用的最终目标。
+pub(crate) fn resolve_save_path(path: &Path) -> Result<PathBuf, String> {
     validate_path_text(path, "保存")?;
     let final_path = ensure_markdown_extension(path)?;
-    let absolute = absolutize(&final_path)?;
+    absolutize(&final_path)
+}
 
+/// 与 [`resolve_save_path`] 相同地解析最终绝对路径，但用于只读的文件状态查询：
+/// 空路径等错误信息里的动作词由 `action` 指定（例如“读取文件状态”）。
+pub(crate) fn resolve_markdown_final_path(path: &Path, action: &str) -> Result<PathBuf, String> {
+    validate_path_text(path, action)?;
+    let final_path = ensure_markdown_extension(path)?;
+    absolutize(&final_path)
+}
+
+/// 把内容原子写入已经解析好的绝对路径 `absolute`（[`write_markdown`] 与带指纹校验的保存共用）。
+///
+/// 完整语义（符号链接解析、只读目标、权限保留、临时文件清理）见 [`write_markdown`]。
+pub(crate) fn write_markdown_to_absolute(absolute: &Path, content: &str) -> Result<(), String> {
     if absolute.is_dir() {
         return Err(format!(
             "无法保存“{}”：目标路径是一个文件夹。",
@@ -470,7 +492,7 @@ pub fn write_markdown(path: &Path, content: &str) -> Result<String, String> {
     }
 
     // 链接本身不替换：临时文件与 rename 都针对解析后的真实目标。
-    let write_target = resolve_write_target(&absolute)?;
+    let write_target = resolve_write_target(absolute)?;
     // 目标已存在时记录权限（跟随链接读取真实文件；Windows 只读目标会在此直接报错）。
     let existing_permissions = existing_target_permissions(&write_target)?;
     let Some(parent) = write_target
@@ -485,23 +507,85 @@ pub fn write_markdown(path: &Path, content: &str) -> Result<String, String> {
 
     // 临时文件创建失败的内部路径不出现在错误里：一律映射到用户目标路径。
     let (temp_path, mut temp_file) =
-        create_temp_file(parent).map_err(|err| map_write_error(&absolute, &err))?;
+        create_temp_file(parent).map_err(|err| map_write_error(absolute, &err))?;
 
-    if let Err(err) = fill_temp_file(&mut temp_file, content, existing_permissions) {
+    if let Err(err) = fill_temp_file(&mut temp_file, content.as_bytes(), existing_permissions) {
         drop(temp_file);
         let _ = fs::remove_file(&temp_path);
-        return Err(map_write_error(&absolute, &err));
+        return Err(map_write_error(absolute, &err));
     }
     // 先关闭临时文件句柄：Windows 不允许重命名仍处于打开状态的文件。
     drop(temp_file);
 
     if let Err(err) = fs::rename(&temp_path, &write_target) {
         let _ = fs::remove_file(&temp_path);
-        return Err(map_write_error(&absolute, &err));
+        return Err(map_write_error(absolute, &err));
     }
 
     sync_parent_directory(parent);
-    Ok(absolute.to_string_lossy().into_owned())
+    Ok(())
+}
+
+/// 在目标文件的同一目录写入任意字节并原子替换（恢复快照、图片资源的落盘复用此实现）。
+///
+/// 与 [`write_markdown_to_absolute`] 相同的顺序：`create_new` 独占临时文件 → 写入全部字节 →
+/// 尽力保留已有目标权限 → `sync_all` → 关闭句柄 → `rename` 原子替换 → Unix 尽力 fsync 父目录。
+/// 任何一步失败都会关闭并删除临时文件，原目标保持不变。调用方负责把 `io::Error` 翻译成中文。
+pub(crate) fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let existing_permissions = match fs::metadata(target) {
+        Ok(metadata) => {
+            if metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "目标路径是一个文件夹",
+                ));
+            }
+            Some(metadata.permissions())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    let Some(parent) = target.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "无法确定目标文件夹",
+        ));
+    };
+
+    let (temp_path, mut temp_file) = create_temp_file(parent)?;
+    if let Err(err) = fill_temp_file(&mut temp_file, bytes, existing_permissions) {
+        drop(temp_file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    // 先关闭临时文件句柄：Windows 不允许重命名仍处于打开状态的文件。
+    drop(temp_file);
+
+    if let Err(err) = fs::rename(&temp_path, target) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    sync_parent_directory(parent);
+    Ok(())
+}
+
+/// 在 `parent` 目录里创建一个独占临时文件，写入 `bytes` 并 `sync_all`，关闭句柄后返回其路径。
+///
+/// 供需要“先完整落盘到隐藏临时文件、再以不覆盖的方式发布为最终文件名”的场景使用（图片资源）。
+/// 失败时自动清理临时文件；调用方负责在发布成功后删除临时文件。
+pub(crate) fn create_synced_temp_file(parent: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let (temp_path, mut temp_file) = create_temp_file(parent)?;
+    if let Err(err) = temp_file
+        .write_all(bytes)
+        .and_then(|_| temp_file.sync_all())
+    {
+        drop(temp_file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    drop(temp_file);
+    Ok(temp_path)
 }
 
 #[cfg(test)]

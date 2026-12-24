@@ -1,0 +1,128 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  desktop,
+  type CheckedWriteResult,
+  type FileStamp,
+  type RecoverySnapshot,
+  type WrittenFileResult,
+} from '../src/bridge';
+
+interface InvokeCall {
+  cmd: string;
+  args: Record<string, unknown>;
+}
+
+type Internals = { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> };
+const target = window as unknown as { __TAURI_INTERNALS__?: Internals };
+
+function installInvoke(responder: (call: InvokeCall) => unknown): InvokeCall[] {
+  const calls: InvokeCall[] = [];
+  target.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      const call = { cmd, args };
+      calls.push(call);
+      return responder(call);
+    },
+  };
+  return calls;
+}
+
+afterEach(() => {
+  delete target.__TAURI_INTERNALS__;
+});
+
+describe('desktop bridge contract', () => {
+  it('detects the Tauri runtime dynamically from window internals', () => {
+    expect(desktop.isTauri).toBe(false);
+    installInvoke(() => null);
+    expect(desktop.isTauri).toBe(true);
+  });
+
+  it('sends recovery snapshot commands with the exact contract names and arguments', async () => {
+    const snapshot: RecoverySnapshot = {
+      id: 'tab-1',
+      path: 'C:\\Notes\\A.md',
+      title: 'A.md',
+      content: '# Draft\n',
+      updatedAt: 1700000000000,
+    };
+    const calls = installInvoke(call => {
+      if (call.cmd === 'list_recovery_snapshots') {
+        return [snapshot];
+      }
+      return null;
+    });
+    await desktop.saveRecoverySnapshot(snapshot);
+    expect(await desktop.listRecoverySnapshots()).toEqual([snapshot]);
+    await desktop.deleteRecoverySnapshot('tab-1');
+    expect(calls).toEqual([
+      { cmd: 'save_recovery_snapshot', args: { snapshot } },
+      { cmd: 'list_recovery_snapshots', args: {} },
+      { cmd: 'delete_recovery_snapshot', args: { id: 'tab-1' } },
+    ]);
+    // No camelCase/snake_case drift or second argument is sent for the no-arg list command.
+    expect(calls[1].args).toEqual({});
+  });
+
+  it('returns an empty list when a malformed list response is not an array', async () => {
+    installInvoke(() => null);
+    expect(await desktop.listRecoverySnapshots()).toEqual([]);
+  });
+
+  it('reads file stamps through file_stamp with a path argument', async () => {
+    const stamp: FileStamp = {
+      path: 'C:\\Notes\\A.md',
+      exists: true,
+      fingerprint: 'abc123',
+      size: 12,
+      modifiedMs: 99,
+    };
+    const calls = installInvoke(() => stamp);
+    expect(await desktop.fileStamp('C:\\Notes\\A.md')).toEqual(stamp);
+    expect(calls).toEqual([{ cmd: 'file_stamp', args: { path: 'C:\\Notes\\A.md' } }]);
+  });
+
+  it('sends checked writes positionally with expectedFingerprint and overwrite intact', async () => {
+    const written: WrittenFileResult = { status: 'written', path: 'C:\\Notes\\A.md', fingerprint: 'new-fp' };
+    const calls = installInvoke(() => written);
+    const result = await desktop.writeMarkdownFileChecked('C:\\Notes\\A.md', '# Body\n', 'old-fp', false);
+    expect(result).toEqual(written);
+    expect(calls).toEqual([
+      {
+        cmd: 'write_markdown_file_checked',
+        args: { path: 'C:\\Notes\\A.md', content: '# Body\n', expectedFingerprint: 'old-fp', overwrite: false },
+      },
+    ]);
+  });
+
+  it('supports the argument-object form and preserves null expectedFingerprint for new targets', async () => {
+    const conflict: CheckedWriteResult = {
+      status: 'conflict',
+      current: { path: 'C:\\New.md', exists: false, fingerprint: null, size: null, modifiedMs: null },
+    };
+    const calls = installInvoke(() => conflict);
+    const result = await desktop.writeMarkdownFileChecked({
+      path: 'C:\\New.md',
+      content: '# New\n',
+      expectedFingerprint: null,
+      overwrite: true,
+    });
+    expect(result).toEqual(conflict);
+    expect(calls[0]).toEqual({
+      cmd: 'write_markdown_file_checked',
+      args: { path: 'C:\\New.md', content: '# New\n', expectedFingerprint: null, overwrite: true },
+    });
+  });
+
+  it('keeps legacy read/write commands available and unchanged', async () => {
+    const calls = installInvoke(call => {
+      if (call.cmd === 'read_markdown_file') {
+        return { path: 'C:\\A.md', name: 'A.md', content: 'text' };
+      }
+      return 'C:\\A.md';
+    });
+    expect(await desktop.readMarkdownFile('C:\\A.md')).toEqual({ path: 'C:\\A.md', name: 'A.md', content: 'text' });
+    expect(await desktop.writeMarkdownFile('C:\\A.md', 'text')).toBe('C:\\A.md');
+    expect(calls.map(call => call.cmd)).toEqual(['read_markdown_file', 'write_markdown_file']);
+  });
+});

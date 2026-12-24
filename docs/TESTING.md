@@ -7,8 +7,8 @@
 | 层次 | 工具 / 位置 | 验证内容 | 环境 | CI 阻塞 |
 | --- | --- | --- | --- | --- |
 | 静态检查与生产构建 | `tsc --noEmit`（TypeScript 7.1.2）、Vite 8.4.5 | 严格类型、未使用变量/参数、React/Tailwind/Rust 桥类型、可打包性 | Node ≥22.12 | 是 |
-| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；共 8 文件 105 项 | Node ≥22.12 | 是（四平台） |
-| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；Windows 129 项，Unix 平台 127 项（2 项 Windows 专属） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
+| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；新增标签会话、恢复存储、磁盘冲突、桥接契约、查找替换（含真实 TipTap 高亮/替换）、图片资源与资源管理（fake gateway）；共 18 文件 362 项（标签会话、自动保存周期调度、恢复存储、磁盘冲突、桥接契约、查找替换/marks/源码撤销、图片解析/引用计划/剪贴板去重/管理器、无障碍真实对比度与焦点/ARIA/目标契约、入口 React-free 预算、主题 hook、懒 Modal 错误恢复）。 | Node ≥22.12 | 是（四平台） |
+| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows 215 项（`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
 | 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.12 | `Documentation` 工作流 |
 | 浏览器端到端 E2E | `scripts/e2e-check.mjs` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
@@ -83,9 +83,20 @@ CJK 逐字、Latin/数字连续串、标点与空白、日文/韩文、补充平
 
 Windows 基础配置仍为无边框 NSIS；macOS 原生装饰 + Overlay + 隐藏标题 + 交通灯位置 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage 且不带 macOS 专属字段。
 
+### 新增工作区、可靠性与编辑模块测试
+
+- `tests/workspace.test.ts`：标签创建/路径身份/恢复选择与滚动元数据、会话清单校验与损坏回退、最近文件更新/去重/上限/清空、未命名空文档判定、标签列表边界。
+- `tests/recovery.test.ts`：浏览器与内存恢复存储、串行队列保证 save→delete 顺序与 stale 不复活、损坏条目隔离、UI 恢复/丢弃/稍后流程、保存成功清理与恢复后保持脏状态。
+- `tests/file-conflict.test.ts`：指纹相等/不等/缺失/未知分类、冲突键去重、新目标预期、overwrite/reload 结果契约及类型守卫。
+- `tests/bridge-contract.test.ts`：invoke 参数/返回值形状与 camelCase 命令名、recovery/list/delete、fileStamp、checked write、资源命令透传与错误归一。
+- `tests/find-replace.test.ts`：字面量转义（含 `$&`/`$1`/`$$`、Unicode、emoji、重叠与全词边界）、富文本跨 marks/不跨 block、源码偏移、真实 TipTap decorations 不修改文档、替换单个/全部及撤销、查找栏选项、输入法/快捷键隔离、源码镜像/选区、切标签与恢复恢复后的状态。
+- `tests/images.test.ts`：MIME/扩展与 base64、文件名清理/保留 Unicode/Windows 保留名、相对路径规范化与引用提取/重写（内联、引用式、HTML、代码忽略）、引用/未引用/缺失分类、真实 TipTap 改名、控制器粘贴/拖放/原生路径/≤20 MiB/身份守卫/fake gateway、资源管理 UI 列表/重命名/仅未引用清理/错误恢复。
+
+这些测试在 happy-dom 或真实 TipTap（仍在 DOM 仿真）中运行；不启动真实 Tauri 窗口或原生文件对话框。
+
 ## 5. Rust 单元测试
 
-当前 **129 passed**：
+当前 Windows **215 passed**（`cargo test --locked --offline`）：
 
 | 模块 | 数量 | 覆盖点 |
 | --- | --- | --- |
@@ -94,6 +105,11 @@ Windows 基础配置仍为无边框 NSIS；macOS 原生装饰 + Overlay + 隐藏
 | `url_policy.rs` | 10 | http/https/mailto 允许；大小写、端口、查询、锚点、Unicode、IPv4 环回；危险/不支持协议、控制字符、仿冒、本地路径、畸形 URL 拒绝 |
 | `startup.rs` | 11 | 无/仅选项返回 None、跳过 flag/特殊选项、多文件取第一个、空参数忽略、Unicode/空格/相对路径保留 |
 | `close_state.rs` | 3 | 初始拦截、强制后放行、幂等 |
+| `recovery.rs` | 14 | 仅小写安全 ID、标题截断/内容与序列化上限；原子覆盖同 ID 无残留；列表降序与稳定排序、缺目录不创建、损坏/超大/错误命名跳过；删除幂等；过期临时清理与安全拒绝不产生文件 |
+| `file_stamp.rs` | 24 | FNV-1a64 标准向量与任意字节敏感、原始字节不随 mtime 变；缺文件/目录/空路径；新建与覆盖写、预期冲突、缺失与意外存在冲突、显式强制、只读失败保留原文件；并发 checked write 仅一个成功；camelCase tagged 结果形状 |
+| `assets.rs` | 41 | 五种魔数与大小/空/伪装拒绝、base64/Data URL、安全命名与不覆盖重发、列表过滤/排序/MIME、导入/重命名/扩展兼容、仅大小写改名的受保护 `.preserved`、严格写临时清理候选与受保护数据不删、并发改名仅一个赢、批量回收站原子校验与回滚、符号链接/目录逃逸拒绝（无建链权限 Windows 自动跳过真实建链断言）、已存在大小写变体目录真实路径复用、并发 source 重现不覆盖 |
+| `path_lock.rs` | 3 | 同键串行、不同键互不阻塞、引用计数回收 |
+| `noreplace.rs` | 4 | 目标缺失原子改名、目标存在拒绝且保留双方、不可覆盖已赢名字、缺失源无副作用 |
 
 ```powershell
 cargo test --manifest-path src-tauri/Cargo.toml --locked -- --list
@@ -105,15 +121,20 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 
 ## 6. 浏览器 E2E
 
-`scripts/e2e-check.mjs` 驱动本机 Edge 真实键鼠，当前 **16 个场景组、304 项通过、0 失败、无控制台错误**：
+`scripts/e2e-check.mjs` 驱动本机 Edge 真实键鼠，当前 **38 个场景组、1830 项通过、0 失败、无控制台错误**：
 
-`initial-layout`、`outline`、`source-mode`、`menus-and-dialogs`、`dirty-and-confirm`、`input-rules`、`paste-markdown`、`task-marker-in-existing-task`、`task-checkbox`、`links-and-images`、`formatting-and-table-toolbar`、`nested-list-styles`、`shortcuts-commands-and-source-outline`、`shortcuts-misc`、`responsive-screens`、`themes-and-narrow`。
+- 原 16 组：`initial-layout`、`outline`、`source-mode`、`menus-and-dialogs`、`dirty-and-confirm`、`input-rules`、`paste-markdown`、`task-marker-in-existing-task`、`task-checkbox`、`links-and-images`、`formatting-and-table-toolbar`、`nested-list-styles`、`shortcuts-commands-and-source-outline`、`shortcuts-misc`、`responsive-screens`、`themes-and-narrow`。
+- 工作区/可靠性：`tabs-and-session`、`recent-files-dialog`、`recovery-drafts`、`autosave-max-interval`、`desktop-startup-race`、`desktop-saveas-conflict-bind`、`desktop-overwrite-recreate-race`、`desktop-modal-cancel-settle`。
+- 查找/图片：`find-replace-rich`、`find-replace-source`、`find-replace-tabs-recovery`、`find-replace-rich-marks`、`find-replace-source-undo`、`find-replace-source-soft-wrap-scroll`、`find-replace-shortcuts`、`image-manager-smoke`。
+- 无障碍/响应式/性能回归：`find-link-hit-contrast`（链接内普通命中显式 ink，light/dark/paper 12.13/11.65/10.51:1；active 8.37/8.23/7.31:1，链接外正文保持链接色）、`accessibility-regressions`（三主题真实 Ctrl+K/Tab 按钮实心 focus 轮廓、主题 Radix menu 仅聚焦行有轮廓且 ArrowDown 焦点移动、active/inactive tab、原生菜单/任务 checkbox、查找普通/active/muted 对比度、未激活关闭图标与 dirty 点、源码按下态、语法注释）、`narrow-reflow-and-targets`（三主题 × 390/383/382/381/360/320，多主题/源码/查找各控件与正文 rect 均在屏内、目标 ≥24、无重叠；含 381/382 紧凑边界与 320 折叠查找）、`outline-composited-animation`（滑入/滑出、inert、点击定位、无宽度布局动画）、`tab-new-button-native`（真实鼠标/键盘 `+` 对脏/已打开/空标签行为）、`tab-overflow-reveal-native`（7 标签溢出右端首次变脏、close 命中与 resize 自动 reveal）。新增单元文件 `tests/accessibility.test.ts`（对比度/焦点规则/ARIA/响应式契约）、`bundle-budget.test.ts`（静态入口无 React）、`theme-hook.test.ts`、`modal-runtime-lazy.test.ts`。
 
-覆盖重点：默认浅色占位色/键盘背景保持、无横向溢出、大纲跟随光标与滚动及偏好持久化、源码统计口径一致/Tab/退出重建、菜单鼠标悬停与方向键/Enter/Esc/点击外关闭、shadcn Dialog 初始焦点/Tab 陷阱/Esc/遮罩取消/保存失败保持、链接与图片校验错误/清除/提交/编辑/移除、Toast 单条与自动消失、任务输入规则与复选框往返干净、表格工具条与嵌套列表、快捷键、640×600 下模态适应、三套主题的选择/即时令牌切换/持久化/非法值回落，以及 390px 窄屏保留主题图标触发并可成功切换。E2E 可只跑某组：`node scripts/e2e-check.mjs source-mode`。
+覆盖重点：在原有主题/菜单/焦点/任务/表格/源码/响应式验证上，新增真实键入后源码替换逐次 Ctrl+Z/Ctrl+Y 与更早键入历史、replace-all 一步撤销、富文本粗体/链接/行内代码 marks 保留、长无换行段落的视觉滚动、查找栏快捷键隔离；标签切换/关闭/重启与恢复草稿合并、持续输入最大间隔快照；另存为竞态中只覆盖/重载目标 B、强制覆盖遇外部删除重新询问；系统关闭取消挂起模态后 Promise/保存任务清理、再次保存和恢复继续；原生图片管理未保存提示等。
 
-截图与报告写入被忽略的 `scripts/screenshots/`。E2E 由本机 Edge headless 驱动，不启动真实 Tauri 窗口；浏览器预览自动使用 TS 统计/规范化回退。
+桌面竞态组通过 `page.addInitScript` 注入 Tauri internals 替身，浏览器自动化不替代真实桌面进程；原生 Rust 命令另有临时目录单测。图片保存/改名/回收的慢网关回滚由 `tests/images.test.ts` fake gateway 验证。截图与报告写入忽略的 `scripts/screenshots/`。原生窗口验收见 7.3。
 
 ## 7. 主题、性能与原生验收
+
+> 7.1–7.2 主要为 v0.1.0 基线的主题视觉与微基准方法；7.3 已补充本轮真实 Windows Tauri 窗口验收。未在物理 macOS/Linux 设备或真实触屏上验收；当前最终计数见第 1、4–6 节。
 
 ### 7.1 主题视觉检查
 
@@ -125,7 +146,20 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 
 ### 7.3 发布包实机检查
 
-本次 v0.1.0 Windows 便携包已实机冒烟通过：启动参数加载 UTF-8 样例（初始 5 词/27 字符）→ 键盘键入后脏标记即时出现、去抖后原生 Rust 统计变为 7 词/37 字符 → `Ctrl+S` 经异步原子写盘为 47 字节 UTF-8 无 BOM、目录无临时残留 → 源码模式键入 Markdown 标题后 Rust 源码分析更新为 10 词/43 字符。NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载并清理快捷方式/注册表通过；卸载不会删除安装目录中用户自行放入的文件。
+**本轮真实 Tauri/WebView2 debug 窗口验收（最终源码，cua 驱动）**：
+
+- `npm run build` + `cargo build --manifest-path src-tauri/Cargo.toml --locked --offline` 启动 `src-tauri/target/debug/lullquill.exe <临时样例.md>`；原生窗口真实加载样例并显示格式、代码高亮、任务与字数。
+- 原生 `Ctrl+F` 高亮 7 处，Enter 切到已完成任务中的 active 命中可读；`Ctrl+H` 全部替换 7 处为 omega，粗体 `bold omega` 与超链接 `link omega` 保留，Toast“已替换 7 处”、标题脏点与状态“未保存”。`Ctrl+S` 真实落盘并出现“已保存”，检查磁盘内容/相对资产链接正确。
+- 外部 PowerShell 修改临时文件后，干净标签自动重载外部新段落；本地输入后外部再次改写，真实弹出冲突对话框。实际 Tab 从“取消”到“另存为…”再到“覆盖磁盘文件”，每次键盘焦点都有清晰实色轮廓；Enter 覆盖后 Toast“已覆盖磁盘文件”，磁盘仅保留本地内容、外部冲突段未覆盖写入。
+- 源码模式 `Ctrl+H` 替换当前一处后 `Esc` + `Ctrl+Z` 恢复旧文本且因回到基线显示“已保存”，验证 WebView2 原生撤销与控制器清理输入历史。
+- Ctrl+N/Ctrl+Tab/Ctrl+W 与鼠标 `+` 新建验证：脏的已打开文件上点击 `+` 创建并激活干净空标签，原脏标签仍保留。UIA 树显示 tablist 只拥有 tab、关闭按钮独立、tabpanel 有可访问名称。退出时取消/不保存确认及键盘焦点正常。
+- 主题菜单：点击打开时所有静止行无边框，仅选中 ✓；Esc 回焦状态主题胶囊有蓝环，重新 Enter 打开后仅当前键盘焦点行有实心蓝轮廓。
+- 真实系统剪贴板 `System.Windows.Forms.Clipboard.SetImage` 设置的 96×64 蓝色“LQ”位图：旧版一次 Ctrl+V 落盘 2 个相同 PNG、插入 2 张。修复后最终 exe 单次粘贴只保存/插入 1 张；紧接着第二次有意粘贴保留 2 张、2 个资产。Ctrl+S 后 Markdown 为 `![image](assets/image-….png)` 相对路径，无绝对路径、无临时残留。
+- 恢复：新建未命名标签输入文字，等待 >1.2s，检查 `%APPDATA%\com.lullquill.desktop\recovery\<tabId>.json` 真实出现且 UTF-8 JSON 含草稿；`Stop-Process -Force` 后重启，欢迎标签先重读磁盘，弹出“发现未保存的草稿”，Enter“恢复草稿”后内容忠实还原为未保存；Ctrl+W 选择“不保存”后恢复目录为空。
+
+本轮验收发现并修复的回归：Radix 菜单误在静止时给所有行画边框；ARIA 重构后静态 `+` 按钮漏绑定；系统剪贴板位图被 `items`/`.files` 以不同 `lastModified` 暴露两次。最终重新构建并重测通过。**未执行**：运行时拖入真实 Explorer 文件、原生另存为路径选择、Windows 安装包升级、物理 macOS/Linux 原生验收。验收截图保存在本机临时目录 `%TEMP%\lq-native-accept-20261224\evidence`，不入库。
+
+历史 v0.1.0 Windows 便携包已实机冒烟通过：启动参数加载 UTF-8 样例（初始 5 词/27 字符）→ 键盘键入后脏标记即时出现、去抖后原生 Rust 统计变为 7 词/37 字符 → `Ctrl+S` 经异步原子写盘为 47 字节 UTF-8 无 BOM、目录无临时残留 → 源码模式键入 Markdown 标题后 Rust 源码分析更新为 10 词/43 字符。NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载并清理快捷方式/注册表通过；卸载不会删除安装目录中用户自行放入的文件。
 
 macOS / Linux 包由 `.github/workflows/release.yml` 在对应 runner 原生构建；发布前仍需在物理设备补充窗口拖动、系统交通灯/原生装饰、原生文件对话框、输入法与安装体验验收。完整复验清单：
 

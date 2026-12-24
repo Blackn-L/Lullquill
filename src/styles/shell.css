@@ -3,6 +3,10 @@
   position: relative;
   display: grid;
   grid-template-rows: var(--lq-titlebar-h) minmax(0, 1fr) var(--lq-status-h);
+  /* A single shrinkable column: the implicit `auto` column used to grow to
+     the title bar's min-content width (~382.5px), silently widening the
+     shell past narrow browser previews and clipping it via overflow:hidden. */
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   height: 100vh;
   height: 100dvh;
@@ -19,6 +23,7 @@
   z-index: 100;
   display: flex;
   align-items: center;
+  min-width: 0;
   height: var(--lq-titlebar-h);
   padding-left: 12px;
   background: var(--lq-canvas);
@@ -196,11 +201,18 @@
 .workspace {
   position: relative;
   display: flex;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: var(--lq-canvas);
 }
 
+/* Outline width is layout state, not an animated property: the open panel
+   still takes --lq-outline-w in the flex row, but the slide is a single
+   composited transform on the inner panel while this outer box clips it.
+   `.is-closing` keeps the open box for the 180ms slide-out; app.ts removes it
+   on transitionend (or immediately under reduced motion) to collapse the
+   row. Nothing animates width or border-right-width. */
 .outline {
   flex: 0 0 auto;
   width: 0;
@@ -209,10 +221,10 @@
   overflow: hidden;
   background: var(--lq-surface);
   border-right: 0 solid var(--lq-border);
-  transition: width 180ms var(--lq-ease-out), border-right-width 180ms var(--lq-ease-out);
 }
 
-.outline.is-open {
+.outline.is-open,
+.outline.is-closing {
   width: var(--lq-outline-w);
   border-right-width: 1px;
 }
@@ -222,6 +234,17 @@
   flex-direction: column;
   width: var(--lq-outline-w);
   height: 100%;
+  transform: translateX(-100%);
+  transition: transform 180ms var(--lq-ease-out);
+  will-change: transform;
+}
+
+.outline.is-open .outline__inner {
+  transform: translateX(0);
+}
+
+.outline.is-closing .outline__inner {
+  transform: translateX(-100%);
 }
 
 .outline__header {
@@ -429,6 +452,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  min-width: 0;
   height: var(--lq-status-h);
   padding: 0 12px 0 16px;
   overflow: hidden;
@@ -450,9 +474,15 @@
   min-width: 0;
 }
 
+/* Status readouts shrink (word stats ellipsis) before the controls do. */
+.statusbar__right {
+  flex: 0 0 auto;
+}
+
 .save-state {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 6px;
   color: var(--lq-text-muted);
   font-variant-numeric: tabular-nums;
@@ -494,8 +524,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 21px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 9px;
   border: 1px solid var(--lq-border-subtle);
   border-radius: var(--lq-radius-pill);
   background: var(--lq-surface-raised);
@@ -558,9 +588,13 @@
   color: var(--lq-text);
 }
 
+/* Pressed label: mix the link colour toward the theme's body ink. On light
+   and paper that deepens the blue/rust; on dark it lightens the blue. The
+   result clears 4.5:1 on both the resting tint and its hover tint in every
+   theme (the raw light link on tint was 4.38:1). */
 .source-toggle[aria-pressed='true'] {
   background: var(--lq-accent-tint);
-  color: var(--lq-link);
+  color: color-mix(in srgb, var(--lq-link) 80%, var(--lq-text));
 }
 
 .source-toggle[aria-pressed='true']:hover {
@@ -716,7 +750,10 @@
     display: none;
   }
 
-  .outline.is-open {
+  /* Both the open and the closing slide keep the overlay presentation so the
+     closing transform is visible above the full-width editor. */
+  .outline.is-open,
+  .outline.is-closing {
     position: absolute;
     top: 0;
     bottom: 0;
@@ -791,6 +828,62 @@
   }
 }
 
+/* <=382px browser previews (320px reflow target). The original titlebar
+   chrome has a ~382.5px min-content width, so 381px/382px previews overflowed
+   by 1.5/0.5px; the compact tier covers that whole range. 383px and above keep
+   the existing spacious chrome (verified clean at 383 and 390), and the
+   390px/desktop layouts never reach these rules. Desktop >=760px is unchanged. */
+@media (max-width: 382px) {
+  .app-shell {
+    --lq-column-pad: 16px;
+  }
+
+  .titlebar {
+    padding-left: 4px;
+  }
+
+  .titlebar__brand,
+  .menubar {
+    gap: 0;
+  }
+
+  .menubar__button {
+    padding: 0 4px;
+    font-size: 12px;
+    letter-spacing: 0;
+  }
+
+  .titlebar__outline-toggle {
+    width: 28px;
+    margin-right: 0;
+  }
+
+  .win-btn {
+    width: 30px;
+  }
+
+  .statusbar {
+    gap: 4px;
+    padding: 0 6px 0 8px;
+  }
+
+  .statusbar__left,
+  .statusbar__right {
+    gap: 5px;
+  }
+
+  /* The save-state already carries its own dot; the hairline separator is
+     decorative and costs room the word stats can use instead. */
+  .statusbar__left > .statusbar__sep {
+    display: none;
+  }
+
+  .source-toggle {
+    gap: 4px;
+    padding: 0 5px;
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Platform-aware desktop chrome                                              */
 /* -------------------------------------------------------------------------- */
@@ -817,5 +910,66 @@
     min-width: 0;
     margin: 0 8px;
     transform: none;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Coarse pointers (touch screens / tablets)                                  */
+/* -------------------------------------------------------------------------- */
+
+/* Desktop pointer-fine density stays untouched. On wide touch surfaces the
+   chrome grows to ~44px targets; narrow phones keep the compact 390/320px
+   layout above so nothing overflows, with the explicit 24px+ minima intact. */
+@media (pointer: coarse) and (min-width: 700px) {
+  .app-shell {
+    --lq-titlebar-h: 44px;
+    --lq-status-h: 44px;
+  }
+
+  .menubar__button {
+    height: 44px;
+    padding: 0 12px;
+  }
+
+  .titlebar__outline-toggle {
+    width: 44px;
+    height: 44px;
+    margin-right: 2px;
+  }
+
+  .win-btn {
+    width: 44px;
+  }
+
+  .outline__close {
+    width: 40px;
+    height: 40px;
+  }
+
+  .theme-tag {
+    height: 36px;
+    padding: 0 12px;
+  }
+
+  .source-toggle {
+    height: 36px;
+    padding: 0 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  .outline__link {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+
+  .table-toolbar {
+    height: auto;
+    padding: 4px;
+  }
+
+  .table-tool {
+    height: 40px;
+    padding: 0 11px;
   }
 }

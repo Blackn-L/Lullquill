@@ -19,7 +19,7 @@ import {
   writeStoredTheme,
   type ThemeId,
   type ThemeStorage,
-} from '../src/lib/themes';
+} from '../src/lib/theme-store';
 
 const root = process.cwd();
 const read = (relative: string) => readFileSync(path.join(root, relative), 'utf8');
@@ -190,7 +190,7 @@ describe('theme token contract (src/styles/tokens.css)', () => {
     expect(resolved('github-light', '--lq-canvas')).toBe('#ffffff');
     expect(resolved('github-light', '--lq-text')).toBe('#1f2328');
     expect(resolved('github-light', '--lq-text-muted')).toBe('#59636e');
-    expect(resolved('github-light', '--lq-text-faint')).toBe('#8c959f');
+    expect(resolved('github-light', '--lq-text-faint')).toBe('#59636e');
     expect(resolved('github-light', '--lq-accent')).toBe('#0969da');
     expect(resolved('github-light', '--lq-surface')).toBe('#f6f8fa');
     expect(resolved('github-light', '--lq-syntax-keyword')).toBe('#cf222e');

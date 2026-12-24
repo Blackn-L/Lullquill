@@ -288,14 +288,17 @@
   margin-top: 5px;
 }
 
+/* The label is the hit target: 24x24 with the 16px checkbox centred inside.
+   The compensating offsets keep the glyph and the following text at exactly
+   the same position as a bare 16px box flush with the list. */
 .tiptap ul[data-type='taskList'] > li > label {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  margin: 4.8px 9px 0 2px;
+  width: 24px;
+  height: 24px;
+  margin: 0.8px 5px 0 -2px;
   user-select: none;
   -webkit-user-select: none;
   cursor: pointer;
@@ -667,5 +670,16 @@
 @keyframes ProseMirror-cursor-blink {
   to {
     visibility: hidden;
+  }
+}
+
+/* Coarse pointers: a 32px checkbox label still keeps the 16px box centred and
+   stays inside one task row's vertical rhythm (44px would overlap the next
+   item's target and cause mis-taps). */
+@media (pointer: coarse) {
+  .tiptap ul[data-type='taskList'] > li > label {
+    width: 32px;
+    height: 32px;
+    margin: -3.2px 1px 0 -6px;
   }
 }

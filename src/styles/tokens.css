@@ -28,9 +28,9 @@
 }
 
 /* --------------------------------------------------------------------------
-   github-light — default. Pinned to the original Lullquill light palette:
-   editor canvas #ffffff, muted ink #59636e, faint ink #8c959f, kbd/surface
-   #f6f8fa, brand blue #0969da.
+   github-light — default. Editor canvas #ffffff, muted ink #59636e, faint
+   ink #59636e (gray-550, >=4.5:1 on canvas, surface, hover and tint fills),
+   kbd/surface #f6f8fa, brand blue #0969da.
    -------------------------------------------------------------------------- */
 [data-theme='github-light'] {
   color-scheme: light;
@@ -64,11 +64,14 @@
   --lq-raw-ghl-green-700: #116329;
   --lq-raw-ghl-green-50: #dafbe1;
   --lq-raw-ghl-yellow-600: #bf8700;
+  --lq-raw-ghl-yellow-700: #9a6700;
   --lq-raw-ghl-yellow-50: #fff8c5;
   --lq-raw-ghl-close: #e81123;
   --lq-raw-ghl-close-active: #c50f1f;
   --lq-raw-ghl-on-close: #ffffff;
-  --lq-raw-ghl-syn-comment: #6e7781;
+  /* gray-550 is the lightest Primer gray that clears AA on white, #f6f8fa,
+     #f3f4f6 and the tinted status surfaces. gray-450 stays for borders. */
+  --lq-raw-ghl-syn-comment: #59636e;
   --lq-raw-ghl-syn-keyword: #cf222e;
   --lq-raw-ghl-syn-string: #0a3069;
   --lq-raw-ghl-syn-number: #0550ae;
@@ -98,7 +101,7 @@
   --lq-text: var(--lq-raw-ghl-ink);
   --lq-text-muted: var(--lq-raw-ghl-gray-550);
   --lq-text-on-tint: var(--lq-raw-ghl-gray-600);
-  --lq-text-faint: var(--lq-raw-ghl-gray-450);
+  --lq-text-faint: var(--lq-raw-ghl-gray-550);
   --lq-text-on-accent: var(--lq-raw-ghl-white);
   --lq-text-on-danger: var(--lq-raw-ghl-white);
 
@@ -121,12 +124,14 @@
   --lq-accent-tint-hover: rgba(9, 105, 218, 0.12);
   --lq-selection-bg: rgba(9, 105, 218, 0.18);
   --lq-selection-text: var(--lq-raw-ghl-ink);
+  /* Every focus indicator is an opaque accent colour: translucent rings
+     washed out below the 3:1 non-text minimum on light and paper surfaces. */
   --lq-focus-ring: var(--lq-raw-ghl-blue-500);
-  --lq-focus-ring-primary: rgba(9, 105, 218, 0.45);
-  --lq-focus-ring-menu: rgba(9, 105, 218, 0.55);
-  --lq-focus-ring-soft: rgba(9, 105, 218, 0.4);
-  --lq-focus-ring-image: rgba(9, 105, 218, 0.36);
-  --lq-focus-ring-checkbox: rgba(9, 105, 218, 0.5);
+  --lq-focus-ring-primary: var(--lq-focus-ring);
+  --lq-focus-ring-menu: var(--lq-focus-ring);
+  --lq-focus-ring-soft: var(--lq-focus-ring);
+  --lq-focus-ring-image: var(--lq-focus-ring);
+  --lq-focus-ring-checkbox: var(--lq-focus-ring);
   --lq-focus-halo: rgba(9, 105, 218, 0.16);
 
   /* Feedback, status and window chrome */
@@ -136,7 +141,7 @@
   --lq-danger-soft-active: var(--lq-raw-ghl-red-100);
   --lq-danger-ring: rgba(207, 34, 46, 0.12);
   --lq-success: var(--lq-raw-ghl-green-600);
-  --lq-attention: var(--lq-raw-ghl-yellow-600);
+  --lq-attention: var(--lq-raw-ghl-yellow-700);
   --lq-window-close-bg: var(--lq-raw-ghl-close);
   --lq-window-close-active-bg: var(--lq-raw-ghl-close-active);
   --lq-window-close-fg: var(--lq-raw-ghl-on-close);
@@ -151,7 +156,7 @@
   --lq-input-bg: var(--lq-raw-ghl-white);
   --lq-input-border: var(--lq-raw-ghl-gray-250);
   --lq-input-border-hover: var(--lq-raw-ghl-gray-400);
-  --lq-input-placeholder: var(--lq-raw-ghl-gray-450);
+  --lq-input-placeholder: var(--lq-raw-ghl-gray-550);
   --lq-button-bg: var(--lq-raw-ghl-white);
   --lq-button-text: var(--lq-raw-ghl-ink);
   --lq-button-border: var(--lq-raw-ghl-gray-250);
@@ -313,11 +318,11 @@
   --lq-selection-bg: rgba(56, 139, 253, 0.35);
   --lq-selection-text: var(--lq-raw-ghd-fg-bright);
   --lq-focus-ring: var(--lq-raw-ghd-blue-hover);
-  --lq-focus-ring-primary: rgba(88, 166, 255, 0.55);
-  --lq-focus-ring-menu: rgba(88, 166, 255, 0.65);
-  --lq-focus-ring-soft: rgba(88, 166, 255, 0.5);
-  --lq-focus-ring-image: rgba(88, 166, 255, 0.45);
-  --lq-focus-ring-checkbox: rgba(88, 166, 255, 0.55);
+  --lq-focus-ring-primary: var(--lq-focus-ring);
+  --lq-focus-ring-menu: var(--lq-focus-ring);
+  --lq-focus-ring-soft: var(--lq-focus-ring);
+  --lq-focus-ring-image: var(--lq-focus-ring);
+  --lq-focus-ring-checkbox: var(--lq-focus-ring);
   --lq-focus-halo: rgba(56, 139, 253, 0.32);
 
   /* Feedback, status and window chrome */
@@ -505,11 +510,11 @@
   --lq-selection-bg: rgba(177, 93, 43, 0.24);
   --lq-selection-text: var(--lq-raw-paper-ink);
   --lq-focus-ring: var(--lq-raw-paper-rust);
-  --lq-focus-ring-primary: rgba(164, 71, 31, 0.45);
-  --lq-focus-ring-menu: rgba(164, 71, 31, 0.58);
-  --lq-focus-ring-soft: rgba(164, 71, 31, 0.42);
-  --lq-focus-ring-image: rgba(164, 71, 31, 0.38);
-  --lq-focus-ring-checkbox: rgba(164, 71, 31, 0.5);
+  --lq-focus-ring-primary: var(--lq-focus-ring);
+  --lq-focus-ring-menu: var(--lq-focus-ring);
+  --lq-focus-ring-soft: var(--lq-focus-ring);
+  --lq-focus-ring-image: var(--lq-focus-ring);
+  --lq-focus-ring-checkbox: var(--lq-focus-ring);
   --lq-focus-halo: rgba(164, 71, 31, 0.18);
 
   /* Feedback, status and window chrome */

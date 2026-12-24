@@ -27,6 +27,44 @@ export interface NativeSourceAnalysis {
   normalized: string;
 }
 
+/** A local autosave recovery draft. `id` is the owning workspace tab id. */
+export interface RecoverySnapshot {
+  id: string;
+  path: string | null;
+  title: string;
+  content: string;
+  updatedAt: number;
+}
+
+/** Cheap on-disk identity used for external-change detection and checked saves. */
+export interface FileStamp {
+  path: string;
+  exists: boolean;
+  fingerprint: string | null;
+  size: number | null;
+  modifiedMs: number | null;
+}
+
+export interface WrittenFileResult {
+  status: 'written';
+  path: string;
+  fingerprint: string;
+}
+
+export interface ConflictingFileResult {
+  status: 'conflict';
+  current: FileStamp;
+}
+
+export type CheckedWriteResult = WrittenFileResult | ConflictingFileResult;
+
+export interface CheckedWriteArgs {
+  path: string;
+  content: string;
+  expectedFingerprint?: string | null;
+  overwrite: boolean;
+}
+
 export const MARKDOWN_EXTENSIONS = ['md', 'markdown', 'mdown', 'mkd', 'txt'];
 
 /** Turn an unknown rejection from invoke/dialog into readable Chinese-friendly text. */
@@ -80,6 +118,52 @@ export const desktop = {
   async writeMarkdownFile(path: string, content: string): Promise<string> {
     const result = await invoke<string>('write_markdown_file', { path, content });
     return typeof result === 'string' && result ? result : path;
+  },
+
+  // ---------------------------------------------------------------------------
+  // Workspace / reliability commands (recovery drafts + checked atomic saves)
+  // ---------------------------------------------------------------------------
+
+  /** Persist a local recovery draft atomically under the app data directory. */
+  async saveRecoverySnapshot(snapshot: RecoverySnapshot): Promise<void> {
+    await invoke<void>('save_recovery_snapshot', { snapshot });
+  },
+
+  /** Snapshots ordered by `updatedAt` descending (newest first). */
+  async listRecoverySnapshots(): Promise<RecoverySnapshot[]> {
+    const snapshots = await invoke<RecoverySnapshot[]>('list_recovery_snapshots');
+    return Array.isArray(snapshots) ? snapshots : [];
+  },
+
+  async deleteRecoverySnapshot(id: string): Promise<void> {
+    await invoke<void>('delete_recovery_snapshot', { id });
+  },
+
+  async fileStamp(path: string): Promise<FileStamp> {
+    return invoke<FileStamp>('file_stamp', { path });
+  },
+
+  /**
+   * Check the expected disk fingerprint and atomically write as one backend
+   * task. `overwrite: true` is reserved for a conflict the user explicitly
+   * chose to resolve by replacing/recreating the disk file.
+   */
+  async writeMarkdownFileChecked(
+    pathOrArgs: string | CheckedWriteArgs,
+    content = '',
+    expectedFingerprint: string | null = null,
+    overwrite = false,
+  ): Promise<CheckedWriteResult> {
+    const args: CheckedWriteArgs =
+      typeof pathOrArgs === 'string'
+        ? { path: pathOrArgs, content, expectedFingerprint, overwrite }
+        : pathOrArgs;
+    return invoke<CheckedWriteResult>('write_markdown_file_checked', {
+      path: args.path,
+      content: args.content,
+      expectedFingerprint: args.expectedFingerprint ?? null,
+      overwrite: Boolean(args.overwrite),
+    });
   },
 
   /** CPU work runs on a Rust blocking-pool worker; the WebView never parses on keystrokes. */

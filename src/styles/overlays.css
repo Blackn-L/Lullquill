@@ -491,3 +491,13 @@
     padding-left: 20px;
   }
 }
+
+/* Coarse pointers: desktop menus use denser 30px rows; touch gets roomier
+   targets. (React/shadcn controls use the pointer-coarse utilities on
+   Button; legacy chrome has its own coarse blocks in shell/workspace/find.) */
+@media (pointer: coarse) {
+  .menu-item {
+    height: 40px;
+    padding: 0 10px;
+  }
+}

@@ -8,9 +8,15 @@ import { Slot } from "radix-ui"
  * Keeps the standard variant/size API (default = brand primary action).
  * `.btn` / `.btn--primary` are compatibility hooks for existing selectors and
  * carry no styles of their own.
+ *
+ * Focus ring: never pair `outline-none` with `focus-visible:outline-2`.
+ * Tailwind v4's `outline-none` sets `--tw-outline-style: none`, which
+ * `outline-2` reads back, so the computed outline-style stays `none` and
+ * keyboard focus disappears. `outline-solid` writes `solid` into that variable
+ * only on focus-visible; at rest the outline is absent.
  */
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap border text-[13px] leading-none font-medium select-none transition-[background-color,border-color,color,box-shadow] duration-[120ms] ease-out outline-none focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:cursor-default disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "group/button inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap border text-[13px] leading-none font-medium select-none transition-[background-color,border-color,color,box-shadow] duration-[120ms] ease-out focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11 disabled:pointer-events-none disabled:cursor-default disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
