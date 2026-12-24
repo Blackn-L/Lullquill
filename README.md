@@ -17,7 +17,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ![Lullquill 默认浅色主题](docs/screenshots/overview.png)
 
 > [!NOTE]
-> 仓库源码包含下方列出的查找替换、本地恢复草稿、冲突安全保存、图片资源与多标签能力；目前尚未提交为新版本。GitHub 最新 Release `v0.1.0` 的安装包早于这些改动，如需体验新能力请从当前源码构建（`npm run build` 后运行 Tauri，或本地调试构建）。
+> 当前版本 **v0.1.1** 已于 2026-12-24 发布，包含下方列出的查找替换、本地恢复草稿、冲突安全保存、图片资源管理、多标签与界面无障碍升级。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.1) 下载对应平台安装包或校验和；也可以从当前源码构建。
 
 ## 为什么是 Lullquill
 
@@ -245,7 +245,7 @@ npm run tauri build -- --bundles nsis
 
 | 验证项 | 结果 |
 | --- | --- |
-| 前端构建 | `tsc --noEmit`（TypeScript 7.1.2）通过；Vite 8.4.5 构建通过（2,661 个模块）。**入口 JS 888.11 kB raw / 274.10 kB gzip**（较同轮 React 解耦前 1,098.82 kB / 340.26 kB 缩小约 19%）；入口 CSS 94.10 kB / 18.10 kB gzip；图片资源管理器保持懒加载独立 chunk（JS 14.43 kB / 4.77 kB gzip，CSS 5.51 kB / 1.27 kB gzip）。React/ReactDOM 仅在后续异步共享 chunk 中加载，入口静态闭包无 React |
+| 前端构建 | `tsc --noEmit`（TypeScript 7.1.2）通过；Vite 8.4.5 构建通过（2,661 个模块）。**入口 JS 888.11 kB raw / 274.11 kB gzip**（较同轮 React 解耦前 1,098.82 kB / 340.26 kB 缩小约 19%）；入口 CSS 94.10 kB / 18.10 kB gzip；图片资源管理器保持懒加载独立 chunk（JS 14.43 kB / 4.77 kB gzip，CSS 5.51 kB / 1.27 kB gzip）。React/ReactDOM 仅在后续异步共享 chunk 中加载，入口静态闭包无 React |
 | 前端单元测试 | **18 个文件，362 passed / 0 failed**：原 8 套基础测试 + `workspace`、`recovery`、`file-conflict`、`bridge-contract`、`find-replace`、`images`、`accessibility`、`bundle-budget`、`theme-hook`、`modal-runtime-lazy`；覆盖标签会话、恢复周期调度、冲突规则、查找 marks/源码撤销、图片引用与剪贴板去重、焦点/对比度/ARIA/响应式契约、入口无 React 预算与懒 Modal 错误恢复 |
 | Rust 单元测试 | Windows **215 passed / 0 failed**：文本引擎 48、文件编码与原子读写 57、URL 白名单 10、启动参数 11、关闭状态 3、恢复快照 14、指纹与条件写入 24、图片资源 41、路径锁 3、平台无覆盖重命名 4。当前新增 Rust 分支仍仅在本机 Windows 运行，Unix/macOS 实机与远端 CI 尚未执行 |
 | Rust 静态检查 | `cargo fmt --check` 通过；`cargo clippy --locked --offline --all-targets -- -D warnings` 通过（本机 Windows GNU 工具链） |
@@ -256,7 +256,7 @@ npm run tauri build -- --bundles nsis
 | 大文档微基准（v0.1.0 基线） | 约 3.9 万字符、640 个顶层块：所见即所得派发由 7.04 ms/次降至 0.76 ms/次（9.3×），逐键序列化 30 次 → 0 次；源码输入派发由 26.68 ms/次降至 0.72 ms/次（37×）。环境为 Windows Edge headless；本轮新增功能未重跑该基准 |
 | 跨平台 Chrome 与懒加载（v0.1.0 基线） | 当时 Windows 原生浏览器 E2E 304 项通过；模拟 macOS / Linux 浏览器探针 198 项通过（原生按钮隐藏、macOS 交通灯留白、平台快捷键、1180/760/640/390 布局、390 主题切换）。当前 Windows E2E 已包含这些既有响应式/主题组，但本轮未重跑模拟 macOS/Linux 探针 |
 | 真实便携版实机冒烟（v0.1.0 基线，Windows x64） | 当时安装包实机验证：启动参数打开 UTF-8 样例、键入后原生 Rust 统计更新、`Ctrl+S` 原子写盘 47 字节无 BOM 且无临时残留、源码标题分析更新、NSIS 静默安装/卸载清理通过。v0.1.0 产物早于本轮新增功能，不能把这些结果当作新能力的实机验收 |
-| 多平台构建与发布流程 | CI 与 Release 工作流定义仍覆盖 Windows、Ubuntu 22.04 x64、macOS arm64 与 macOS x64 的原生构建、测试及发布；本轮改动尚未提交/推送，因此新 HEAD 的 CI、安装包与产物未更新 |
+| 多平台构建与发布流程 | CI 与 Release 工作流覆盖 Windows、Ubuntu 22.04 x64、macOS arm64 与 macOS x64 的原生构建、测试及发布。v0.1.1 按“分支 → PR → CI → 合入 main → 版本标签”发布；精确的 CI 结论、六平台产物与校验和以 GitHub Actions / Releases 为准 |
 
 > 浏览器 E2E 自动化仍在非 Tauri 环境通过注入桌面桥替身验证竞态；另已用真实 Windows Tauri/WebView2 窗口人工式 cua 验收主要原生读写、恢复、模态与剪贴板位图流程。真实原生验收不等同于全平台实机认证：系统文件拖放、原生另存为路径选择及物理 macOS/Linux 设备的 WebView 差异仍应在正式发版前补验。性能入口体积收益是确定性的；首绘与 LongTask 的小幅改善在噪声范围内，低端 CPU 节流下不承诺加速。
 

@@ -4,7 +4,9 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.1.1] - 2026-12-24
+
+Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新。本版本在保持原有本地优先、轻量所见即所得体验的基础上，加入查找替换、恢复草稿、冲突保护、本地图片资源与多标签，并修复界面焦点、对比度、窄屏适配与原生剪贴板问题。
 
 ### Added
 
@@ -15,7 +17,7 @@
 - **多标签、最近文件与会话恢复**：脏标签逐个确认关闭；会话恢复标签列表/活动标签并重读磁盘，脏正文通过恢复草稿恢复；最近文件最多 10 条；`Ctrl+W`、`Ctrl+Tab`、`Ctrl+Shift+Tab`。
 - **Rust 可靠 I/O 模块**：`recovery.rs`、`file_stamp.rs`、`assets.rs`、`path_lock.rs`、`noreplace.rs`，新增 10 个异步 Tauri 命令；新增 target-specific `libc` / `windows-sys` 与 `base64` 依赖。受保护 `.preserved` 中转避免大小写改名数据被陈旧清理删除；真实大小写变体目录按同目录处理，符号链接重定向拒绝。
 - **界面无障碍与响应式加固**：所有 shadcn 按钮真实实色键盘焦点（三主题高压对比 ring）；Light faint/placeholder/syntax comment/pressed toggle 达到 AA；find active/普通命中显式高亮对比；激活/未激活标签、原生菜单/任务 checkbox、Radix 下拉焦点可见；标签 ARIA 重构为纯 tablist + 独立关闭控件 + tabpanel；命中区 ≥24px、320/360 窄预览无裁切；大纲滑入改 composited transform。
-- **入口按需解耦**：框架无关 theme store 与懒加载 modal runtime 将 React/ReactDOM 移出入口，入口 JS 1,098.82→888.11 kB raw、340.26→274.10 kB gzip（约 −19%），并新增 bundle budget/theme hook/modal 懒加载测试。注意总 settle 传输基本持平，弱机节流 CPU 启动成本不一定降低。
+- **入口按需解耦**：框架无关 theme store 与懒加载 modal runtime 将 React/ReactDOM 移出入口，入口 JS 1,098.82→888.11 kB raw、340.26→274.11 kB gzip（约 −19%），并新增 bundle budget/theme hook/modal 懒加载测试。注意总 settle 传输基本持平，弱机节流 CPU 启动成本不一定降低。
 
 ### Fixed
 
@@ -28,9 +30,9 @@
 
 ### Known limitations
 
-- 本段对应当前开发分支源码变更，尚未发布或更新 v0.1.0 产物。
 - 查找仅字面量、不跨块；恢复是有限快照非完整历史；外部保护不构成跨进程原子 CAS；图片仅本地栅格且回收站手动还原；标签共享一个编辑器，撤销历史不按标签保留。
 - 新原生流程已过 Rust/前端单测、真实 Edge E2E 与真实 Windows Tauri debug 窗口验收；原生可撤销编辑路径为已弃用的 `execCommand('insertText')`，Windows WebView2 实测，物理 macOS WKWebView / Linux WebKitGTK 的真实撤销/拖放与运行时 OS 文件拖放、另存为路径选择仍待实机验收。
+- `0.1.1` 重点验证 Windows 原生窗口与跨平台自动测试；安装包继续采用未签名/ad-hoc 签名，不含内置自动更新；物理 macOS/Linux 新功能的体验建议在升级后补充验收。
 
 ## [0.1.0] - 2026-12-23
 
@@ -66,4 +68,5 @@
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
+[0.1.1]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.0
