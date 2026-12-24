@@ -528,7 +528,7 @@ await section('menus-and-dialogs', async () => {
   await sleep(220);
   eq((await page.locator('.modal-title').textContent()).trim(), '关于 Lullquill', 'about dialog title');
   const aboutText = await page.locator('.modal-card').innerText();
-  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.1') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
+  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.2') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
   check((await page.locator('.about-logo svg').count()) === 1, 'about shows brand logo');
   await page.screenshot({ path: path.join(shots, '24-about-modal-1180.png') });
   await page.locator('.modal-footer .btn--primary').click();
