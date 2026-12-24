@@ -1,6 +1,6 @@
 # 发布手册
 
-本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.1**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
+本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.2**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
 
 ## 0. 发布流程：分支 → PR → CI → 合入 main → 标签发布
 
@@ -35,19 +35,19 @@
 
 ## 1. 版本语义与字段
 
-采用 SemVer：MAJOR 不兼容变更；MINOR 向后兼容功能；PATCH 向后兼容修复。0.x 阶段可能以 `0.1.1` 形式集中发布新增工作流与可靠性修复；应在 CHANGELOG 中明确范围。Git tag 使用 `v0.1.1`，包版本使用 `0.1.1`。
+采用 SemVer：MAJOR 不兼容变更；MINOR 向后兼容功能；PATCH 向后兼容修复或文档更正。Git tag 使用 `v0.1.2`，包版本使用 `0.1.2`。`0.1.1` 交付新增写作工作流；`0.1.2` 修正其便携包内过期的范围说明并加测试，应用功能与0.1.1相同。Lullquill 不含内置自动更新器，用户通过 Releases 手动获取新版本。
 
-发版前同步检查（0.1.1 实际值）：
+发版前同步检查（0.1.2 实际值）：
 
 | 位置 | 当前值 |
 | --- | --- |
-| `package.json` / `package-lock.json` 根版本 | `0.1.1` |
-| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.1` |
-| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.1` / `Lullquill` / `com.lullquill.desktop` |
-| `src/ui/dialogs.tsx` 关于对话框 | `v0.1.1` |
-| `scripts/e2e-check.mjs` 关于对话框断言 | `v0.1.1` |
+| `package.json` / `package-lock.json` 根版本 | `0.1.2` |
+| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.2` |
+| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.2` / `Lullquill` / `com.lullquill.desktop` |
+| `src/ui/dialogs.tsx` 关于对话框 | `v0.1.2` |
+| `scripts/e2e-check.mjs` 关于对话框断言 | `v0.1.2` |
 | `CHANGELOG.md`、README、SECURITY、SUPPORT、使用/发布文档 | 对应版本与事实 |
-| `.github/workflows/release.yml` 手动默认标签 | `v0.1.1` |
+| `.github/workflows/release.yml` 手动默认标签 | `v0.1.2` |
 
 `package-lock.json` 中其他依赖自身的 `0.1.0` 等版本不应批量替换；只改根项目字段。`Cargo.lock` 只改 `name = "lullquill"` 对应包的版本。
 
@@ -68,7 +68,7 @@ npm ci --prefix docs
 npm run build --prefix docs
 ```
 
-完整浏览器 E2E：另开终端运行 `npm run dev`，执行 `node scripts/e2e-check.mjs`。当前 0.1.1 验收基线：Vitest **18 个文件 362 passed**、Rust **215 passed（Windows）**、Edge headless E2E **38 组 1830 passed / 0 failed / NO_CONSOLE_ERRORS**、Vite 构建 **2,661 模块**、文档站构建通过。入口 JS 为 888.11 kB raw / 274.11 kB gzip；这些数字随依赖/代码变动以实际日志为准。
+完整浏览器 E2E：另开终端运行 `npm run dev`，执行 `node scripts/e2e-check.mjs`。当前 0.1.2 验收基线：Vitest **18 个文件 363 passed**、Rust **215 passed（Windows）**、Edge headless E2E **38 组 1830 passed / 0 failed / NO_CONSOLE_ERRORS**、Vite 构建 **2,661 模块**、文档站构建通过。入口 JS 为 888.11 kB raw / 274.11 kB gzip；这些数字随依赖/代码变动以实际日志为准。
 
 真实 Windows 11 Tauri/WebView2 debug 窗口已用 cua 验收：启动参数、原生查找/全部替换、保存、外部修改重载、脏冲突覆盖、源码替换撤销、标签 `+`/Ctrl+Tab/关闭确认、主题菜单键盘焦点、系统剪贴板位图去重、恢复快照强杀重启恢复。**未在真实桌面窗口覆盖**：运行时 Explorer 文件拖入、原生另存为路径选择、安装包升级；**未在物理 macOS/Linux 设备**验收新原生流程，由发布前 CI 与后续实机反馈补充。
 
@@ -82,8 +82,8 @@ npm run build --prefix docs
 - `SHA256SUMS.txt`（对以上六件）
 
 ```powershell
-gh release view v0.1.1 --repo Blackn-L/Lullquill
-gh release download v0.1.1 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
+gh release view v0.1.2 --repo Blackn-L/Lullquill
+gh release download v0.1.2 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
 Get-Content .\release-check\SHA256SUMS.txt
 ```
 
@@ -91,16 +91,22 @@ Get-Content .\release-check\SHA256SUMS.txt
 
 本地仍可用 GNU 工具链做 Windows 冒烟：`npm run tauri build -- --bundles nsis`；GNU debug/release 可能打印 `.rsrc merge failure: multiple non-default manifests` 链接警告，属已知资源清单提示且退出码为0。官方 Release 使用 MSVC 静态链接 WebView2 加载器。`dist/`、`src-tauri/target/`、`scripts/screenshots/`、`docs/node_modules/`、`docs/.vitepress/cache|dist` 与手工 `release/` 均被忽略，不提交二进制或临时验收数据。
 
-## 4. v0.1.1 Release 说明
+## 4. v0.1.2 Release 说明
 
-发布日期：2026-12-24。以下正文已按发布门禁审核，可用于 `gh release edit v0.1.1 --notes-file <file>`。
+发布日期：2026-12-24。以下正文已按发布门禁审核，可用于 `gh release edit v0.1.2 --notes-file <file>`。
 
 ```markdown
-# Lullquill v0.1.1 · 落笔无声
+# Lullquill v0.1.2 · 落笔无声
 
 发布日期：2026-12-24
 
-Lullquill 是一个本地优先、轻量、所见即所得的 Markdown 编辑器。v0.1.1 聚焦高频写作工作流、文件可靠性与无障碍体验，提供 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64 安装包。
+Lullquill 是一个本地优先、轻量、所见即所得的 Markdown 编辑器。v0.1.2 是文档修正版本，应用功能与 v0.1.1 相同：修正 Windows 便携包内使用说明的过期功能范围，并增加打包文案回归测试；推荐下载本版本。提供 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64 安装包。
+
+## 此版本修正
+
+- Windows 便携包内 `使用说明.txt` 不再错误声称缺少查找替换、自动恢复、多标签或图片资源；同步说明关键边界。
+- 关于对话框、安装包/应用元数据、Release 默认标签与当前使用文档同步为 `0.1.2`。
+- 新增打包配置测试，防止随包说明与已交付功能再次脱节。
 
 ## 亮点
 
@@ -114,7 +120,7 @@ Lullquill 是一个本地优先、轻量、所见即所得的 Markdown 编辑器
 
 ## 验证
 
-- 前端：TypeScript 7 + Vite 8 构建通过（2,661 模块）；Vitest 18 个文件 362 passed / 0 failed。
+- 前端：TypeScript 7 + Vite 8 构建通过（2,661 模块）；Vitest 18 个文件 363 passed / 0 failed；随包 Windows 说明由真实 Release 产物校验版本与内容。
 - Rust：Windows 215 passed / 0 failed；`cargo fmt --check` 与 `cargo clippy --locked --all-targets -- -D warnings` 通过；同一提交由四平台 CI 矩阵验证。
 - 浏览器：Edge headless E2E 38 个场景组、1830 passed / 0 failed、无控制台错误；覆盖原生 mock 契约、保存/恢复竞态、查找替换撤销与格式、剪贴板去重、键盘焦点/对比度/ARIA/窄屏回归。
 - 真实原生窗口：Windows 11 Tauri/WebView2 debug 构建经 cua 验收启动参数、查找替换、落盘与冲突覆盖、恢复草稿强杀重启、标签、主题菜单焦点与真实剪贴板位图粘贴。
@@ -122,9 +128,9 @@ Lullquill 是一个本地优先、轻量、所见即所得的 Markdown 编辑器
 
 ## 下载
 
-- Windows x64：`Lullquill_0.1.1_x64-setup.exe`、`Lullquill_0.1.1_windows-x64-portable.zip`
-- macOS：`Lullquill_0.1.1_macos-aarch64.dmg`、`Lullquill_0.1.1_macos-x64.dmg`
-- Linux x86_64：`Lullquill_0.1.1_linux-x86_64.deb`、`Lullquill_0.1.1_linux-x86_64.AppImage`
+- Windows x64：`Lullquill_0.1.2_x64-setup.exe`、`Lullquill_0.1.2_windows-x64-portable.zip`
+- macOS：`Lullquill_0.1.2_macos-aarch64.dmg`、`Lullquill_0.1.2_macos-x64.dmg`
+- Linux x86_64：`Lullquill_0.1.2_linux-x86_64.deb`、`Lullquill_0.1.2_linux-x86_64.AppImage`
 - `SHA256SUMS.txt`：以上六件资产的 SHA-256 校验值
 
 ## 说明
@@ -133,5 +139,5 @@ Lullquill 是一个本地优先、轻量、所见即所得的 Markdown 编辑器
 - 支持 Windows 10/11 x64（WebView2）、macOS 10.15+ 与兼容的现代 Linux 桌面；完整 Web 版、iOS、Android 尚未发布。
 - Windows 可执行文件未代码签名，可能触发 SmartScreen；macOS 为 ad-hoc 签名且未公证，首次打开可能需在系统设置允许；Linux 包未签名。请只从本 Release 下载并核对 SHA-256，无内置自动更新器。
 - 查找为字面量、不跨块，不支持正则；恢复是有界快照而非完整版本历史；标签共享一个编辑器；图片仅本地栅格（单张 ≤20 MiB），回收站及崩溃受保护中转文件需手动还原，不会上传或云同步。
-- 新原生流程重点在 Windows WebView2 实测；物理 macOS/Linux 上的原生撤销、系统拖放与路径细节仍欢迎实机反馈。界面目前为简体中文；许可证 MIT。
+- **下载提示**：`v0.1.1` 应用本体可用，但其便携包内附旧范围说明；v0.1.2 已更正说明并按同一门禁重新构建，推荐使用 v0.1.2。物理 macOS/Linux 上的原生撤销、系统拖放与路径细节仍欢迎实机反馈。界面目前为简体中文；许可证 MIT。
 ```

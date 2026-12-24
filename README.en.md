@@ -17,7 +17,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.1** was released on 2026-12-24 and includes the find/replace, local recovery drafts, conflict-safe saving, image asset management, tabs, and accessibility upgrades described below. Download the package for your platform and its checksum from [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.1), or build from the current source.
+> **v0.1.2** was released on 2026-12-24 and includes the find/replace, local recovery drafts, conflict-safe saving, image asset management, tabs, and accessibility upgrades described below. Download the package for your platform and its checksum from [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.2), or build from the current source.
 
 ## Why Lullquill
 
@@ -184,7 +184,7 @@ Lullquill/
 │  ├─ capabilities/default.json core:default, dialog:default
 │  ├─ tauri.conf.json           CSP, asset protocol, NSIS settings
 │  └─ Cargo.toml / Cargo.lock
-├─ tests/                       Vitest: 18 files, 362 tests (workspace / recovery / conflict / bridge / find / images / accessibility / bundle budget / theme hook / lazy modal + originals)
+├─ tests/                       Vitest: 18 files, 363 tests (workspace / recovery / conflict / bridge / find / images / accessibility / bundle budget / theme hook / lazy modal + originals)
 ├─ scripts/                     e2e-check.mjs, visual-check.mjs (local headless Edge)
 ├─ examples/示例文档.md
 ├─ docs/                        ARCHITECTURE.md, TESTING.md, RELEASE.md, screenshots/
@@ -241,7 +241,7 @@ npm run tauri build -- --bundles nsis
 | Check | Result |
 | --- | --- |
 | Frontend build | `tsc --noEmit` (TypeScript 7.1.2) and Vite 8.4.5 build pass (2,661 modules). **Entry JS 888.11 kB raw / 274.11 kB gzip** (about 19% smaller raw than 1,098.82 kB / 340.26 kB before React decoupling in the same round); entry CSS 94.10 kB / 18.10 kB gzip; the image manager remains a lazy chunk (JS 14.43 kB / 4.77 kB gzip, CSS 5.51 kB / 1.27 kB gzip). React/ReactDOM load only in later async shared chunks; the static entry closure contains no React |
-| Frontend unit tests | **18 files, 362 passed / 0 failed**: the original eight suites + `workspace`, `recovery`, `file-conflict`, `bridge-contract`, `find-replace`, `images`, `accessibility`, `bundle-budget`, `theme-hook`, `modal-runtime-lazy`; covers tab sessions, periodic recovery, conflict rules, find marks/source undo, image references and clipboard dedupe, focus/contrast/ARIA/reflow contracts, React-free entry budget, and lazy-modal error recovery |
+| Frontend unit tests | **18 files, 363 passed / 0 failed**: the original eight suites + `workspace`, `recovery`, `file-conflict`, `bridge-contract`, `find-replace`, `images`, `accessibility`, `bundle-budget`, `theme-hook`, `modal-runtime-lazy`; covers tab sessions, periodic recovery, conflict rules, find marks/source undo, image references and clipboard dedupe, focus/contrast/ARIA/reflow contracts, React-free entry budget, and lazy-modal error recovery |
 | Rust unit tests | Windows **215 passed / 0 failed**: text engine 48, codecs/atomic I/O 57, URL allowlist 10, startup 11, close state 3, recovery snapshots 14, stamps/checked writes 24, image assets 41, path lock 3, OS no-replace rename 4. New Rust branches have run locally on Windows only; new Unix/macOS runs and remote CI are still pending |
 | Rust static checks | `cargo fmt --check` and `cargo clippy --locked --offline --all-targets -- -D warnings` pass on local Windows GNU |
 | Browser E2E | **38 scenario groups, 1830 passed / 0 failed**, no console errors, exit 0. On top of the 32 functional groups: `find-link-hit-contrast` (ordinary/active hit foreground inside links across three themes), `accessibility-regressions` (real keyboard focus/contrast/ARIA/fonts/icons across three themes), `narrow-reflow-and-targets` (320/360/390 across themes/source/find and hit targets), `outline-composited-animation`, `tab-new-button-native`, and `tab-overflow-reveal-native` |
@@ -251,7 +251,7 @@ npm run tauri build -- --bundles nsis
 | Large-document microbenchmark (v0.1.0 baseline) | ~39k characters, 640 top-level blocks: WYSIWYG dispatch 7.04 ms → 0.76 ms per edit (9.3×), 30 full serializations → 0 for 30 edits; source input dispatch 26.68 ms → 0.72 ms (37×). Windows Edge headless; not re-run for the new features |
 | Cross-platform chrome and lazy loading (v0.1.0 baseline) | The then-current Windows browser E2E passed 304 checks; simulated macOS/Linux probes passed 198 checks (native buttons hidden, macOS traffic-light inset, platform shortcuts, 1180/760/640/390 layout, theme switching at 390). Current Windows E2E still includes those responsive/theme groups, but simulated macOS/Linux probes were not re-run this round |
 | Real portable smoke (historical v0.1.0 baseline, Windows x64) | The then-current package opened a UTF-8 sample by startup argument, updated native stats while typing, wrote 47 UTF-8 bytes without BOM atomically via `Ctrl+S` with no temp residue, updated Rust source analysis after adding a heading, and passed NSIS silent install/uninstall cleanup. v0.1.0 binaries predate these features and are not acceptance evidence for them |
-| Multi-platform build/release workflows | CI and Release cover native builds, tests, and publication on Windows, Ubuntu 22.04 x64, macOS arm64, and macOS x64. v0.1.1 ships through branch → PR → CI → merge to main → version tag; exact CI conclusions, six package assets, and checksums live in GitHub Actions and Releases |
+| Multi-platform build/release workflows | CI and Release cover native builds, tests, and publication on Windows, Ubuntu 22.04 x64, macOS arm64, and macOS x64. v0.1.2 ships through branch → PR → CI → merge to main → version tag; exact CI conclusions, six package assets, and checksums live in GitHub Actions and Releases |
 
 > Automated browser E2E still runs without Tauri and models desktop races with injected bridge doubles; in addition, the main native persistence, recovery, modal and clipboard-bitmap flows were accepted through a real Windows Tauri/WebView2 window driven by cua. That native smoke is not full-platform certification: OS file drag/drop, native Save As picking, and physical macOS/Linux WebView differences still need release acceptance. The entry-size reduction is deterministic; small FCP/LongTask changes are within noise and no speedup is promised under low-end CPU throttling.
 

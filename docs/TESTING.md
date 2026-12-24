@@ -7,7 +7,7 @@
 | 层次 | 工具 / 位置 | 验证内容 | 环境 | CI 阻塞 |
 | --- | --- | --- | --- | --- |
 | 静态检查与生产构建 | `tsc --noEmit`（TypeScript 7.1.2）、Vite 8.4.5 | 严格类型、未使用变量/参数、React/Tailwind/Rust 桥类型、可打包性 | Node ≥22.12 | 是 |
-| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；新增标签会话、恢复存储、磁盘冲突、桥接契约、查找替换（含真实 TipTap 高亮/替换）、图片资源与资源管理（fake gateway）；共 18 文件 362 项（标签会话、自动保存周期调度、恢复存储、磁盘冲突、桥接契约、查找替换/marks/源码撤销、图片解析/引用计划/剪贴板去重/管理器、无障碍真实对比度与焦点/ARIA/目标契约、入口 React-free 预算、主题 hook、懒 Modal 错误恢复）。 | Node ≥22.12 | 是（四平台） |
+| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；新增标签会话、恢复存储、磁盘冲突、桥接契约、查找替换（含真实 TipTap 高亮/替换）、图片资源与资源管理（fake gateway）；共 18 文件 363 项（标签会话、自动保存周期调度、恢复存储、磁盘冲突、桥接契约、查找替换/marks/源码撤销、图片解析/引用计划/剪贴板去重/管理器、无障碍真实对比度与焦点/ARIA/目标契约、入口 React-free 预算、主题 hook、懒 Modal 错误恢复）。 | Node ≥22.12 | 是（四平台） |
 | Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows 215 项（`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
 | 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.12 | `Documentation` 工作流 |

@@ -117,4 +117,18 @@ describe('desktop packaging configs', () => {
     expect(linux.bundle.macOS).toBeUndefined();
     expect(base.bundle.category).toBe('Productivity');
   });
+
+  it('keeps the portable Windows guide versioned and current with shipped features', () => {
+    const guide = readFileSync(path.join(process.cwd(), 'packaging', 'windows', '使用说明.txt'), 'utf8');
+    expect(guide).toContain('Lullquill v__VERSION__ 便携版');
+    expect(guide).toContain('Lullquill___VERSION___windows-x64-portable.zip');
+    for (const feature of ['查找替换', '恢复草稿', '冲突保护', '图片资源', '多标签', '最近文件']) {
+      expect(guide, `portable guide should describe ${feature}`).toContain(feature);
+    }
+    // Stale scope statements previously shipped inside the archive even after
+    // the app gained these features; keep them from returning silently.
+    expect(guide).not.toContain('当前不包含：PDF/HTML/Word 导出、打印、查找替换');
+    expect(guide).not.toContain('自动保存或崩溃恢复');
+    expect(guide).not.toContain('多标签页。');
+  });
 });
