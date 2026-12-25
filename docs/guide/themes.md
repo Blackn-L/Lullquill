@@ -23,21 +23,27 @@
 主题定义在 `src/styles/tokens.css`，分三层：
 
 1. **原始色板** `--lq-raw-<theme>-*`：只记录原始颜色、阴影等值，组件不直接消费。
-2. **语义令牌** `--lq-*`：每套主题必须定义完全相同的 112 项。涵盖：
+2. **语义令牌** `--lq-*`：每套主题必须定义完全相同的 113 项（v0.1.3 新增 `--lq-shadow-tab`）。涵盖：
    - 表面与文字：画布、常规/抬升/悬停表面、反色表面、文字/弱化/淡色/反色文字；
    - 边框、强调色与交互态、焦点环、选区；
    - 危险、成功、注意、窗口关闭色、Toast 图标色；
    - 输入框、按钮、代码、行内代码、高亮标记、表头/选中单元格、滚动条；
    - 语法高亮：注释、关键字、字符串、数字、函数、类型、变量、标签、元信息、标点、新增/删除配色；
-   - 阴影、遮罩、编辑器与源码字体排版度量。
+   - 阴影（含活动标签抬升 `--lq-shadow-tab`）、遮罩、编辑器与源码字体排版度量。
 3. **工具映射**：`src/index.css` 使用 Tailwind CSS 4 的 `@theme inline` 把语义令牌映射为 `bg-background`、`text-foreground`、`bg-popover`、`bg-primary` 等 shadcn 槽位与 `lq-*` 工具类。`inline` 保留 `var()` 引用，切换主题无需重建 CSS。
 
-`src/lib/themes.ts` 是主题注册表与运行时：`THEMES`、`REQUIRED_THEME_TOKENS`、`applyTheme`、`setTheme`、`useTheme` 以及安全存储读写。
+`src/lib/theme-store.ts` 是无框架的主题注册表与运行时：`THEMES`、`REQUIRED_THEME_TOKENS`、`applyTheme`、`setTheme`、`initTheme` 以及安全存储读写；`src/lib/themes.ts` 保留原有桶导出，`src/lib/use-theme.ts` 提供 React `useTheme`。
+
+## 标签栏与关于页（v0.1.3）
+
+- 标签栏高 38px，活动标签是 8px 圆角的哑光中性画布胶囊：静止时没有饱和蓝色顶线或强调色内阴影，只以 `--lq-shadow-tab`（浅色/深色/暖纸各自定义的低透明度外阴影）从标签条上抬升；非活动标签透明，悬停使用中性表面。键盘聚焦的活动标签绘制“1px 画布隔层 + 实心 `--lq-focus-ring`”的两层内嵌环，非活动标签也保留实色焦点轮廓；关闭按钮、脏点、溢出滚动与 ARIA 不变。标签视口额外向外扩出 3px 阴影绘制区，负外边距抵消布局占位。
+- 标签栏右侧的同目录文件夹胶囊沿用非活动标签的克制节奏（透明底、弱化文字、悬停中性底），打开的是 Radix 下拉菜单；当前活动条目只用中性 `surface-hover` 与 ✓ 区分，未保存圆点取 `--lq-attention` 琥珀色。它消费同一套语义令牌，因此无需为三套主题分别写颜色。
+- “帮助 → 关于 Lullquill”新增 GitHub 仓库入口，卡片使用 `--lq-accent-tint`/`--lq-text` 等语义令牌，悬停、按下与 `focus-visible` 轮廓在深浅主题中保持一致；图标为装饰性（`aria-hidden`），可访问名称说明点击后会打开 GitHub 仓库。该卡片只是应用内入口，不嵌入或托管任何网页。
 
 ## 新增一套内置主题
 
 1. 在 `src/styles/tokens.css` 添加 `[data-theme='your-theme']` 块，先定义原始色板，再把全部语义令牌映射到该色板；设置正确的 `color-scheme`。
-2. 在 `src/lib/themes.ts` 的 `THEMES` 与 `THEME_IDS` 注册标识、中文标签、描述、明暗类型、`themeColor` 与三枚预览色。
+2. 在 `src/lib/theme-store.ts` 的 `THEMES` 与 `THEME_IDS` 注册标识、中文标签、描述、明暗类型、`themeColor` 与三枚预览色。
 3. 运行 `npm test`。`tests/theme.test.ts` 会验证所有主题的令牌集合完全一致、`var()` 引用可解析、关键文字/背景对比度、元数据与持久化/回退行为。
 4. 运行 `npm run build` 与浏览器 E2E，并至少在 1180×800 与 640px 窄屏检查正文、代码、表格、菜单、对话框、Toast 的可读性。
 

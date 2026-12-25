@@ -3,6 +3,7 @@ import {
   desktop,
   type CheckedWriteResult,
   type FileStamp,
+  type FolderListing,
   type RecoverySnapshot,
   type WrittenFileResult,
 } from '../src/bridge';
@@ -124,5 +125,29 @@ describe('desktop bridge contract', () => {
     expect(await desktop.readMarkdownFile('C:\\A.md')).toEqual({ path: 'C:\\A.md', name: 'A.md', content: 'text' });
     expect(await desktop.writeMarkdownFile('C:\\A.md', 'text')).toBe('C:\\A.md');
     expect(calls.map(call => call.cmd)).toEqual(['read_markdown_file', 'write_markdown_file']);
+  });
+
+  it('lists sibling markdown files through list_folder_markdown_files with documentPath intact', async () => {
+    const listing: FolderListing = {
+      directory: 'C:\\Notes\\Sub',
+      directoryName: 'Sub',
+      files: [
+        { path: 'C:\\Notes\\Sub\\A.md', name: 'A.md' },
+        { path: 'C:\\Notes\\Sub\\B.txt', name: 'B.txt' },
+      ],
+    };
+    const calls = installInvoke(call => (call.cmd === 'list_folder_markdown_files' ? listing : null));
+    expect(await desktop.listFolderMarkdownFiles('C:\\Notes\\Sub\\A.md')).toEqual(listing);
+    expect(calls).toEqual([
+      { cmd: 'list_folder_markdown_files', args: { documentPath: 'C:\\Notes\\Sub\\A.md' } },
+    ]);
+  });
+
+  it('propagates the native rejection message when the folder cannot be read', async () => {
+    const message = '无法读取文件夹“C:\\Gone”：文件夹不存在，可能已被移动或删除。';
+    installInvoke(() => {
+      throw message;
+    });
+    await expect(desktop.listFolderMarkdownFiles('C:\\Gone\\A.md')).rejects.toBe(message);
   });
 });

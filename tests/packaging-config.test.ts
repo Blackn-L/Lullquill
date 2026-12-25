@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -24,14 +24,37 @@ interface MacBundleConfig {
   hardenedRuntime?: boolean;
 }
 
+interface NsisConfig {
+  installMode?: 'currentUser' | 'perMachine' | 'both';
+  languages?: string[];
+  displayLanguageSelector?: boolean;
+  installerHooks?: string;
+}
+
+// Mirrors the `FileAssociation` definition in @tauri-apps/cli's config schema.
+type BundleTypeRole = 'Editor' | 'Viewer' | 'Shell' | 'QLGenerator' | 'None';
+
+interface FileAssociation {
+  ext: string[];
+  name?: string;
+  description?: string;
+  role?: BundleTypeRole;
+  mimeType?: string;
+}
+
 interface TauriConfig {
   productName?: string;
   version?: string;
   app: { windows: WindowConfig[] };
   bundle: {
+    active?: boolean;
     targets: string[];
+    publisher?: string;
+    shortDescription?: string;
     category?: string;
+    fileAssociations?: FileAssociation[];
     icon?: string[];
+    windows?: { nsis?: NsisConfig };
     macOS?: MacBundleConfig;
   };
 }
@@ -45,6 +68,69 @@ const base = loadConfig('tauri.conf.json');
 const macos = loadConfig('tauri.macos.conf.json');
 const linux = loadConfig('tauri.linux.conf.json');
 const baseWindow = base.app.windows[0];
+
+interface RegistryWrite {
+  root: string;
+  key: string;
+  valueName: string;
+  data: string;
+}
+
+interface RegistryValueDelete {
+  root: string;
+  key: string;
+  valueName: string;
+}
+
+interface RegistryKeyDelete {
+  root: string;
+  key: string;
+  ifEmpty: boolean;
+}
+
+// Read the flat instruction list of one Tauri installer hook macro, dropping
+// blank lines and semicolon comments.
+function hookInstructions(source: string, macroName: string): string[] {
+  const block = new RegExp(`^!macro\\s+${macroName}\\s*\\r?\\n([\\s\\S]*?)^!macroend\\s*$`, 'm').exec(source);
+  if (!block) {
+    throw new Error(`file-associations.nsh is missing !macro ${macroName}`);
+  }
+  return block[1]
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith(';'));
+}
+
+function registryWrites(instructions: string[]): RegistryWrite[] {
+  return instructions.flatMap((line) => {
+    // The open command embeds NSIS-escaped quotes ($\"), so capture the data
+    // up to the closing delimiter and unescape it before comparing.
+    const match = /^WriteRegStr\s+(\S+)\s+"([^"]+)"\s+"([^"]*)"\s+"(.*)"$/.exec(line);
+    return match ? [{ root: match[1], key: match[2], valueName: match[3], data: match[4].replaceAll('$\\"', '"') }] : [];
+  });
+}
+
+function registryValueDeletes(instructions: string[]): RegistryValueDelete[] {
+  return instructions.flatMap((line) => {
+    const match = /^DeleteRegValue\s+(\S+)\s+"([^"]+)"\s+"([^"]+)"$/.exec(line);
+    return match ? [{ root: match[1], key: match[2], valueName: match[3] }] : [];
+  });
+}
+
+function registryKeyDeletes(instructions: string[]): RegistryKeyDelete[] {
+  return instructions.flatMap((line) => {
+    const match = /^DeleteRegKey\s+(?:\/ifempty\s+)?(\S+)\s+"([^"]+)"$/.exec(line);
+    return match ? [{ root: match[1], key: match[2], ifEmpty: line.startsWith('DeleteRegKey /ifempty') }] : [];
+  });
+}
+
+function hookSource(): string {
+  const hooks = base.bundle.windows?.nsis?.installerHooks;
+  if (!hooks) {
+    throw new Error('bundle.windows.nsis.installerHooks is not configured');
+  }
+  return readFileSync(path.join(process.cwd(), 'src-tauri', hooks), 'utf8');
+}
 
 describe('desktop packaging configs', () => {
   it('keeps the Windows base on NSIS with the existing borderless window', () => {
@@ -68,6 +154,181 @@ describe('desktop packaging configs', () => {
     expect(base.bundle.icon).toEqual(
       expect.arrayContaining(['icons/32x32.png', 'icons/128x128.png', 'icons/128x128@2x.png', 'icons/icon.icns', 'icons/icon.ico']),
     );
+  });
+
+  it('keeps the existing NSIS installer and bundle metadata alongside the file association', () => {
+    expect(base.bundle.active).toBe(true);
+    expect(base.bundle.targets).toEqual(['nsis']);
+    expect(base.bundle.publisher).toBe('Lullquill Contributors');
+    expect(base.bundle.shortDescription).toBe('Lullquill：轻量、所见即所得的 Markdown 编辑器');
+    expect(base.bundle.category).toBe('Productivity');
+    expect(base.bundle.windows).toEqual({
+      nsis: {
+        installMode: 'currentUser',
+        languages: ['SimpChinese', 'English'],
+        displayLanguageSelector: false,
+        installerHooks: 'nsis/file-associations.nsh',
+      },
+    });
+    // Platform configs are layered over the base config; neither may replace or
+    // duplicate the Markdown registration that the base declares.
+    expect(macos.bundle.fileAssociations).toBeUndefined();
+    expect(linux.bundle.fileAssociations).toBeUndefined();
+  });
+
+  it('leaves Windows Markdown registration to the additive hook instead of bundle.fileAssociations', () => {
+    // Tauri's APP_ASSOCIATE also overwrites Software\Classes\.<ext> defaults
+    // and its reinstall backup can dangle after uninstall. The hook owns a
+    // private ProgID and only adds Open-with candidates, never a default.
+    expect(base.bundle.fileAssociations).toBeUndefined();
+    expect(macos.bundle.fileAssociations).toBeUndefined();
+    expect(linux.bundle.fileAssociations).toBeUndefined();
+    expect(base.bundle.targets).toEqual(['nsis']);
+  });
+
+  it('claims only Markdown document extensions in the hook, never plain text', () => {
+    const rawLines = hookInstructions(hookSource(), 'NSIS_HOOK_POSTINSTALL').filter((line) => line.startsWith('WriteRegStr '));
+    const extensions = new Set<string>();
+    for (const line of rawLines) {
+      const match = /^WriteRegStr\s+\S+\s+"Software\\Classes\\(\.\w+)\\OpenWithProgids"\s+"Lullquill\.Markdown"\s+""$/.exec(line);
+      if (match) extensions.add(match[1].slice(1));
+    }
+    // Registering .txt would put Lullquill in "Open with" for every plain-text
+    // file, far beyond Markdown documents.
+    expect([...extensions].sort()).toEqual(['markdown', 'md', 'mdown', 'mkd']);
+    expect(extensions.has('txt')).toBe(false);
+    expect(hookSource()).not.toContain('.txt');
+  });
+
+  it('wires the per-user Open-with hook through bundle.windows.nsis.installerHooks', () => {
+    const hooks = base.bundle.windows?.nsis?.installerHooks;
+    expect(hooks).toBe('nsis/file-associations.nsh');
+    expect(typeof hooks === 'string' && path.isAbsolute(hooks)).toBe(false);
+    // Tauri CLI 2.13.1 sets the working directory to src-tauri before the
+    // bundler canonicalizes installerHooks, so the path is config-relative.
+    const hookPath = path.resolve(process.cwd(), 'src-tauri', hooks ?? '');
+    expect(existsSync(hookPath), `expected the NSIS installer hook at ${hookPath}`).toBe(true);
+  });
+
+  it('owns a private Markdown ProgID and registers additive per-user Open-with candidates only', () => {
+    const instructions = hookInstructions(hookSource(), 'NSIS_HOOK_POSTINSTALL');
+    const extensions = ['md', 'markdown', 'mdown', 'mkd'];
+    const progId = 'Lullquill.Markdown';
+    // The installed binary is lullquill.exe (Tauri defines MAINBINARYNAME per
+    // build); reference that macro so registry names and the command path
+    // always match the real executable rather than relying on case folding.
+    const exeName = '${MAINBINARYNAME}.exe';
+    const exe = `"$INSTDIR\\${exeName}"`;
+    const progIdKey = `Software\\Classes\\${progId}`;
+    const applicationKey = `Software\\Classes\\Applications\\${exeName}`;
+    const capabilitiesKey = 'Software\\Lullquill\\Capabilities';
+
+    const expectedWrites: RegistryWrite[] = [
+      // Complete self-owned ProgID: description, icon, verb and open command.
+      { root: 'SHCTX', key: progIdKey, valueName: '', data: 'Lullquill Markdown 文档' },
+      { root: 'SHCTX', key: `${progIdKey}\\DefaultIcon`, valueName: '', data: `${exe},0` },
+      { root: 'SHCTX', key: `${progIdKey}\\shell`, valueName: '', data: 'open' },
+      { root: 'SHCTX', key: `${progIdKey}\\shell\\open`, valueName: '', data: 'Open with Lullquill' },
+      { root: 'SHCTX', key: `${progIdKey}\\shell\\open\\command`, valueName: '', data: `${exe} "%1"` },
+      // Additive OpenWithProgids candidates: value name = ProgID, empty data.
+      ...extensions.map((ext) => ({
+        root: 'SHCTX',
+        key: `Software\\Classes\\.${ext}\\OpenWithProgids`,
+        valueName: progId,
+        data: '',
+      })),
+      // Per-user application handler used by the "Open with" dialog.
+      { root: 'SHCTX', key: applicationKey, valueName: 'FriendlyAppName', data: 'Lullquill' },
+      { root: 'SHCTX', key: `${applicationKey}\\shell\\open\\command`, valueName: '', data: `${exe} "%1"` },
+      ...extensions.map((ext) => ({
+        root: 'SHCTX',
+        key: `${applicationKey}\\SupportedTypes`,
+        valueName: `.${ext}`,
+        data: '',
+      })),
+      // Windows Settings > Default apps discovers the handler via RegisteredApplications.
+      { root: 'SHCTX', key: capabilitiesKey, valueName: 'ApplicationName', data: 'Lullquill' },
+      { root: 'SHCTX', key: capabilitiesKey, valueName: 'ApplicationDescription', data: 'Lullquill Markdown editor' },
+      ...extensions.map((ext) => ({
+        root: 'SHCTX',
+        key: `${capabilitiesKey}\\FileAssociations`,
+        valueName: `.${ext}`,
+        data: progId,
+      })),
+      { root: 'SHCTX', key: capabilitiesKey, valueName: 'ApplicationIcon', data: `${exe},0` },
+      {
+        root: 'SHCTX',
+        key: 'Software\\RegisteredApplications',
+        valueName: 'Lullquill',
+        data: 'Software\\Lullquill\\Capabilities',
+      },
+    ];
+
+    expect(registryWrites(instructions)).toEqual(expectedWrites);
+    expect(instructions).toContain('!insertmacro UPDATEFILEASSOC');
+    // Every registry write targets the current-user shell context and there are
+    // no other instructions that could register a broader file type.
+    expect(registryWrites(instructions).every((write) => write.root === 'SHCTX')).toBe(true);
+    expect(instructions.filter((line) => !line.startsWith('WriteRegStr ') && line !== '!insertmacro UPDATEFILEASSOC')).toEqual([]);
+
+    // Never write or back up an extension's default handler / UserChoice: the
+    // only keys under .<ext> are our additive OpenWithProgids values.
+    for (const ext of extensions) {
+      const extensionWrites = registryWrites(instructions).filter((write) => write.key.startsWith(`Software\\Classes\\.${ext}\\`));
+      expect(extensionWrites.every((write) => write.key === `Software\\Classes\\.${ext}\\OpenWithProgids`)).toBe(true);
+    }
+    expect(hookSource()).not.toContain('_backup');
+    expect(hookSource()).not.toMatch(/UserChoice"\s+"/);
+  });
+
+  it('removes only the hook-owned registrations in NSIS_HOOK_POSTUNINSTALL', () => {
+    const instructions = hookInstructions(hookSource(), 'NSIS_HOOK_POSTUNINSTALL');
+    const extensions = ['md', 'markdown', 'mdown', 'mkd'];
+    const progId = 'Lullquill.Markdown';
+    const exeName = '${MAINBINARYNAME}.exe';
+
+    // DeleteRegValue may only name Lullquill's own ProgID value per extension,
+    // plus our own RegisteredApplications value. Other apps' candidates stay.
+    expect(registryValueDeletes(instructions)).toEqual([
+      ...extensions.map((ext) => ({
+        root: 'SHCTX',
+        key: `Software\\Classes\\.${ext}\\OpenWithProgids`,
+        valueName: progId,
+      })),
+      { root: 'SHCTX', key: 'Software\\RegisteredApplications', valueName: 'Lullquill' },
+    ]);
+
+    // Shared containers are removed only with /ifempty; the ProgID, Applications
+    // tree and capability subtree are exclusively ours.
+    expect(registryKeyDeletes(instructions)).toEqual([
+      ...extensions.map((ext) => ({
+        root: 'SHCTX',
+        key: `Software\\Classes\\.${ext}\\OpenWithProgids`,
+        ifEmpty: true,
+      })),
+      { root: 'SHCTX', key: `Software\\Classes\\${progId}`, ifEmpty: false },
+      { root: 'SHCTX', key: `Software\\Classes\\Applications\\${exeName}`, ifEmpty: false },
+      { root: 'SHCTX', key: 'Software\\Lullquill\\Capabilities', ifEmpty: false },
+      { root: 'SHCTX', key: 'Software\\Lullquill', ifEmpty: true },
+    ]);
+
+    // Uninstall must not touch extension defaults or another handler's keys.
+    const deletedKeys = registryKeyDeletes(instructions).map((entry) => entry.key);
+    for (const ext of extensions) {
+      expect(deletedKeys).not.toContain(`Software\\Classes\\.${ext}`);
+      expect(deletedKeys).not.toContain(`Software\\Classes\\.${ext}\\OpenWithList`);
+    }
+    expect(deletedKeys).not.toContain('Software\\Classes\\Applications');
+    expect(deletedKeys.some((key) => key.includes('_backup'))).toBe(false);
+    expect(registryValueDeletes(instructions).every((entry) => entry.root === 'SHCTX')).toBe(true);
+    expect(registryKeyDeletes(instructions).every((entry) => entry.root === 'SHCTX')).toBe(true);
+    expect(instructions).toContain('!insertmacro UPDATEFILEASSOC');
+    expect(
+      instructions.filter(
+        (line) =>
+          !line.startsWith('DeleteRegValue ') && !line.startsWith('DeleteRegKey ') && line !== '!insertmacro UPDATEFILEASSOC',
+      ),
+    ).toEqual([]);
   });
 
   it('gives macOS a native decorated window with overlaid traffic lights and ad-hoc app + DMG bundles', () => {

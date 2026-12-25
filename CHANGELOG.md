@@ -4,6 +4,32 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)。
 
+## [0.1.3] - 2026-12-25
+
+Lullquill `0.1.3` 是一次围绕写作界面与文件切换效率的增量更新：重绘标签栏、在“关于”中加入 GitHub Star 入口、新增同文件夹 Markdown 快速选择，并让 Windows 安装版以附加方式登记 Markdown 的“打开方式”。查找替换、恢复草稿、冲突保护、图片资源与多标签等 `0.1.1` 引入的能力保持不变。
+
+### Added
+
+- **同文件夹 Markdown 快速选择**：标签栏右侧新增以当前文件夹命名的入口（窄屏仅显示文件夹图标，保留完整无障碍标签）。点击后以 Radix 下拉菜单只读列出当前文档所在文件夹这一层的普通文件，不递归、不读取文件内容，跳过符号链接、junction 等非普通目录项；接受 `md`、`markdown`、`mdown`、`mkd`、`txt`（仅 ASCII 忽略大小写），按文件名 Unicode 小写升序排列，小写后相同再以原名定序。菜单显示文件夹名、路径与篇数；当前活动标签以中性高亮与 ✓ 标记，已打开但未保存的标签带琥珀色圆点。选择条目会打开新标签，或聚焦指向同一文件的已有标签。未保存的欢迎文档会显示保存后启用的指引；加载中、空文件夹（`0 篇`）与读取失败均有就地反馈。Rust 新增 `list_folder_markdown_files(documentPath)`，在 `spawn_blocking` 中完成只读目录遍历。
+- **关于页 GitHub Star 入口**：“帮助 → 关于 Lullquill”新增指向 <https://github.com/Blackn-L/Lullquill> 的仓库链接与“在 GitHub 上为 Lullquill 点个 Star”入口。桌面端经已有的 `open_external` 白名单校验后交给系统默认浏览器；浏览器预览不会回退到 `window.open`、新标签页或弹窗。
+- **Windows 安装版附加 Markdown“打开方式”**：新增 `src-tauri/nsis/file-associations.nsh`，经 `bundle.windows.nsis.installerHooks` 编入 NSIS 安装包。安装钩子为当前用户写入自有的 `Lullquill.Markdown` ProgID，在 `md`、`markdown`、`mdown`、`mkd` 四种扩展名的 `OpenWithProgids` 下附加候选，并登记 `Applications\<可执行文件>.exe` 的 `SupportedTypes`/打开命令与每用户 `Capabilities`/`RegisteredApplications`，让资源管理器“打开方式”与系统默认应用设置能够发现 Lullquill。不登记 `.txt`。
+
+### Changed
+
+- **标签栏重绘**：移除活动标签顶部的高饱和蓝色强调线，改为哑光中性画布胶囊：标签栏仍高 38px，胶囊圆角 8px，活动标签以 `--lq-shadow-tab` 的轻微外阴影抬升。三套主题的 `tokens.css` 均新增该令牌，语义令牌契约由 112 项增至 113 项。键盘聚焦时活动标签显示“画布隔层 + 实心语义焦点色”的两层内嵌环，颜色来自主题焦点令牌。标签行为、ARIA 结构、溢出滚动与窄屏布局保持不变。
+- **版本与发布元数据**：`package.json`/`package-lock.json`、`src-tauri/Cargo.toml`/`Cargo.lock` 的 `lullquill` 包、`tauri.conf.json`、关于对话框、E2E 版本断言、Release 工作流默认标签与当前文档同步为 `0.1.3`。
+- **打包说明**：Windows 便携版 `使用说明.txt` 补充同目录快速选择、标签栏外观、关于页 GitHub 入口，以及便携版不注册文件关联、NSIS 安装版才提供附加“打开方式”的边界；在线使用指南同步更新。
+
+### Fixed
+
+- 修正活动标签外阴影可能被横向滚动视口裁切的问题：视口以负外边距与内边距向外扩出 3px 的阴影绘制区，标签栏高度、胶囊位置与滚动区域尺寸不变。
+
+### Known limitations
+
+- 同目录快速选择只列出已保存的活动文档所在文件夹这一层的普通文件，不递归子目录、不读取文件内容、不建立索引、不提供跨目录搜索；未保存文档仅显示保存后启用的指引。读取失败时菜单内显示 Rust 返回的中文错误，不创建或改写任何文件或目录。`.txt` 可被列出和打开，但不在 Windows“打开方式”登记范围内。
+- Windows“打开方式”仅随当前用户 NSIS 安装或升级安装生效；便携 zip 不运行安装钩子，不会登记文件关联或“打开方式”。钩子刻意不使用 Tauri `bundle.fileAssociations`（其宏会覆盖扩展名默认处理程序，且重装时的备份可能在卸载后留下悬空 ProgID）；它从不写入扩展名默认值或受保护的 `UserChoice`，现有默认应用保持不变。卸载仅移除钩子自有的键与值，共享容器仅在为空时删除。`v0.1.3` 的钩子已编入本地 debug NSIS 安装包，并核对了真实生成的安装器模板；**尚未在干净 Windows 机器上实际执行安装、升级、卸载或资源管理器右键“打开方式”菜单验收**，跨平台发布资产由 CI 构建。
+- 关于页的 GitHub 入口只在桌面端调用系统默认浏览器；浏览器预览中点击不会打开新标签页、窗口或弹窗，因为应用本身不托管网页。桌面端最终拉起浏览器后的行为属于系统与浏览器。
+
 ## [0.1.2] - 2026-12-24
 
 文档修正版本。应用功能与 `0.1.1` 相同；修正 Windows 便携包内 `使用说明.txt` 仍把查找替换、自动恢复、多标签与新图片资源描述为“不包含”的过期范围说明，并新增打包配置测试防止旧文案回归。
@@ -77,6 +103,7 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
+[0.1.3]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.0

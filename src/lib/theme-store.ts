@@ -166,6 +166,7 @@ export const REQUIRED_THEME_TOKENS: readonly string[] = [
   '--lq-syntax-deletion-bg',
   // Elevation, overlays and scrims
   '--lq-shadow-kbd-inset',
+  '--lq-shadow-tab',
   '--lq-shadow-menu',
   '--lq-shadow-toolbar',
   '--lq-shadow-modal',

@@ -11,6 +11,7 @@ mod commands;
 mod engine;
 mod events;
 mod file_stamp;
+mod folder;
 mod fs_ops;
 mod noreplace;
 mod path_lock;
@@ -31,6 +32,8 @@ fn main() {
             commands::analyze_source,
             commands::read_markdown_file,
             commands::write_markdown_file,
+            // 同文件夹 Markdown 快速选择（只读列目录）
+            folder::list_folder_markdown_files,
             commands::open_external,
             commands::get_startup_file,
             commands::start_drag,

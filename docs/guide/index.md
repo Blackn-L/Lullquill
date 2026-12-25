@@ -10,8 +10,8 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 
 | 文件 | 说明 |
 | --- | --- |
-| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。 |
-| `Lullquill_<版本>_windows-x64-portable.zip` | Windows 便携版。完整解压即用，包含 `Lullquill.exe`、`使用说明.txt` 与 `示例文档.md`；官方 MSVC 构建已静态链接 WebView2 加载器，GNU 构建还会附带需与 exe 同目录的 `WebView2Loader.dll`。 |
+| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。安装或升级到 v0.1.3 后，会为当前用户附加登记 `md`、`markdown`、`mdown`、`mkd` 的“打开方式”候选与应用条目，不修改默认应用；卸载只清理自有键值。 |
+| `Lullquill_<版本>_windows-x64-portable.zip` | Windows 便携版。完整解压即用，包含 `Lullquill.exe`、`使用说明.txt` 与 `示例文档.md`；官方 MSVC 构建已静态链接 WebView2 加载器，GNU 构建还会附带需与 exe 同目录的 `WebView2Loader.dll`。**便携版不注册文件关联，也不会加入 Windows“打开方式”**，可用“打开”对话框、最近文件或启动参数打开文档。 |
 | `Lullquill_<版本>_macos-aarch64.dmg` | macOS Apple Silicon 安装镜像（ad-hoc 签名、未公证）。 |
 | `Lullquill_<版本>_macos-x64.dmg` | macOS Intel 安装镜像（ad-hoc 签名、未公证）。 |
 | `Lullquill_<版本>_linux-x86_64.deb` | Debian / Ubuntu x86_64 安装包。 |
@@ -23,8 +23,8 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 **未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.2_x64-setup.exe
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.2_windows-x64-portable.zip
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_windows-x64-portable.zip
 ```
 
 ### 从源码运行
@@ -45,15 +45,16 @@ cargo run --manifest-path src-tauri/Cargo.toml
 2. `Ctrl+N` 新建空白文档，直接输入 Markdown。例如键入 `# 标题`、`- 列表`、`> 引用` 或 ```` ```rust ````，观察语法即时变成排版。
 3. `Ctrl+S` 保存。新文档会弹出原生保存对话框；文件名不带扩展名时自动保存为 `.md`。标题栏的未保存圆点消失、状态栏显示“已保存”即已写入磁盘。
 4. `Ctrl+Shift+L` 打开大纲侧栏；`Ctrl+/` 进入源码模式，再按一次返回排版视图。
-5. `Ctrl+F` 查找，`Ctrl+H` 替换；`Ctrl+N` 再开一个标签，`Ctrl+Tab` 切换，`Ctrl+W` 关闭当前标签。
+5. `Ctrl+F` 查找，`Ctrl+H` 替换；`Ctrl+N` 再开一个标签，`Ctrl+Tab` 切换，`Ctrl+W` 关闭当前标签。标签栏右侧的文件夹胶囊以当前文档所在文件夹命名（窄窗口为文件夹图标），点击可只读查看并快速切换同一文件夹里的 Markdown 文件；未保存的欢迎文档会提示先保存。标签外观为哑光中性画布胶囊，键盘聚焦时仍有实心焦点环。
 6. `Ctrl+O` 或“文件 → 最近文件…”打开已有 `.md` 文件，也可以把文件路径作为启动参数传给 `Lullquill.exe`。已保存的本地文档可以直接把图片粘贴或拖进编辑区，通过“格式 → 图片资源…”管理。
+7. “帮助 → 关于 Lullquill”显示当前版本与 GitHub 仓库入口（<https://github.com/Blackn-L/Lullquill>），可点击为项目点 Star；桌面版由系统默认浏览器打开，浏览器预览不会打开新标签页或弹窗。
 
 ::: tip 先保存再让图片落盘
 图片资源、恢复草稿与外部修改保护依赖桌面端原生能力。粘贴/拖入图片保存到 `assets/` 前请先保存新文档；未保存文档只显示提示。手工插入相对路径图片可用“格式 → 图片…”对话框，地址仍以当前文档目录为基准。
 :::
 
 ::: info 当前版本
-使用文档描述当前 v0.1.2 实现。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`；也可从当前源码构建体验最新改动。
+使用文档描述当前 v0.1.3 实现（2026-12-25 发布）。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`；也可从当前源码构建体验最新改动。
 :::
 
 ## 常用快捷键速览

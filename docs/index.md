@@ -24,7 +24,7 @@ features:
     details: 直接书写 Markdown，标题、强调、任务、引用、代码高亮、GFM 表格与图片在同一张纸面上实时排版；支持 Markdown 粘贴解析与双向源模式。
   - icon: 🎨
     title: 三套完整主题
-    details: GitHub 浅色、GitHub 深色与暖纸。原始色板、112 项语义令牌与 Tailwind / shadcn 映射分层，正文、代码高亮、菜单、对话框与 Toast 一同切换。
+    details: GitHub 浅色、GitHub 深色与暖纸。原始色板、113 项语义令牌与 Tailwind / shadcn 映射分层，正文、代码高亮、菜单、对话框、懒加载浮层与 Toast 一同切换。
   - icon: ⚡
     title: 为长文保留跟手
     details: 修订号与不可变节点指纹即时跟踪未保存状态，不再逐键序列化全文；字数、大纲与源码分析去抖后由 TypeScript 或 Rust 原生引擎一次计算。

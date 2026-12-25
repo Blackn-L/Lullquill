@@ -1,4 +1,6 @@
-import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
+import { ArrowUpRight, Star } from 'lucide-react';
+import { desktop } from '@/bridge';
 import { BrandMark } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
 import {
@@ -477,6 +479,25 @@ export function openShortcutsDialog(host: ModalHost): void {
 /* About                                                                      */
 /* -------------------------------------------------------------------------- */
 
+const ABOUT_REPOSITORY_URL = 'https://github.com/Blackn-L/Lullquill';
+
+/**
+ * Open the repository from the About dialog. Only the desktop shell can hand
+ * the URL to the system browser through `open_external`, which validates
+ * http/https on the Rust side. Browser preview is not a web host: it never
+ * opens a new tab/window, and the click stays inside the app as a no-op.
+ * A rejected native open is contained so it never becomes an unhandled rejection.
+ */
+function openAboutRepository(event: MouseEvent<HTMLAnchorElement>): void {
+  event.preventDefault();
+  if (!desktop.isTauri) {
+    return;
+  }
+  void desktop.openExternal(ABOUT_REPOSITORY_URL).catch(() => {
+    // The dialog simply stays open; there is no inline error surface here.
+  });
+}
+
 function AboutDialog({ api }: { api: ModalApi }) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -508,7 +529,7 @@ function AboutDialog({ api }: { api: ModalApi }) {
               <BrandMark size={64} idPrefix="lq-about" />
             </div>
             <div className="about-name">
-              Lullquill <span className="about-version">v0.1.2</span>
+              Lullquill <span className="about-version">v0.1.3</span>
             </div>
             <p className="about-tagline">一款用 Rust 打造的轻量、所见即所得 Markdown 编辑器。</p>
             <p className="about-sub">
@@ -522,6 +543,25 @@ function AboutDialog({ api }: { api: ModalApi }) {
             <span>所见即所得</span>
             <span>多主题</span>
           </div>
+          <a
+            className="about-github"
+            href={ABOUT_REPOSITORY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={openAboutRepository}
+            aria-label="在 GitHub 上为 Lullquill 点个 Star（打开 GitHub 仓库）"
+          >
+            <span className="about-github__badge" aria-hidden="true">
+              <Star size={15} strokeWidth={1.8} fill="currentColor" aria-hidden="true" />
+            </span>
+            <span className="about-github__text">
+              <span className="about-github__title">在 GitHub 上为 Lullquill 点个 Star</span>
+              <span className="about-github__repo">
+                <span className="about-github__repo-host">github.com/</span>Blackn-L/Lullquill
+              </span>
+            </span>
+            <ArrowUpRight className="about-github__arrow" size={15} strokeWidth={1.9} aria-hidden="true" />
+          </a>
           <p className="about-credits">基于 Tauri、Rust 与 ProseMirror 构建</p>
         </div>
         <DialogFooter>

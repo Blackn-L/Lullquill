@@ -117,6 +117,7 @@ describe('entry bundle budget guard (P3 #14)', () => {
     for (const lazyModule of [
       'src/lib/use-theme.ts',
       'src/ui/theme-menu.tsx',
+      'src/ui/folder-menu.tsx',
       'src/ui/toaster-runtime.tsx',
       'src/ui/modal-runtime.ts',
       'src/ui/dialogs.tsx',
@@ -128,7 +129,7 @@ describe('entry bundle budget guard (P3 #14)', () => {
   });
 
   it('keeps the framework-free theme store and modal facade free of runtime React imports', () => {
-    for (const file of ['src/lib/theme-store.ts', 'src/lib/use-theme.ts', 'src/ui/modal.tsx', 'src/ui/modal-runtime.ts', 'src/ui/theme-menu.tsx', 'src/ui/toaster-runtime.tsx']) {
+    for (const file of ['src/lib/theme-store.ts', 'src/lib/use-theme.ts', 'src/ui/modal.tsx', 'src/ui/modal-runtime.ts', 'src/ui/theme-menu.tsx', 'src/ui/folder-menu.tsx', 'src/ui/toaster-runtime.tsx']) {
       const imports = staticImports(readFileSync(path.join(root, file), 'utf8'));
       const runtimeReact = imports.filter(
         entry => !entry.typeOnly && (entry.specifier === 'react' || entry.specifier.startsWith('react-dom') || entry.specifier.startsWith('react/')),

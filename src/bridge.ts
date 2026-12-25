@@ -8,6 +8,21 @@ export interface MarkdownFile {
   content: string;
 }
 
+/** One Markdown document directly inside a folder (native listing entry). */
+export interface FolderMarkdownFile {
+  path: string;
+  name: string;
+}
+
+/** Read-only listing of the active document's folder from `list_folder_markdown_files`. */
+export interface FolderListing {
+  /** Absolute parent directory (lexically normalized, symlinks not resolved). */
+  directory: string;
+  /** Folder display name; roots such as `C:\` fall back to their full root text. */
+  directoryName: string;
+  files: FolderMarkdownFile[];
+}
+
 export interface NativeTextStats {
   words: number;
   chars: number;
@@ -118,6 +133,14 @@ export const desktop = {
   async writeMarkdownFile(path: string, content: string): Promise<string> {
     const result = await invoke<string>('write_markdown_file', { path, content });
     return typeof result === 'string' && result ? result : path;
+  },
+
+  /**
+   * List Markdown documents directly inside the active document's folder.
+   * Read-only and non-recursive; rejects with a Chinese message when the folder cannot be read.
+   */
+  async listFolderMarkdownFiles(documentPath: string): Promise<FolderListing> {
+    return invoke<FolderListing>('list_folder_markdown_files', { documentPath });
   },
 
   // ---------------------------------------------------------------------------
