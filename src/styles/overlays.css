@@ -418,6 +418,142 @@
   line-height: 1.6;
 }
 
+/* A soft invitation, not a second primary button: an accent-tinted row that
+   gently lifts the star medallion and nudges the external-link arrow on hover.
+   Every colour comes from the active theme's semantic tokens. */
+.about-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  min-height: 46px;
+  margin-top: 18px;
+  padding: 6px 11px 6px 7px;
+  border: 1px solid var(--lq-border);
+  border-radius: var(--lq-radius-xl);
+  background: var(--lq-accent-tint);
+  color: var(--lq-text);
+  font-family: var(--lq-font-sans);
+  line-height: 1.35;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.about-github:hover {
+  border-color: var(--lq-border-strong);
+  background: var(--lq-accent-tint-hover);
+  color: var(--lq-text);
+}
+
+.about-github:active {
+  border-color: var(--lq-border-strong);
+  background: var(--lq-accent-tint-hover);
+}
+
+.about-github:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: 2px;
+}
+
+.about-github__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--lq-accent-soft);
+  color: var(--lq-accent);
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.about-github:hover .about-github__badge,
+.about-github:active .about-github__badge {
+  background: var(--lq-accent);
+  color: var(--lq-text-on-accent);
+}
+
+.about-github__text {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  gap: 1px;
+  min-width: 0;
+}
+
+.about-github__title {
+  color: var(--lq-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.005em;
+  text-wrap: balance;
+}
+
+.about-github__repo {
+  color: var(--lq-text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+}
+
+.about-github__arrow {
+  flex: 0 0 auto;
+  color: var(--lq-text-muted);
+  transition:
+    color 0.14s ease,
+    transform 0.14s ease;
+}
+
+.about-github:hover .about-github__arrow,
+.about-github:active .about-github__arrow {
+  color: var(--lq-accent);
+  transform: translate(1px, -1px);
+}
+
+/* Narrow viewports: the modal keeps its 28px side padding, so below 400px the
+   invitation tightens its rhythm to keep the sentence on one line down to
+   360px. At 360px and under the decorative arrow and URL scheme step aside so
+   the 320px layout can wrap the sentence in balance and keep the repo path
+   whole. */
+@media (max-width: 400px) {
+  .about-github {
+    gap: 8px;
+    margin-top: 16px;
+    padding: 6px 10px 6px 6px;
+  }
+
+  .about-github__title {
+    font-size: 12.5px;
+    letter-spacing: 0;
+  }
+
+  .about-github__repo {
+    font-size: 11px;
+    letter-spacing: 0.005em;
+  }
+}
+
+@media (max-width: 360px) {
+  .about-github {
+    padding-right: 11px;
+  }
+
+  .about-github__arrow,
+  .about-github__repo-host {
+    display: none;
+  }
+}
+
 .modal--about .modal-footer {
   justify-content: center;
   padding-top: 2px;

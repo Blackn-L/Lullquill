@@ -344,10 +344,37 @@ describe('target size and responsive CSS contracts (#4 #7 #11 #12 #13)', () => {
     expect(read('src/components/ui/button.tsx')).toContain('pointer-coarse:min-h-11 pointer-coarse:min-w-11');
   });
 
-  it('keeps the active tab focus ring as an additive layer, not an override target', () => {
-    const activeFocus = workspaceCss.match(/\.tab-item\.is-active:focus-visible \{\s*box-shadow:\s*inset 0 2px 0 var\(--lq-accent\),\s*inset 0 0 0 2px var\(--lq-focus-ring\);/);
+  it('keeps the active tab focus ring as a layered inset ring, with no accent rail at rest', () => {
+    const activeFocus = workspaceCss.match(
+      /\.tab-item\.is-active:focus-visible \{\s*box-shadow:\s*inset 0 0 0 1px var\(--lq-canvas\),\s*inset 0 0 0 3px var\(--lq-focus-ring\);/,
+    );
     expect(activeFocus).not.toBeNull();
     expect(workspaceCss.indexOf('.tab-item.is-active:focus-visible')).toBeGreaterThan(workspaceCss.indexOf('.tab-item.is-active {'));
+
+    // Resting and hovered active tabs are a matte canvas pill lifted only by
+    // the semantic elevation token. An accent / inset top line here is the
+    // saturated blue rail this refinement removed.
+    const activeRest = workspaceCss.match(/\.tab-item\.is-active,\s*\.tab-item\.is-active:hover \{([^}]*)\}/);
+    expect(activeRest).not.toBeNull();
+    expect(activeRest![1]).toContain('border-color: var(--lq-border-soft);');
+    expect(activeRest![1]).toContain('background: var(--lq-canvas);');
+    expect(activeRest![1]).toContain('color: var(--lq-text);');
+    expect(activeRest![1]).toMatch(/box-shadow:\s*var\(--lq-shadow-tab\);/);
+    expect(activeRest![1]).not.toContain('--lq-accent');
+    expect(activeRest![1]).not.toContain('inset');
+    // No other active-tab rule may quietly reintroduce the accent colour.
+    expect(workspaceCss).not.toMatch(/\.tab-item\.is-active[^{]*\{[^}]*var\(--lq-accent\)/);
+  });
+
+  it('bleeds the tab scroller clip box 3px around the pill row so the elevation shadow paints', () => {
+    const viewport = workspaceCss.match(/\.workspace-tabs__viewport \{([^}]*)\}/)?.[1] ?? '';
+    expect(viewport).toContain('height: 36px;');
+    expect(viewport).toContain('margin: -3px;');
+    expect(viewport).toContain('padding: 3px;');
+    expect(viewport).toContain('overflow-y: hidden;');
+    // 36px border box minus 6px padding = the original 30px pill row; negative
+    // margins cancel the bleed so strip layout and the 38px bar are unchanged.
+    expect(workspaceCss).toContain('--lq-tabbar-h: 38px;');
   });
 
   it('pins the single shrinkable shell column and the <=382px compact chrome', () => {
@@ -391,7 +418,8 @@ describe('target size and responsive CSS contracts (#4 #7 #11 #12 #13)', () => {
     expect(sync).toContain('this.layoutTabClosers();');
     expect(sync).toContain('this.revealActiveTab();');
     const layout = app.slice(app.indexOf('private layoutTabClosers(): void {'), app.indexOf('/** Track title/width changes'));
-    expect(layout).toContain('tab.getBoundingClientRect().right - barLeft');
+    expect(layout).toContain("this.tabClosers.getBoundingClientRect().left");
+    expect(layout).toContain('tab.getBoundingClientRect().right - layerLeft');
   });
 
   it('keeps base reduced-motion behaviour and the tab ARIA scaffolding in app.ts', () => {

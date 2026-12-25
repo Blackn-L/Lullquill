@@ -83,6 +83,7 @@ type EditorMode = TabEditorMode;
 type ToastKind = NoticeKind;
 type DialogModule = typeof import('./ui/dialogs');
 type ConflictChoice = import('./ui/dialogs').ConflictChoice;
+type FolderMenuModule = typeof import('./ui/folder-menu');
 
 interface DocumentState {
   path: string | null;
@@ -212,6 +213,10 @@ export class LullquillApp {
   private readonly tabClosers: HTMLElement;
   /** The "+" button is static template chrome outside the tablist; bound once in bindEvents. */
   private readonly tabNew: HTMLButtonElement;
+  /** Layout-transparent host for the lazily mounted same-folder quick picker. */
+  private readonly folderMenuRoot: HTMLElement;
+  private folderMenuModule: FolderMenuModule | null = null;
+  private folderMenuSignature: string | null = null;
   private tabLayoutObserver: ResizeObserver | null = null;
   private outlineCloseCleanup: (() => void) | null = null;
   private readonly titlebarDoc: HTMLElement;
@@ -316,6 +321,7 @@ export class LullquillApp {
     this.tabViewport = this.must('#tab-viewport');
     this.tabClosers = this.must('#tab-closers');
     this.tabNew = this.must<HTMLButtonElement>('.tab-new');
+    this.folderMenuRoot = this.must('#folder-menu-root');
     this.titlebarDoc = this.must('#titlebar-doc');
     this.docTitle = this.must('#doc-title');
     this.dirtyDot = this.must('#dirty-dot');
@@ -398,6 +404,79 @@ export class LullquillApp {
     this.exposeDevApi();
     void this.initializeDesktop();
     this.hydrateThemeMenu();
+    this.hydrateFolderMenu();
+  }
+
+  /**
+   * Fetch the Radix-powered same-folder quick picker outside the entry bundle.
+   * Once resolved it receives the latest tab snapshot; later workspace changes
+   * are pushed through pushFolderMenu().
+   */
+  private hydrateFolderMenu(): void {
+    const hydrate = (): void => {
+      import('./ui/folder-menu')
+        .then(module => {
+          if (!this.folderMenuRoot.isConnected) {
+            return;
+          }
+          this.folderMenuModule = module;
+          this.folderMenuSignature = null;
+          this.pushFolderMenu();
+        })
+        .catch(error => {
+          console.error('[Lullquill] Unable to load folder menu', error);
+          this.toast('同目录文档菜单加载失败，请重新打开应用。', 'error');
+        });
+    };
+    if (typeof window.queueMicrotask === 'function') {
+      window.queueMicrotask(hydrate);
+    } else {
+      void Promise.resolve().then(hydrate);
+    }
+  }
+
+  /** Stable props handed to the lazy island; its fetch effect keys on the document path only. */
+  private readonly requestFolderListing = (documentPath: string) => desktop.listFolderMarkdownFiles(documentPath);
+
+  private readonly openFolderEntry = (path: string): void => {
+    void this.openPathInTab(path);
+  };
+
+  /**
+   * Push the current workspace snapshot into the mounted folder menu island.
+   * Safe before the chunk resolves (no-op); identical snapshots are skipped so
+   * keystrokes do not re-render the trigger needlessly.
+   */
+  private pushFolderMenu(): void {
+    const module = this.folderMenuModule;
+    if (!module || !this.folderMenuRoot.isConnected) {
+      return;
+    }
+    const activeTabId = this.activeTabId;
+    const tabs = this.tabs.map(tab => {
+      const isActive = tab.id === activeTabId;
+      return {
+        id: tab.id,
+        path: tab.path,
+        // The active tab's live title and dirty flag can be ahead of its stored record.
+        title: isActive ? this.state.title || tab.title : tab.title,
+        isDirty: isActive ? this.state.isDirty || tab.isDirty : tab.isDirty,
+        forceDirty: tab.forceDirty,
+      };
+    });
+    const documentPath = this.activeTab()?.path ?? null;
+    const signature = JSON.stringify([documentPath, activeTabId, tabs]);
+    if (signature === this.folderMenuSignature) {
+      return;
+    }
+    this.folderMenuSignature = signature;
+    module.mountFolderMenu(this.folderMenuRoot, {
+      documentPath,
+      activeTabId,
+      tabs,
+      listFolder: this.requestFolderListing,
+      onOpenFile: this.openFolderEntry,
+    });
   }
 
   /** Fetch the Radix-powered status-bar theme menu outside the entry bundle. */
@@ -471,6 +550,7 @@ export class LullquillApp {
       <div class="tab-closers" id="tab-closers" role="group" aria-label="关闭标签页"></div>
     </div>
     <button type="button" class="tab-new" data-tab-action="new" aria-label="新建标签页" title="新建标签页 (${formatShortcut('Ctrl+N')})"><span aria-hidden="true">+</span></button>
+    <div class="folder-menu-root" id="folder-menu-root"></div>
   </div>
 
   <div class="workspace">
@@ -1782,6 +1862,7 @@ export class LullquillApp {
     scroller.scrollLeft = previousScroll;
     this.layoutTabClosers();
     this.revealActiveTab();
+    this.pushFolderMenu();
   }
 
   /**
@@ -1839,8 +1920,10 @@ export class LullquillApp {
   private layoutTabClosers(): void {
     const closes = this.tabClosers.querySelectorAll<HTMLButtonElement>('.tab-close');
     // Content-space x of each tab's right edge; rects preserve fractional
-    // widths so the 3px close inset does not jitter between tabs.
-    const barLeft = this.tabBar.getBoundingClientRect().left;
+    // widths so the 3px close inset does not jitter between tabs. Measure the
+    // closer layer itself: the scroll viewport has a 3px padding/clip bleed for
+    // the active pill's shadow, while absolute children originate at its edge.
+    const layerLeft = this.tabClosers.getBoundingClientRect().left;
     for (const tab of this.tabBar.querySelectorAll<HTMLElement>('.tab-item')) {
       const tabId = tab.dataset.tabId;
       if (!tabId) {
@@ -1848,7 +1931,7 @@ export class LullquillApp {
       }
       const close = Array.from(closes).find(candidate => candidate.dataset.tabId === tabId);
       if (close) {
-        close.style.left = `${tab.getBoundingClientRect().right - barLeft}px`;
+        close.style.left = `${tab.getBoundingClientRect().right - layerLeft}px`;
       }
     }
   }
@@ -1910,6 +1993,7 @@ export class LullquillApp {
     // rebuild; reveal after the width has changed so the active tab and its
     // sibling close button stay inside the scroller.
     this.revealActiveTab();
+    this.pushFolderMenu();
   }
 
   private focusTabItem(tabId: string): void {

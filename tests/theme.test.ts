@@ -198,6 +198,12 @@ describe('theme token contract (src/styles/tokens.css)', () => {
     expect(resolved('github-light', '--lq-syntax-function')).toBe('#8250df');
   });
 
+  it('gives the active tab pill its own matte elevation shadow in every theme', () => {
+    expect(resolved('github-light', '--lq-shadow-tab')).toBe('0 1px 2px rgba(31, 35, 40, 0.08)');
+    expect(resolved('github-dark', '--lq-shadow-tab')).toBe('0 1px 2px rgba(1, 4, 9, 0.42)');
+    expect(resolved('paper', '--lq-shadow-tab')).toBe('0 1px 2px rgba(60, 45, 25, 0.1)');
+  });
+
   it('gives dark and paper their own editor typography and syntax palettes', () => {
     expect(resolved('github-dark', '--lq-editor-line-height')).toBe('1.6');
     expect(resolved('paper', '--lq-editor-line-height')).toBe('1.7');

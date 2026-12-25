@@ -3,7 +3,7 @@
 /* -------------------------------------------------------------------------- */
 
 .app-shell {
-  --lq-tabbar-h: 35px;
+  --lq-tabbar-h: 38px;
   grid-template-rows: var(--lq-titlebar-h) var(--lq-tabbar-h) minmax(0, 1fr) var(--lq-status-h);
 }
 
@@ -14,11 +14,11 @@
   position: relative;
   z-index: 90;
   display: flex;
-  align-items: stretch;
-  gap: 2px;
+  align-items: center;
+  gap: 3px;
   min-width: 0;
   height: var(--lq-tabbar-h);
-  padding: 4px 10px 0;
+  padding: 4px 10px 3px;
   overflow: hidden;
   background: var(--lq-surface);
   border-bottom: 1px solid var(--lq-border-soft);
@@ -27,13 +27,19 @@
   -webkit-user-select: none;
 }
 
+/* The clip box extends 3px past the 30px pill row on every side (negative
+   margins keep the strip's layout footprint unchanged). This lets the active
+   pill's outer --lq-shadow-tab blur paint below and beside it instead of being
+   shaved off by the horizontal scroll container. */
 .workspace-tabs__viewport {
   position: relative;
   display: flex;
   align-items: stretch;
   flex: 0 1 auto;
   min-width: 0;
-  height: 30px;
+  height: 36px;
+  margin: -3px;
+  padding: 3px;
   overflow-x: auto;
   overflow-y: hidden;
   background: var(--lq-surface);
@@ -50,8 +56,8 @@
 .workspace-tabs__list {
   position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 2px;
+  align-items: center;
+  gap: 3px;
   flex: 0 0 auto;
   height: 100%;
   background: var(--lq-surface);
@@ -69,6 +75,9 @@
   pointer-events: none;
 }
 
+/* A quiet index pill on the tray: inactive tabs stay transparent, the active
+   tab is a matte canvas pill lifted by the semantic elevation shadow. Accent
+   colour is reserved for the keyboard focus ring, never the resting tab. */
 .tab-item {
   position: relative;
   display: flex;
@@ -82,8 +91,7 @@
      button (24px wide, 3px inset => 27px, plus a 4px text gap). */
   padding: 0 31px 0 12px;
   border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 8px 8px 0 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--lq-text-muted);
   font-family: var(--lq-font-sans);
@@ -98,18 +106,18 @@
   -webkit-appearance: none;
   outline: none;
   transition:
-    background-color 0.12s ease,
-    border-color 0.12s ease,
-    color 0.12s ease;
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .tab-item:hover {
-  background: var(--lq-surface-hover-subtle);
+  background: var(--lq-surface-hover);
   color: var(--lq-text);
 }
 
 .tab-item:active {
-  background: var(--lq-surface-hover);
+  background: var(--lq-surface-active);
 }
 
 .tab-item:focus-visible {
@@ -117,24 +125,23 @@
   box-shadow: inset 0 0 0 2px var(--lq-focus-ring);
 }
 
-.tab-item.is-active {
+.tab-item.is-active,
+.tab-item.is-active:hover {
   border-color: var(--lq-border-soft);
   background: var(--lq-canvas);
   color: var(--lq-text);
-  box-shadow: inset 0 2px 0 var(--lq-accent);
+  box-shadow: var(--lq-shadow-tab);
 }
 
-.tab-item.is-active:hover {
-  background: var(--lq-canvas);
-}
-
-/* Keyboard focus on the active tab keeps its accent line and adds the full
-   inset ring. This rule must outrank/come after `.tab-item.is-active`, whose
-   box-shadow previously overwrote the focus-only ring. */
+/* Keyboard focus on the active pill paints a two-layer inset ring: an inner
+   canvas layer keeps the ring crisp and separate from the pill fill, and the
+   focus colour sits on top as the outermost inset. This rule must outrank and
+   come after `.tab-item.is-active` / `:hover`, whose box-shadow would otherwise
+   overwrite the focus-only ring. */
 .tab-item.is-active:focus-visible {
   box-shadow:
-    inset 0 2px 0 var(--lq-accent),
-    inset 0 0 0 2px var(--lq-focus-ring);
+    inset 0 0 0 1px var(--lq-canvas),
+    inset 0 0 0 3px var(--lq-focus-ring);
 }
 
 .tab-title {
@@ -218,12 +225,12 @@
   margin-left: 3px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--lq-text-muted);
   font-family: var(--lq-font-sans);
-  font-size: 19px;
-  font-weight: 300;
+  font-size: 18px;
+  font-weight: 400;
   line-height: 1;
   cursor: default;
   transition:
@@ -243,6 +250,274 @@
 .tab-new:focus-visible {
   outline: 2px solid var(--lq-focus-ring);
   outline-offset: -1px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Same-folder quick picker: a quiet chip at the trailing end of the strip    */
+/* -------------------------------------------------------------------------- */
+
+/* The host sits after "+" and pushes to the right edge, so the scrollable
+   viewport keeps every remaining pixel for tabs. */
+.folder-menu-root {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* Matches the inactive tab rhythm: muted regular-weight label on a transparent
+   surface; hover/open borrow the neutral tab hover fill, never the accent. */
+.folder-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 184px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  cursor: default;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.folder-trigger:hover,
+.folder-trigger[data-state='open'] {
+  background: var(--lq-surface-hover);
+  color: var(--lq-text);
+}
+
+.folder-trigger:active {
+  background: var(--lq-surface-active);
+}
+
+.folder-trigger:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: -1px;
+}
+
+.folder-trigger__icon,
+.folder-trigger__chevron {
+  flex: 0 0 auto;
+  color: inherit;
+}
+
+.folder-trigger__label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Menu internals. The Radix content/item wrappers own sizing and active/focus
+   fills through Tailwind utilities in folder-menu.tsx (utilities layer wins
+   over legacy); these rules only style the plain children we render. */
+.folder-menu {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lq-scrollbar-thumb) transparent;
+}
+
+.folder-menu__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px 7px;
+}
+
+.folder-menu__header-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 20px;
+  color: var(--lq-text-muted);
+}
+
+.folder-menu__header-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.folder-menu__title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.folder-menu__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lq-text);
+  font-family: var(--lq-font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.folder-menu__count {
+  flex: 0 0 auto;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-menu__path {
+  overflow: hidden;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.folder-menu__file-icon {
+  color: var(--lq-text-muted);
+}
+
+.folder-menu__file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--lq-font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  letter-spacing: 0.003em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.folder-menu__dirty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 12px;
+  height: 16px;
+}
+
+.folder-menu__dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lq-attention);
+}
+
+.folder-menu__check {
+  flex: 0 0 auto;
+  color: var(--lq-text);
+}
+
+.folder-menu__status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 18px 10px 20px;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.folder-menu__spinner {
+  color: var(--lq-text-muted);
+}
+
+.folder-menu__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 20px 16px 22px;
+  text-align: center;
+}
+
+.folder-menu__empty--folder {
+  gap: 8px;
+  padding: 22px 14px 24px;
+}
+
+.folder-menu__empty--unsaved .folder-menu__empty-icon {
+  margin-bottom: 3px;
+}
+
+.folder-menu__empty-icon {
+  color: var(--lq-text-muted);
+}
+
+.folder-menu__empty-title {
+  margin: 0;
+  color: var(--lq-text);
+  font-family: var(--lq-font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.folder-menu__empty-text {
+  margin: 0;
+  max-width: 248px;
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.folder-menu__error {
+  margin: 0;
+  padding: 12px 10px 14px;
+  color: var(--lq-danger);
+  font-family: var(--lq-font-sans);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Narrow strips keep the folder icon-only trigger so tabs and "+" retain room. */
+@media (max-width: 700px) {
+  .folder-trigger {
+    justify-content: center;
+    gap: 0;
+    width: 28px;
+    padding: 0;
+  }
+
+  .folder-trigger__label,
+  .folder-trigger__chevron {
+    display: none;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -447,11 +722,8 @@
 }
 
 @media (max-width: 540px) {
-  .workspace-tabs {
-    padding-right: 6px;
-    padding-left: 6px;
-  }
-
+  /* The tray keeps its 10px gutters here so narrow strips read like the wide
+     pill rhythm; tabs only trim their minimum width and the viewport scrolls. */
   .tab-item {
     min-width: 96px;
   }
@@ -481,7 +753,20 @@
     height: 30px;
   }
 
+  .folder-trigger {
+    height: 30px;
+    min-width: 34px;
+    padding: 0 10px;
+  }
+
   .recent-item {
     min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) and (max-width: 700px) {
+  .folder-trigger {
+    width: 34px;
+    padding: 0;
   }
 }

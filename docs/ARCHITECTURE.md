@@ -58,6 +58,7 @@ flowchart TB
 | 外部修改 | 定时约 3 s + 聚焦 → `invoke('file_stamp')` → 对照 `diskFingerprint`；干净标签重载或标为缺失脏文档，脏标签提示冲突选择；保存时 checked write 再验证 |
 | 图片资源 | 粘贴/拖放收集字节或原生路径 → `save_image_asset` / `import_image_asset_file` → `assets/` 原子无覆盖发布 → 富文本 `setImage` 或源码插入相对 Markdown；资源管理 `list` / `rename` / `trash`，改名后宿主改写精确引用 |
 | 查找替换 | `FindReplaceController` 统一查询/选项 → 富文本在当前文档可见文本块中求匹配并设置 ProseMirror decorations；源码用原生/镜像高亮 → 替换单事务或源码修改并触发常规 dirty/分析/恢复；关闭清除装饰 |
+| 同目录快速选择 | 标签栏右侧懒加载 Radix 菜单打开或活动文档路径变化 → `invoke('list_folder_markdown_files', { documentPath })` → Rust `folder.rs` 在 `spawn_blocking` 只读扫描父目录这一层 → `buildFolderView` 装饰活动/已打开/未保存状态 → 选择行由控制器新建标签或聚焦已有标签；未保存文档不发起请求 |
 | 系统关闭 | Rust `CloseRequested` 拦截并 emit → 前端确认/保存 → `invoke('force_close')` 置强制标志再关闭 |
 | 外部链接 | `Ctrl/Cmd+单击` → 前端白名单 → `invoke('open_external')` → Rust 二次校验 → `open::that_detached` |
 
@@ -66,13 +67,14 @@ flowchart TB
 | 路径 | 职责 |
 | --- | --- |
 | `src/main.ts` | 导入样式；在挂载应用前应用已保存主题 |
-| `src/app.ts` | 应用控制器：平台 Chrome、React 岛延迟水合、标签/会话/最近文件、修订号/去抖、大纲、模式切换、冲突保存、恢复队列、外部监测、图片宿主、查找栏集成、快捷键、菜单、表格工具条、开发调试 API |
+| `src/app.ts` | 应用控制器：平台 Chrome、React 岛延迟水合、标签/会话/最近文件、修订号/去抖、大纲、模式切换、冲突保存、恢复队列、外部监测、图片宿主、查找栏集成、同目录快速选择宿主（首屏后懒加载 `folder-menu` 并推送活动标签快照）、快捷键、菜单、表格工具条、开发调试 API |
 | `src/lib/workspace.ts` | 纯工作区模型：`WorkspaceTab`、稳定标签 ID、路径相等、最多 10 条最近文件、会话清单校验/读写；不存正文 |
 | `src/lib/recovery.ts` | 串行恢复存储门面、桌面原生适配与浏览器 `localStorage` 回退、内存测试实现 |
 | `src/lib/file-conflict.ts` | 磁盘 `FileStamp` 分类、冲突键去重、目标预期指纹与结果类型守卫 |
 | `src/editor/search.ts` / `source-edit.ts` | 纯字面量查找（源码/富文本可见文本）、大小写/全词、TipTap `SearchHighlight` 扩展、高亮插件键；源码 textarea 可撤销程序化编辑 helper（原生 `insertText`、结果校验、默认拒绝或显式降级）。替换事务由查找控制器组合 |
 | `src/images/` | `image-assets.ts` 纯函数：MIME/魔数约束、base64、命名/路径/引用解析与重写、链接分类、剪贴板/DOM 收集；`image-bridge.ts` 原生命令门面；`image-asset-controller.ts` 粘贴/拖放宿主与文档身份守卫 |
 | `src/ui/find-bar.ts` / `image-manager.tsx` | 静态集成的查找替换浮条（双模式高亮、快捷键隔离）；懒加载 shadcn 图片资源管理 React 岛 |
+| `src/lib/folder.ts` / `src/ui/folder-menu.tsx` | 同目录快速选择：纯视图模型（按平台语义匹配路径、活动/已打开/未保存状态、根目录/分隔符显示名）与懒加载 Radix DropdownMenu React 岛（请求序号丢弃陈旧响应、键盘焦点移交、加载/空/错误/未保存指引） |
 | `src/lib/platform.ts` | 桌面平台检测（Windows / macOS / Linux）、`PLATFORM`、`formatShortcut`（macOS 显示 `⌘/⌥/⇧` 与 `⇧⌘Z`，其他平台原样） |
 | `src/ui/lazy-dialogs.ts` | 缓存动态 `import('./dialogs')`；加载失败清除 Promise 以允许重试 |
 | `src/bridge.ts` | `desktop` 门面：Tauri 环境检测、类型化 `invoke`（含原生分析结果）、事件、原生对话框、错误文本归一 |
@@ -81,7 +83,7 @@ flowchart TB
 | `src/editor/paste.ts` | 纯文本 Markdown 分类与插入，失败回退默认粘贴 |
 | `src/lib/markdown.ts` | `normalizeMarkdown`、`looksLikeMarkdown`、`isInlineOnlyMarkdown`、源码大纲 `extractSourceHeadings`（TS 回退/单测口径） |
 | `src/lib/text.ts` | 字数/字符统计与状态栏格式化（TS 回退/初始同步） |
-| `src/lib/themes.ts` | 主题元数据、`REQUIRED_THEME_TOKENS`、应用/持久化/订阅、`useTheme` |
+| `src/lib/themes.ts` / `theme-store.ts` / `use-theme.ts` | 框架无关的 `theme-store.ts` 持有主题元数据、`REQUIRED_THEME_TOKENS`（113 项，含 `--lq-shadow-tab`）、应用/持久化/订阅；`themes.ts` 保留原桶导出；`use-theme.ts` 是仅被 React 岛引用的 `useTheme`，保证入口静态闭包无 React |
 | `src/lib/url.ts` / `welcome.ts` / `icons.ts` | URL 规范化与安全判断、保存文件名、默认文档、内联 SVG |
 | `src/components/ui/` | shadcn/ui 源码组件：`button`、`dialog`、`dropdown-menu`、`input`、`label`、`sonner`；已改写为消费 Lullquill 令牌与自有主题 |
 | `src/components/brand-mark.tsx` | 关于对话框的 React 品牌标识 |
@@ -91,8 +93,9 @@ flowchart TB
 | `src/styles/tokens.css` | 三层主题：原始色板 + 每套主题完整语义令牌 |
 | `src/index.css` | Tailwind 4 与 shadcn 入口、层顺序、`@theme inline` 映射 |
 | `src/styles/{base,shell,editor,overlays,highlight}.css` | 基础、桌面壳层、编辑器排版、浮层与扩展高亮，仅消费语义令牌 |
-| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 插件、`CloseState`、注册 20 个命令、窗口事件 |
+| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 插件、`CloseState`、注册 21 个命令（`commands.rs` 20 个 + `folder.rs` 1 个）、窗口事件 |
 | `src-tauri/src/commands.rs` | 20 个 `#[tauri::command]` 薄包装；所有文件/分析/恢复/资源操作经 `run_blocking` → `spawn_blocking` |
+| `src-tauri/src/folder.rs` | 只读同目录 Markdown 列举命令 `list_folder_markdown_files`（`spawn_blocking`）：取父目录单层 `read_dir`，按 `md/markdown/mdown/mkd/txt` ASCII 忽略大小写过滤普通文件，跳过符号链接/junction 等非普通项，按 Unicode 小写 + 原名排序；不解码文件内容、不写入 |
 | `src-tauri/src/file_stamp.rs` / `path_lock.rs` / `noreplace.rs` | 原始字节 FNV-1a64 指纹与带预期检查的原子写；进程内按目标共享互斥锁注册表；平台原子无覆盖重命名（Linux `renameat2`、macOS `renamex_np`、Windows `MoveFileExW` 不带替换） |
 | `src-tauri/src/recovery.rs` | 应用数据 `recovery/<id>.json` 快照 CRUD、大小/ID 校验、损坏跳过、原子写与陈旧临时清理 |
 | `src-tauri/src/assets.rs` | 受管 `assets/` / `.lullquill-trash/` 解析与真实目录检查、魔数识别、安全命名、原子无覆盖发布、引用资源改名、可逆清理与尽力回滚、受保护 `.preserved` 中转 |
@@ -100,8 +103,9 @@ flowchart TB
 | `src-tauri/src/engine.rs` | 纯 Rust：`count_text_stats`、`normalize_markdown`、`extract_source_headings`、可见正文提取、`analyze_source` |
 | `src-tauri/src/fs_ops.rs` | 解码、换行归一、路径、扩展名、错误映射、读取、原子写与单测 |
 | `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、启动参数筛选、外部链接白名单 |
-| `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
-| `tests/` | Vitest：18 文件 363 项：原 8 套 + workspace / recovery / file-conflict / bridge-contract / find-replace / images / accessibility / bundle-budget / theme-hook / modal-runtime-lazy |
+| `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置（`currentUser`、`installerHooks: "nsis/file-associations.nsh"`，不声明 `bundle.fileAssociations`）；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
+| `src-tauri/nsis/file-associations.nsh` | Windows 当前用户 NSIS 钩子：`POSTINSTALL` 写自有 `Lullquill.Markdown` ProgID、`md/markdown/mdown/mkd` 的 `OpenWithProgids` 候选、Applications 打开命令/`SupportedTypes`、`Software\Lullquill\Capabilities` 与 `RegisteredApplications`；绝不写扩展名默认值或 `UserChoice`，不登记 `.txt`；`POSTUNINSTALL` 只删自有值/键并按 `/ifempty` 清理共享容器 |
+| `tests/` | Vitest：**20 文件 400 项**：原 8 套 + workspace / recovery / file-conflict / bridge-contract / find-replace / images / accessibility / bundle-budget / theme-hook / modal-runtime-lazy / folder / about-github |
 | `scripts/e2e-check.mjs` / `visual-check.mjs` | 本机 Edge headless 端到端与视觉检查（Windows CI 阻塞门禁） |
 | `packaging/` | 便携版 `使用说明.txt` 版本模板、`release-version.mjs` 版本一致性与 tag 校验；不提交二进制 |
 | `docs/` | VitePress 使用文档站点、工程手册、截图；Pages 工作流构建 `docs/.vitepress/dist` |
@@ -111,7 +115,7 @@ flowchart TB
 
 ### 4.1 应用初始化
 
-`main.rs` 注册 `tauri_plugin_dialog::init()`、`CloseState::new()`、20 个命令与 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
+`main.rs` 注册 `tauri_plugin_dialog::init()`、`CloseState::new()`、21 个命令（`commands.rs` 20 个 + `folder::list_folder_markdown_files`）与 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
 
 ### 4.2 命令契约
 
@@ -123,6 +127,7 @@ flowchart TB
 | `analyze_source` | `{ source } → { stats:{words,chars}, headings:[{level,text,line,pos}], normalized }` | 一次拉取解析 + 围栏标题扫描 + 规范化，不构建 ProseMirror；`pos` 为规范化换行后的 UTF-16 行首偏移 |
 | `read_markdown_file` | `{ path } → { path, name, content }` | 校验路径 → 词法绝对化 → 编码识别/严格解码 → NUL 拒绝 → 换行归一；中文错误区分缺失、目录、权限/占用、非法编码 |
 | `write_markdown_file` | `{ path, content } → 最终绝对路径` | 补扩展名/绝对化/目录检查/原子写，详见 4.4 |
+| `list_folder_markdown_files` | `{ documentPath } → { directory, directoryName, files:[{path,name}] }` | `folder.rs`：相对路径按当前工作目录词法绝对化并折叠 `.`/`..`；取父目录单层 `read_dir`，仅保留扩展名为 `md/markdown/mdown/mkd/txt`（ASCII 忽略大小写）且 `file_type`/元数据均为普通文件的条目，符号链接、junction 等非普通项及单个读取失败条目跳过；按 Unicode 小写后原名升序；只读、不递归、不读取文件内容；输入为目录、空/NUL、根路径无父级或父目录不可读时返回中文错误 |
 | `open_external` | `{ url } → null` | `url_policy::validate_external_url` 后 `open::that_detached`；Windows 启用 `shellexecute-on-windows` 直接 `ShellExecuteExW`，不拼 shell |
 | `get_startup_file` | `() → string \| null` | 取 `argv[1..]` 第一个非选项候选，不在 Rust 校验存在性 |
 | `start_drag` / `minimize_window` / `toggle_maximize_window` | 窗口操作 | 自绘标题栏拖动、最小化、最大化/还原并返回切换结果 |
@@ -256,13 +261,13 @@ flowchart TB
 ### 7.1 三层契约
 
 - **Layer 1** `--lq-raw-<theme>-*`：原始色板/字体等值，仅主题块内部使用。
-- **Layer 2** `--lq-*`：`src/styles/tokens.css` 中每个 `[data-theme]` 块必须定义 112 项语义令牌，覆盖画布/表面、文字层级、反色、边框、强调/链接/选区/焦点、危险/成功/注意/窗口关闭/Toast 图标、表单与按钮、编辑器/代码/表格/滚动条、语法高亮、阴影/遮罩、编辑器与源码字体度量。布局半径与时长在 `:root` 共享。
+- **Layer 2** `--lq-*`：`src/styles/tokens.css` 中每个 `[data-theme]` 块必须定义 113 项语义令牌（v0.1.3 新增活动标签抬升 `--lq-shadow-tab`），覆盖画布/表面、文字层级、反色、边框、强调/链接/选区/焦点、危险/成功/注意/窗口关闭/Toast 图标、表单与按钮、编辑器/代码/表格/滚动条、语法高亮、阴影/遮罩、编辑器与源码字体度量。布局半径与时长在 `:root` 共享。
 - **Layer 3** `src/index.css` 的 `@theme inline`：把语义令牌映射为 Tailwind/shadcn 槽位（`--color-background`、`foreground`、`popover`、`primary`、`muted`、`accent`、`border`、`input`、`ring` 等）与 `bg-lq-*` 工具类。`inline` 保留 `var()` 引用，切换主题无需重建 CSS；旧 `--accent` 与 shadcn `--accent` 的语义冲突通过 `--lq-` 前缀消解（shadcn accent 为安静悬停面，品牌动作色映射 primary）。
 
 ### 7.2 主题运行时与组件
 
-- `themes.ts`：`THEMES` 三套元数据（`github-light`、`github-dark`、`paper`）、`REQUIRED_THEME_TOKENS`、`normalizeThemeId/readStoredTheme/writeStoredTheme`、`applyTheme/initTheme/setTheme`、`useTheme`（`useSyncExternalStore`）。为防止已保存深色/暖纸时首屏闪现默认浅色，`index.html` 在样式与入口模块之前加载同源阻塞式小脚本 `public/theme-init.js`：它只含三个合法主题的校验与映射，在首次绘制前设置 `data-theme`、`.dark`、`color-scheme` 与 `theme-color`，不内联脚本、不使用 eval，符合 `script-src 'self'`。随后 `main.ts` 的 `initTheme()` 读取同一存储并建立运行时订阅；存储不可用/损坏同样安全回落默认。`tests/theme.test.ts`（30 项）校验令牌完整且各主题一致、`var()` 可解析、文字/背景对比度（含深色/暖纸 faint 在 surface/hover/active 及 on-danger）、元数据、存储回退/异常、DOM 应用、订阅。
-- React 岛由 `createRoot` 挂载到 `#modal-root`、`#theme-menu-root`、`#toaster-root`。`dialog.tsx`/`dropdown-menu.tsx`/`input.tsx`/`label.tsx`/`button.tsx`/`sonner.tsx` 基于 Radix 原语并改写为消费令牌；`sonner.tsx` 用 `useTheme` 而非 next-themes，并定制底部居中定位与短淡入。`toaster.tsx` 维护单个 Sonner 槽与 `idle/active/closing` 状态机：可见期间复用同一 id 原位更新并重置自有定时器（success/info 2400 ms、error 4000 ms）；到期调用 `toast.dismiss` 后等待旧节点真正离开 DOM（MutationObserver，约 200 ms），退场窗口内到达的新通知只保留最新一条，待旧节点移除后重新呈现并获得完整生命周期，避免对已标记移除的 id 更新导致新通知不可见。窄屏（≤700px）保留紧凑的图标主题触发按钮与完整 aria-label，不再隐藏唯一切换入口。
+- `themes.ts`：`THEMES` 三套元数据（`github-light`、`github-dark`、`paper`）、`REQUIRED_THEME_TOKENS`、`normalizeThemeId/readStoredTheme/writeStoredTheme`、`applyTheme/initTheme/setTheme`、`useTheme`（`useSyncExternalStore`）。为防止已保存深色/暖纸时首屏闪现默认浅色，`index.html` 在样式与入口模块之前加载同源阻塞式小脚本 `public/theme-init.js`：它只含三个合法主题的校验与映射，在首次绘制前设置 `data-theme`、`.dark`、`color-scheme` 与 `theme-color`，不内联脚本、不使用 eval，符合 `script-src 'self'`。随后 `main.ts` 的 `initTheme()` 读取同一存储并建立运行时订阅；存储不可用/损坏同样安全回落默认。`tests/theme.test.ts`（v0.1.3 增加三主题 `--lq-shadow-tab` 令牌值断言）校验令牌完整且各主题一致、`var()` 可解析、文字/背景对比度（含深色/暖纸 faint 在 surface/hover/active 及 on-danger）、元数据、存储回退/异常、DOM 应用、订阅。
+- React 岛由 `createRoot` 挂载到 `#modal-root`、`#theme-menu-root`、`#folder-menu-root`、`#toaster-root`。`dialog.tsx`/`dropdown-menu.tsx`/`input.tsx`/`label.tsx`/`button.tsx`/`sonner.tsx` 基于 Radix 原语并改写为消费令牌；`sonner.tsx` 用 `useTheme` 而非 next-themes，并定制底部居中定位与短淡入。`toaster.tsx` 维护单个 Sonner 槽与 `idle/active/closing` 状态机：可见期间复用同一 id 原位更新并重置自有定时器（success/info 2400 ms、error 4000 ms）；到期调用 `toast.dismiss` 后等待旧节点真正离开 DOM（MutationObserver，约 200 ms），退场窗口内到达的新通知只保留最新一条，待旧节点移除后重新呈现并获得完整生命周期，避免对已标记移除的 id 更新导致新通知不可见。窄屏（≤700px）保留紧凑的图标主题触发按钮与完整 aria-label，不再隐藏唯一切换入口。
 - 旧式浮层 CSS 置于 Tailwind `legacy` 层（晚于 preflight、早于 utilities），使原生壳层样式稳定且 React 组件可用 utilities 覆盖；`src/styles/overlays.css` 仍为令牌化对话框/按钮/表单视觉提供基础。字体使用跨平台系统栈，不打包远程字体或 Geist。
 
 ### 7.3 扩展主题与控件
@@ -279,6 +284,8 @@ flowchart TB
 | 编辑器链接与图片 | `isSafeEditorHref` 允许安全协议与相对目标；`normalizeImageSrc` 拒绝非图片 data URI 与危险 scheme；相对图片 asset URL 只在 Tauri 且存在 baseDir 时显示，写回保留原始相对路径 |
 | Markdown 与 React | Markdown 视为不可信，仅进入受限 schema；React 默认转义文本，不再用 `bodyHtml/footerHtml` 注入模态内容；不启用原始 HTML 节点或 `dangerouslySetInnerHTML` |
 | 文件 I/O | 命令以当前用户权限操作调用方给出的路径，无目录白名单/OS 沙箱；不自动执行文档内容；保持错误文本不泄露无关信息；原子写临时文件独占创建、失败清理 |
+| 同目录列举与外部打开 | `list_folder_markdown_files` 只读父目录一层、只返回名称/路径、不解码正文、不创建/写入、跳过符号链接/junction；前端不把条目内容当 HTML 注入。“关于”页 GitHub 入口是固定常量 URL，经同一 `open_external` 白名单校验后仅在 Tauri 桌面交给系统；预览不调用 `window.open`/不导航/不弹窗 |
+| Windows 安装钩子 | 仅 `src-tauri/nsis/file-associations.nsh` 以当前用户 `SHCTX` 写自有 ProgID/Applications/Capabilities 与 `OpenWithProgids` 候选；不写扩展名默认值、`UserChoice` 或 `OpenWithList`，不登记 `.txt`；卸载只删自有值/键。`tests/packaging-config.test.ts` 对写入/删除清单做精确断言；实际安装/卸载/右键菜单验收仍未在干净 Windows 实机执行 |
 | 其他 | 原生对话框仅便利过滤不是边界；二进制未签名、SHA-256 校验；依赖锁文件、Dependabot、只读 CI；仓库、Issue、日志、截图不暴露 secrets、个人路径或真实文档 |
 
 安全报告渠道与支持范围见 [`SECURITY.md`](../SECURITY.md)。
@@ -292,7 +299,7 @@ flowchart TB
 - **源码键入**：同步路径仅字符串赋值/复制与修订号/脏标记；桌面端每段停顿 Rust O(n) 拉取可见正文 + 行扫描 + 规范化一次；浏览器回退 TipTap 解析一次（比逐键重解析显著轻）。
 - **保存**：写入时有序列化与编码一次 O(n)；Rust 阻塞线程池写临时文件、fsync、rename，窗口可继续响应。
 - **UI 壳层**：表格工具条 rAF 合并；大纲 DOM 按签名重建；主题切换纯 CSS 变量；菜单/大纲滚动仅在必要时测量。
-- **前端包体与按需拆包**：入口为原生 TS 控制器、TipTap/ProseMirror 与静态查找栏（查找需即时响应快捷键），**不含 React/ReactDOM/Radix/Sonner/lucide**；框架无关的 `theme-store.ts` 提供首屏主题运行时，React `use-theme.ts` 仅被懒岛引用；`modal.tsx` 是无 React 门面，`modal-runtime.ts` 等 `preloadModalRuntime` 到达后挂载，`dialogs`、`image-manager` 首次打开才动态加载，加载失败可重试，过期文档快照不应用；`theme-menu` 在首屏后微任务异步水合（随之拉取共享 React chunk）；`toaster-runtime` 经 `requestIdleCallback`/`setTimeout` 空闲加载，通知先到则立即请求并保留完整时长。最终 Vite 8 构建 2,661 模块：入口 JS 888.11 kB raw / 274.11 kB gzip（React 解耦前 1,098.82 kB / 340.26 kB，入口原始体积约 −19%），入口 CSS 94.10 kB / 18.10 kB gzip；异步 `image-manager` JS 14.43 kB / 4.77 kB gzip + CSS 5.51 kB / 1.27 kB gzip，`dialogs` 17.74 / 5.29 kB gzip。确定性收益是关键入口包与解析量缩小；3 秒 settle 内总 JS+CSS 传输基本持平，headless FCP/LongTask 改善处于噪声范围、低端节流 CPU 下拆分甚至可能多一个任务，因此不宣称弱机启动加速。TipTap/ProseMirror、lowlight `common` 语言仍留在首屏；`tests/bundle-budget.test.ts` 防止 React 回归入口。
+- **前端包体与按需拆包**：入口为原生 TS 控制器、TipTap/ProseMirror 与静态查找栏（查找需即时响应快捷键），**不含 React/ReactDOM/Radix/Sonner/lucide**；框架无关的 `theme-store.ts` 提供首屏主题运行时，React `use-theme.ts` 仅被懒岛引用；`modal.tsx` 是无 React 门面，`modal-runtime.ts` 等 `preloadModalRuntime` 到达后挂载，`dialogs`、`image-manager` 首次打开才动态加载，加载失败可重试，过期文档快照不应用；`theme-menu` 在首屏后微任务异步水合（随之拉取共享 React chunk）；`folder-menu`（v0.1.3 同目录快速选择）同样在首屏后微任务异步水合并保持独立 chunk；`toaster-runtime` 经 `requestIdleCallback`/`setTimeout` 空闲加载，通知先到则立即请求并保留完整时长。v0.1.3 的 Vite 8 构建为 2,663 模块：入口 JS 889.69 kB raw / 274.61 kB gzip，入口静态闭包仍无 React；`folder-menu` 懒加载 chunk 为 7.94 kB raw / 3.22 kB gzip，`image-manager`、`dialogs`、`theme-menu`、`toaster-runtime` 等既有浮层继续按需加载。TipTap/ProseMirror、lowlight `common` 语言仍留在首屏；`tests/bundle-budget.test.ts` 防止 React 与 `folder-menu.tsx` 回归入口静态闭包。v0.1.3 只报告确定性包体实测，不新增启动耗时或弱机性能结论。
 
 ### 9.2 本地微基准
 
@@ -313,7 +320,7 @@ Windows Edge headless、Vite 开发服务、约 3.9 万字符 Markdown / 640 个
 | 新增 Markdown 节点/标记或扩展 | `src/editor/extensions.ts`；必要时 `src/styles/editor.css` 令牌排版 | `@tiptap/markdown` 解析/序列化；未知标记需自定义规则并保持 URL 安全编码；`tests/roundtrip.test.ts` 加往返；更新 TS 规范化与 Rust `engine.rs` 双实现及差分测试；更新使用文档/CHANGELOG（若影响格式） |
 | 新增输入规则 | `extensions.ts` 的 `InputRule`/`Extension` 或 `markdown.ts` 纯函数 | 输入法组合、嵌套优先级、撤销单事务、选区落点；`scripts/e2e-check.mjs` 真实键入；Vitest 纯规则 |
 | 新增/调整 Rust 命令 | `engine.rs` 或新纯模块 + `commands.rs` 薄包装 + `main.rs` 注册 + `bridge.ts` 类型 | 输入校验、中文错误、`spawn_blocking`、无跨 await 锁；契约序列化测试；安全边界与 capability；更新本节与 `docs/TESTING.md` |
-| 新增主题 | `src/styles/tokens.css` + `src/lib/themes.ts` | 全部 112 语义令牌、`color-scheme`、对比度、`tests/theme.test.ts`、三主题截图与 640px 窄屏 |
+| 新增主题 | `src/styles/tokens.css` + `src/lib/themes.ts` | 全部 113 语义令牌（含 `--lq-shadow-tab`）、`color-scheme`、对比度、`tests/theme.test.ts`、三主题截图与 640px 窄屏 |
 | 新增/调整 shadcn 控件 | `npx shadcn@latest add …` → `src/components/ui/`，React 岛在 `src/ui/` | 只用语义令牌；Radix/Sonner 焦点与键盘；CSP 不引入内联脚本；E2E 保留旧 `data-action`/id/类契约或同步更新测试；更新本文 7 节 |
 | 新增菜单项/对话框 | `ui/menus.ts`、`app.ts` 菜单分发、`ui/dialogs.tsx` | 源码模式禁用、`aria-checked`、焦点恢复、快捷键表、E2E |
 | 新增/调整快捷键 | `app.ts onGlobalKeyDown`、`menus.ts` | 避开原生 textarea 组合、输入法、菜单/模态打开状态；`event.code`；更新快捷键表与 E2E |
