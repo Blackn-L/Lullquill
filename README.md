@@ -17,7 +17,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ![Lullquill 默认浅色主题](docs/screenshots/overview.png)
 
 > [!NOTE]
-> 当前版本 **v0.1.3** 于 2026-12-25 发布：重绘为哑光中性画布胶囊的标签栏、同文件夹 Markdown 快速选择、“关于”中的 GitHub Star 入口，以及 Windows 安装版附加登记的 Markdown“打开方式”；同时保留下方列出的查找替换、恢复草稿、冲突保护、图片资源、多标签等写作工作流。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3) 下载对应平台安装包或校验和；也可以从当前源码构建。
+> 当前版本 **v0.1.4**（版本准备中，尚未发布）：修复 Windows 安装版升级时的单实例自动替换、所见即所得空文档残留垂直滚动条，以及重开已保存空文档时先闪现欢迎正文再清空的问题，并将全部工具脚本与首屏主题引导源文件迁移为 TypeScript。0.1.3 引入的写作界面、同目录快速选择和“打开方式”能力保持不变。发布后请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 下载安装包与校验和，或直接从源码构建。
 
 ## 为什么是 Lullquill
 
@@ -197,7 +197,7 @@ Lullquill/
 │  ├─ tauri.linux.conf.json     原生装饰窗口、deb/AppImage
 │  └─ Cargo.toml / Cargo.lock
 ├─ packaging/                   便携版使用说明模板、发布版本校验脚本
-├─ tests/                       Vitest：20 文件 400 项（工作区/恢复/冲突/桥接/查找替换/图片资源/同目录选择/关于页 GitHub/无障碍/主题/打包配置/性能预算等）
+├─ tests/                       Vitest：20 文件 402 项（工作区/恢复/冲突/桥接/查找替换/图片资源/同目录选择/关于页 GitHub/无障碍/主题/打包配置/性能预算等）
 ├─ scripts/                     e2e-check.ts、visual-check.ts（TypeScript，Node 原生类型剥离 + Edge headless）
 ├─ tsconfig.tools.json          工具脚本的独立 TypeScript 检查（构建时自动执行）
 ├─ examples/示例文档.md
@@ -254,12 +254,12 @@ npm run tauri build -- --bundles nsis
 
 | 验证项 | 结果 |
 | --- | --- |
-| 前端构建 | `tsc --noEmit`（TypeScript 7.1.2）通过；Vite 8.4.5 构建通过（**2,663 个模块**）。**入口 JS 889.69 kB raw / 274.61 kB gzip**；同目录快速选择保持独立懒加载 chunk（7.94 kB raw / 3.22 kB gzip），主题菜单、图片资源管理器、对话框与 Toast 等既有懒加载浮层继续按需加载。React/ReactDOM 仅在后续异步共享 chunk 中加载，入口静态闭包无 React |
-| 前端单元测试 | **20 个文件，400 passed / 0 failed**：原 8 套基础测试 + `workspace`、`recovery`、`file-conflict`、`bridge-contract`、`find-replace`、`images`、`accessibility`、`bundle-budget`、`theme-hook`、`modal-runtime-lazy`、`folder`、`about-github`；覆盖标签会话、恢复周期调度、冲突规则、查找 marks/源码撤销、图片引用与剪贴板去重、同目录选择视图模型与路径语义、关于页 GitHub 入口源码契约、标签外阴影令牌与焦点/对比度/ARIA/响应式契约、NSIS 注册表写入清单、React-free 入口预算与懒 Modal 错误恢复 |
+| 前端构建 | `tsc --noEmit`（TypeScript 7.1.2）通过；Vite 8.4.5 构建通过（**2,663 个模块**）。**入口 JS 889.73 kB raw / 274.61 kB gzip**；同目录快速选择保持独立懒加载 chunk（7.94 kB raw / 3.22 kB gzip），主题菜单、图片资源管理器、对话框与 Toast 等既有懒加载浮层继续按需加载。React/ReactDOM 仅在后续异步共享 chunk 中加载，入口静态闭包无 React |
+| 前端单元测试 | **20 个文件，402 passed / 0 failed**：原 8 套基础测试 + `workspace`、`recovery`、`file-conflict`、`bridge-contract`、`find-replace`、`images`、`accessibility`、`bundle-budget`、`theme-hook`、`modal-runtime-lazy`、`folder`、`about-github`；覆盖标签会话、恢复周期调度、冲突规则、查找 marks/源码撤销、图片引用与剪贴板去重、同目录选择视图模型与路径语义、关于页 GitHub 入口源码契约、标签外阴影令牌与焦点/对比度/ARIA/响应式契约、NSIS 注册表写入清单、React-free 入口预算与懒 Modal 错误恢复 |
 | Rust 单元测试 | Windows **235 passed / 0 failed**：在既有文本引擎、编解码与原子写、恢复快照、指纹与条件写入、图片资源基础上，新增 `folder.rs` 的只读同目录列举测试（扩展名过滤、非递归、跳过符号链接与非普通项、忽略大小写排序、Unicode/空格路径、错误路径、只读且不读取正文）；其中真实创建文件/目录/悬空符号链接的用例在具备权限的 Unix CI 上执行，无建链权限的 Windows 普通账户会按测试条件跳过建链断言。本机结果来自 Windows；macOS/Linux 由 CI 原生运行 |
 | Rust 静态检查 | `cargo fmt --check` 通过；`cargo clippy --locked --all-targets -- -D warnings` 通过（本机 Windows GNU 工具链） |
 | Windows debug NSIS 构建 | 使用真实 Tauri CLI 的 debug NSIS 构建退出码 **0**；`src-tauri/nsis/file-associations.nsh` 经 `bundle.windows.nsis.installerHooks` 编入本地 debug 安装包，并核对了真实生成的 NSIS 模板中的登记写入与卸载清理。**仅证明钩子可编译进安装器，不等于已实际安装验收** |
-| 浏览器 E2E（v0.1.3） | **39 个场景组，2027 passed / 0 failed**，无控制台错误（`NO_CONSOLE_ERRORS`）、exit 0，同一提交 Edge headless 全量复验。在 v0.1.1/v0.1.2 的 38 组基线之上新增 `folder-menu` 组，覆盖未保存指引、仅列当前文件夹与受支持扩展名、排序、活动与未保存标记、鼠标/键盘打开并聚焦已有标签、390/320px 图标触发、加载/空目录/错误与陈旧响应；既有 `accessibility-regressions` 增加三主题静止活动标签外阴影与两层键盘焦点环断言 |
+| 浏览器 E2E（v0.1.4） | **41 个场景组，2060 passed / 0 failed**，无控制台错误、exit 0。除 `0.1.3` 的 39 组基线外，新增 `empty-editor-scroll`（27 项：600–1440px 空白/短文档无幽灵滚动范围、长文输入后全选删除复位、底部过滚空间与可点击编辑面）与 `desktop-saved-empty-startup`（6 项：真实首次启动仍显示欢迎页；已有空会话重开期间只显示空白编辑器与常规占位提示，恢复后保持为空，不闪现欢迎正文）。 |
 | 真实 Tauri 原生窗口验收（历史：v0.1.1/v0.1.2 基线，Windows WebView2） | 该轮从当时源码构建并启动 debug exe，用 cua 操作真实窗口：启动参数载入样例；原生查找/全部替换 7 处并保留粗体与链接；`Ctrl+S` 落盘、外部修改干净文件自动重载、脏文件冲突对话框键盘焦点与 Tab/Enter 覆盖；源码替换 `Ctrl+Z` 恢复并回到已保存；`+` 按钮在脏文件下新建空标签、`Ctrl+Tab` 切换、未保存/退出确认；主题下拉三主题静止无多余边框、键盘打开时仅焦点项有实心轮廓；系统剪贴板真实位图一次粘贴仅保存并插入 1 张，保存为相对 `assets/…` 链接；自动保存快照落盘后强杀进程，重启弹出恢复提示并恢复草稿。**v0.1.3 未重复此类真实原生窗口人工验收，上述结果不覆盖本版标签外观、关于页 GitHub 入口、同目录菜单或安装器关联登记** |
 | 原生验收边界（v0.1.3） | 本版仅完成前端/Rust 自动测试、本地 debug NSIS 构建与生成模板核对。真实 Windows 安装/升级/卸载、资源管理器右键“打开方式”或默认应用切换、关于页桌面实际拉起默认浏览器、同目录菜单的真实 Tauri 窗口均未列入本轮人工验收；物理 macOS/Linux 设备上的 WKWebView/WebKitGTK 原生流程仍待实机反馈。GNU 链接器的 `.rsrc merge failure` 为已知无害资源警告 |
 | 主题视觉检查（v0.1.0 基线） | 三套主题在 1180×800 下的编辑区、代码、表格、大纲、菜单、对话框、Toast 与 640px 窄屏检查通过（当时截图）。v0.1.3 **未更新 `docs/screenshots/`，也未重做人工三主题截图签收**；哑光标签与同目录菜单由主题令牌、无障碍与 E2E 断言覆盖，不等同人工视觉验收 |

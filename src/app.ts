@@ -395,9 +395,12 @@ export class LullquillApp {
     this.restoreOutlinePreference();
     this.applyModeUi();
     if (desktop.isTauri) {
-      // The desktop shell restores the session asynchronously (it re-reads saved
-      // files from disk). Until then the welcome placeholder is interactive.
-      this.createWelcomePlaceholder();
+      // Desktop restores saved tabs asynchronously. The transient placeholder
+      // stays editable during that work, but onboarding copy is reserved for a
+      // genuinely fresh launch: with saved workspace metadata the placeholder
+      // is empty, so reopening an empty/clean session never flashes the
+      // welcome document before the saved tab replaces it.
+      this.createWelcomePlaceholder(this.savedWorkspaceAtStart === null);
     } else {
       this.hydratePreviewWorkspace(this.savedWorkspaceAtStart);
     }
@@ -927,11 +930,12 @@ export class LullquillApp {
     void this.processPendingRecoveries(snapshots);
   }
 
-  private createWelcomePlaceholder(): void {
+  private createWelcomePlaceholder(welcome = true): void {
+    const content = welcome ? WELCOME_MARKDOWN : '';
     const tab = createTab({
       title: UNTITLED_TITLE,
-      baselineMarkdown: WELCOME_MARKDOWN,
-      draftMarkdown: WELCOME_MARKDOWN,
+      baselineMarkdown: content,
+      draftMarkdown: content,
       ephemeral: true,
     });
     this.tabs = [tab];

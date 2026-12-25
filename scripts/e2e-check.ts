@@ -529,7 +529,7 @@ await section('menus-and-dialogs', async () => {
   await sleep(220);
   eq((await page.locator('.modal-title').textContent()).trim(), '关于 Lullquill', 'about dialog title');
   const aboutText = await page.locator('.modal-card').innerText();
-  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.3') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
+  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.4') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
   check((await page.locator('.about-logo svg').count()) === 1, 'about shows brand logo');
   await page.screenshot({ path: path.join(shots, '24-about-modal-1180.png') });
   await page.locator('.modal-footer .btn--primary').click();
@@ -3389,6 +3389,76 @@ await section('desktop-startup-race', async () => {
     check(['det-0', 'det-1', 'det-2'].every(id => mock.recovery.has(id)), 'all live dirty recovery snapshots remain stored after prompts');
     const manifest = await p.evaluate(() => JSON.parse(localStorage.getItem('lullquill.workspace.v1') || 'null'));
     check(Boolean(manifest) && manifest.tabs.some(tab => tab.id === 'det-0') && manifest.tabs.some(tab => tab.id === 'old-b') && manifest.tabs.some(tab => tab.id === 'det-2' && tab.path === C) && manifest.activeTabId === 'det-2', 'merged workspace metadata persists restored and live tabs with live active id', JSON.stringify(manifest));
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Reopening a saved workspace whose active tab is empty must never flash the
+// first-run welcome document while the desktop session is read asynchronously.
+await section('desktop-saved-empty-startup', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    const fresh = await p.evaluate(() => ({
+      text: document.querySelector('.tiptap')?.textContent ?? '',
+      markdown: window.__lullquill.getMarkdown(),
+      ready: window.__lullquill.getWorkspaceState().ready,
+    }));
+    check(fresh.ready && fresh.markdown.includes('欢迎使用 Lullquill') && fresh.text.includes('欢迎使用 Lullquill'), 'a genuinely fresh launch still shows the welcome document', JSON.stringify({ ready: fresh.ready, text: fresh.text.slice(0, 60) }));
+
+    const savedEmpty = {
+      version: 1,
+      tabs: [{ id: 'saved-empty-tab', path: null, title: '未命名' }],
+      activeTabId: 'saved-empty-tab',
+      savedAt: 2,
+    };
+    await p.evaluate(data => {
+      localStorage.clear();
+      localStorage.setItem('lullquill.workspace.v1', JSON.stringify(data));
+    }, savedEmpty);
+
+    const listSeen = nativeDeferred();
+    const listGate = nativeDeferred();
+    mock.beforeInvoke = async (cmd: string) => {
+      if (cmd === 'list_recovery_snapshots' && !listSeen.claimed) {
+        listSeen.claimed = true;
+        listSeen.resolve();
+        await listGate.promise;
+      }
+    };
+
+    await p.reload({ waitUntil: 'networkidle' });
+    await listSeen.promise;
+    await p.waitForSelector('.tiptap');
+    await p.waitForFunction(() => window.__lullquill?.getWorkspaceState?.().ready === false, null, { timeout: 5000 });
+    await mock.sleep(140);
+    const pending = await p.evaluate(() => ({
+      text: document.querySelector('.tiptap')?.textContent ?? '',
+      markdown: window.__lullquill.getMarkdown(),
+      ready: window.__lullquill.getWorkspaceState().ready,
+      tabId: window.__lullquill.getWorkspaceState().activeTabId,
+      placeholder: document.querySelector('.tiptap p')?.getAttribute('data-placeholder') ?? null,
+      html: document.querySelector('.tiptap')?.innerHTML ?? '',
+    }));
+    check(pending.ready === false, 'saved-workspace reload is still waiting behind the async recovery barrier', JSON.stringify({ ready: pending.ready, tabId: pending.tabId }));
+    check(!pending.text.includes('欢迎使用') && !pending.markdown.includes('欢迎使用') && pending.text.trim() === '' && pending.markdown === '', 'while restore is pending, a saved workspace shows an empty placeholder instead of the welcome document', JSON.stringify({ text: pending.text.slice(0, 80), markdown: pending.markdown.slice(0, 80), html: pending.html.slice(0, 120) }));
+    check(pending.placeholder === '开始写作，或直接粘贴 Markdown…', 'the pending empty editor still shows only the normal writing placeholder hint', JSON.stringify(pending.placeholder));
+
+    listGate.resolve();
+    await p.waitForFunction(() => window.__lullquill?.getWorkspaceState?.().ready === true, null, { timeout: 8000 });
+    await mock.sleep(180);
+    const restored = await p.evaluate(() => ({
+      text: document.querySelector('.tiptap')?.textContent ?? '',
+      markdown: window.__lullquill.getMarkdown(),
+      tabs: window.__lullquill.getWorkspaceState().tabs.map((tab: any) => ({ id: tab.id, path: tab.path, isDirty: tab.isDirty })),
+      activeTabId: window.__lullquill.getWorkspaceState().activeTabId,
+    }));
+    check(restored.tabs.length === 1 && restored.tabs[0].id === 'saved-empty-tab' && restored.tabs[0].path === null && restored.tabs[0].isDirty === false && restored.activeTabId === 'saved-empty-tab', 'restore settles on the saved clean empty tab', JSON.stringify(restored.tabs));
+    check(restored.text.trim() === '' && restored.markdown === '', 'after restore the empty document stays empty without ever clearing welcome content', JSON.stringify({ text: restored.text.slice(0, 80), markdown: restored.markdown.slice(0, 80) }));
   } finally {
     await mock.close();
   }

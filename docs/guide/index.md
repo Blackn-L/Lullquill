@@ -23,8 +23,8 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 **未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_x64-setup.exe
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_windows-x64-portable.zip
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.4_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.4_windows-x64-portable.zip
 ```
 
 ### 从源码运行
@@ -54,7 +54,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-使用文档描述当前 v0.1.3 实现（2026-12-25 发布）。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`；也可从当前源码构建体验最新改动。
+使用文档描述当前 v0.1.4 实现（2026-12-25 版本准备中）。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`；也可从当前源码构建体验最新改动。
 :::
 
 ## 常用快捷键速览

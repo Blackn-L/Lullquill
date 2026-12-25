@@ -529,7 +529,7 @@ function AboutDialog({ api }: { api: ModalApi }) {
               <BrandMark size={64} idPrefix="lq-about" />
             </div>
             <div className="about-name">
-              Lullquill <span className="about-version">v0.1.3</span>
+              Lullquill <span className="about-version">v0.1.4</span>
             </div>
             <p className="about-tagline">一款用 Rust 打造的轻量、所见即所得 Markdown 编辑器。</p>
             <p className="about-sub">

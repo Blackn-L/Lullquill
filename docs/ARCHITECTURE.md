@@ -105,7 +105,7 @@ flowchart TB
 | `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、启动参数筛选、外部链接白名单 |
 | `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置（`currentUser`、`installerHooks: "nsis/file-associations.nsh"`，不声明 `bundle.fileAssociations`）；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
 | `src-tauri/nsis/file-associations.nsh` | Windows 当前用户 NSIS 钩子：`POSTINSTALL` 写自有 `Lullquill.Markdown` ProgID、`md/markdown/mdown/mkd` 的 `OpenWithProgids` 候选、Applications 打开命令/`SupportedTypes`、`Software\Lullquill\Capabilities` 与 `RegisteredApplications`；绝不写扩展名默认值或 `UserChoice`，不登记 `.txt`；`POSTUNINSTALL` 只删自有值/键并按 `/ifempty` 清理共享容器 |
-| `tests/` | Vitest：**20 文件 400 项**：原 8 套 + workspace / recovery / file-conflict / bridge-contract / find-replace / images / accessibility / bundle-budget / theme-hook / modal-runtime-lazy / folder / about-github |
+| `tests/` | Vitest：**20 文件 402 项**：原 8 套 + workspace / recovery / file-conflict / bridge-contract / find-replace / images / accessibility / bundle-budget / theme-hook / modal-runtime-lazy / folder / about-github |
 | `scripts/e2e-check.ts` / `visual-check.ts` | TypeScript 工具脚本（Node 原生类型剥离），本机 Edge headless 端到端与视觉检查（Windows CI 阻塞门禁） |
 | `packaging/` | 便携版 `使用说明.txt` 版本模板、`release-version.ts`（TypeScript）版本一致性与 tag 校验；不提交二进制 |
 | `docs/` | VitePress 使用文档站点、工程手册、截图；Pages 工作流构建 `docs/.vitepress/dist` |

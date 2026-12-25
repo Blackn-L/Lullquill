@@ -4,11 +4,24 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.1.4] - 2026-12-25
+
+Lullquill `0.1.4` 是稳定性与工程基础设施更新：修正 Windows 安装版的单实例自动升级、所见即所得空文档的幽灵滚动条与重开空会话时闪现欢迎正文的问题，并把仓库中的全部 JavaScript 源文件迁移为 TypeScript。`0.1.3` 的写作界面、同目录快速选择与“打开方式”登记保持兼容。
 
 ### Fixed
 
 - **Windows 安装版单实例自动升级**：移除 Tauri 默认的“安装前卸载 / 请勿卸载”维护选择页。新安装包检测到已注册的旧版 Lullquill 时，会在写入新文件前以 `/S /UPDATE _?=<旧目录>` 静默就地运行旧卸载器，保留快捷方式、AppUserModelId、自动启动登记、文档、恢复草稿与设置，再正常安装当前版本，因此系统上始终只保留一个已安装版本。交互式安装若发现旧版本正在运行，会先通过 Restart Manager 请求确认关闭；旧卸载器缺失或返回失败、或旧主程序仍然存在时，安装会中止并给出中文/英文错误，不会并行覆盖留下两份可用程序。旧版卸载后无法自删的卸载器与空目录由新安装器收尾清理，`SetOutPath` 随后重建目标目录。
+- **所见即所得空文档的幽灵垂直滚动条**：编辑列改为纵向弹性布局，`.editor-surface` 与 `.tiptap` 以 `flex: 1 1 auto; min-height: 0` 填满顶部留白与 `35vh` 底部滚动余量之间的剩余空间，不再用会叠加溢出的固定 `55vh` 最小高度。空白或短文档的 `scrollHeight` 现在等于 `clientHeight`；填入长文、滚到底再全选删除后滚动范围立即归零，长文档的滚动与底部过滚空间保持不变。
+- **重开已保存的空文档不再先闪现欢迎正文再清空**：桌面端只在没有任何已保存工作区元数据（真正首次启动）时用欢迎文档填充临时占位；检测到已保存会话时改为挂载空白的可编辑占位，等异步恢复完成后再切换为会话/磁盘标签。重开的空标签从头到尾只显示常规“开始写作，或直接粘贴 Markdown…”占位提示，不再短暂出现“欢迎使用 Lullquill”；恢复期间用户抢先输入仍会作为实时未保存标签保留。
+
+### Changed
+
+- **工具链全面迁移 TypeScript**：`scripts/e2e-check.mjs`、`scripts/visual-check.mjs`、`packaging/scripts/release-version.mjs` 改为 `.ts` 并由 Node 原生类型剥离直接执行（`engines.node` 调整为 `^22.18.0 || >=24.0.0`）；新增 `tsconfig.tools.json`、`scripts/test-globals.d.ts` 与 `npm run typecheck:tools`，`npm run build` 同时校验应用严格类型与工具脚本。`public/theme-init.js` 改为 `src/theme-init.ts`，由 Vite 插件在 dev/build 生成同名同步引导脚本；CI、Release 工作流与文档同步更新。
+- **版本与发布元数据**：包、锁文件、Tauri 配置、关于对话框、E2E 版本断言、Release 工作流默认标签与发布文档同步为 `0.1.4`。
+
+### Known limitations
+
+- Windows 自动升级在交互式页面、正在运行的旧版编辑器与失败分支复用 Tauri `Restart Manager` 与旧卸载器能力；本机已验证官方 `0.1.2` 静默升级到修复后的 debug 构建，但未对交互式向导、旧版 `0.1.3` 实机升级或所有异常分支做穷举人工测试。便携 zip 不注册文件关联或“打开方式”。
 
 ## [0.1.3] - 2026-12-25
 
@@ -109,6 +122,7 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
+[0.1.4]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.1
