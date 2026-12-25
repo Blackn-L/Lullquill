@@ -3,7 +3,10 @@
 /* -------------------------------------------------------------------------- */
 
 .tiptap {
-  min-height: 55vh;
+  /* Grow into the space left after the column's top/overscroll padding. A
+     fixed 55vh minimum forced short and empty documents to overflow the pane. */
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 0;
   outline: none;

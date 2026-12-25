@@ -384,6 +384,11 @@
 }
 
 .editor-column {
+  /* Fill short documents with flex growth instead of a fixed 55vh editor
+     min-height: top padding + the 35vh overscroll padding + 55vh exceeded the
+     pane height on ordinary screens and produced a phantom vertical scrollbar. */
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 860px;
   min-height: 100%;
@@ -392,7 +397,11 @@
 }
 
 .editor-surface {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   width: 100%;
+  min-height: 0;
   outline: none;
 }
 

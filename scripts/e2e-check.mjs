@@ -5502,6 +5502,98 @@ await section('outline-composited-animation', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Empty and short WYSIWYG documents fill the pane through flex growth. The old
+// 55vh tiptap minimum + 35vh bottom padding produced a phantom scroll range.
+await section('empty-editor-scroll', async () => {
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await resetClean();
+  await sleep(180);
+  const readLayout = () => page.evaluate(() => {
+    const pane = document.querySelector('#editor-pane');
+    const column = document.querySelector('.editor-column');
+    const tip = document.querySelector('.tiptap');
+    const pr = pane.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const cs = getComputedStyle(column);
+    return {
+      mode: document.querySelector('#app-shell')?.dataset.mode,
+      markdown: window.__lullquill.getMarkdown(),
+      tipHtml: tip.innerHTML,
+      pane: { top: pr.top, bottom: pr.bottom, clientH: pane.clientHeight, scrollH: pane.scrollHeight, maxScroll: pane.scrollHeight - pane.clientHeight, scrollTop: pane.scrollTop },
+      column: { h: column.getBoundingClientRect().height, padTop: parseFloat(cs.paddingTop), padBottom: parseFloat(cs.paddingBottom) },
+      tip: { top: tr.top, bottom: tr.bottom, h: tr.height },
+    };
+  });
+
+  for (const height of [800, 600, 720, 900, 1200, 1440]) {
+    await page.setViewportSize({ width: 1180, height: height });
+    await sleep(140);
+    const m = await readLayout();
+    const padBottom = height * 0.35;
+    const filledH = m.pane.clientH - m.column.padTop - padBottom;
+    check(m.mode === 'wysiwyg' && m.markdown === '' && m.tipHtml.includes('is-editor-empty'), `@${height}: clean WYSIWYG document is empty with its placeholder`, JSON.stringify({ mode: m.mode, markdown: m.markdown }));
+    check(m.pane.scrollH === m.pane.clientH && m.pane.maxScroll === 0, `@${height}: empty WYSIWYG document has no vertical scroll range (${m.pane.scrollH}/${m.pane.clientH})`, JSON.stringify(m));
+    check(Math.abs(m.tip.h - filledH) <= 0.75 && Math.abs(m.tip.top - (m.pane.top + m.column.padTop)) <= 0.75 && Math.abs(m.tip.bottom - (m.pane.bottom - padBottom)) <= 0.75, `@${height}: editor surface flex-fills between top padding and overscroll space (${m.tip.h} vs ${filledH})`, JSON.stringify(m));
+  }
+
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await sleep(140);
+  // The grown blank area below the placeholder is still part of the editable surface.
+  const hit = await page.evaluate(() => {
+    const tip = document.querySelector('.tiptap');
+    const r = tip.getBoundingClientRect();
+    const el = document.elementFromPoint(r.left + 40, r.bottom - 24);
+    return { inside: Boolean(el && (el === tip || tip.contains(el))), h: r.height };
+  });
+  check(hit.inside && hit.h > 300, 'the flex-grown blank area below the placeholder remains clickable editor surface', JSON.stringify(hit));
+
+  await page.locator('.tiptap').click();
+  await insert('你好');
+  await sleep(260);
+  const shortText = await readLayout();
+  check(shortText.markdown.includes('你好') && shortText.pane.scrollH === shortText.pane.clientH && shortText.pane.maxScroll === 0, 'a short single-line WYSIWYG document also has no phantom vertical scrollbar', JSON.stringify(shortText));
+
+  // The reported sequence: fill many paragraphs, scroll down, select all and
+  // delete. The scroll range must collapse back to zero with the empty doc.
+  await resetClean();
+  await sleep(160);
+  await page.locator('.tiptap').click();
+  for (let i = 0; i < 36; i += 1) {
+    await insert(`第 ${i + 1} 段：这是一段用来撑开页面并验证删除后滚动范围是否复位的正文。`);
+    await press('Enter');
+  }
+  await sleep(420);
+  const filled = await readLayout();
+  check(filled.pane.scrollH > filled.pane.clientH + 500 && filled.pane.scrollTop > 0, 'typing a long document grows the pane and keeps the caret scrolled into view', JSON.stringify(filled.pane));
+  await page.evaluate(() => { document.querySelector('#editor-pane').scrollTop = 1e6; });
+  await sleep(220);
+  const filledBottom = await readLayout();
+  check(filledBottom.pane.scrollTop > 100 && Math.abs(filledBottom.pane.scrollTop - filledBottom.pane.maxScroll) <= 1, 'a long typed document can scroll to its end', JSON.stringify(filledBottom.pane));
+  await press('Control+a');
+  await press('Backspace');
+  await sleep(650);
+  const emptied = await readLayout();
+  const expectedFilledH = emptied.pane.clientH - emptied.column.padTop - 800 * 0.35;
+  check(emptied.markdown === '' && emptied.tipHtml.includes('is-editor-empty'), 'select-all + Backspace returns the document to the empty placeholder', JSON.stringify({ md: emptied.markdown, html: emptied.tipHtml }));
+  check(emptied.pane.scrollH === emptied.pane.clientH && emptied.pane.maxScroll === 0 && emptied.pane.scrollTop === 0, 'after deleting all content the vertical scroll range collapses to zero (no lingering scrollbar)', JSON.stringify(emptied.pane));
+  check(Math.abs(emptied.tip.h - expectedFilledH) <= 0.75 && Math.abs(emptied.column.h - emptied.pane.clientH) <= 0.75, 'after deleting all content the column and editor surface shrink back to the viewport height', JSON.stringify({ tip: emptied.tip, column: emptied.column, pane: emptied.pane }));
+
+  // Long documents still overflow and keep their 35vh overscroll breathing room.
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await resetFreshWelcome();
+  await sleep(160);
+  const long = await readLayout();
+  check(long.mode === 'wysiwyg' && long.pane.scrollH > long.pane.clientH + 100 && long.pane.maxScroll > 100, 'long WYSIWYG documents still scroll normally', JSON.stringify(long));
+  await page.evaluate(() => { document.querySelector('#editor-pane').scrollTop = 1e6; });
+  await sleep(180);
+  const bottom = await readLayout();
+  check(bottom.pane.scrollTop > 100 && Math.abs(bottom.pane.scrollTop - bottom.pane.maxScroll) <= 1 && Math.abs(bottom.tip.bottom - (bottom.pane.bottom - bottom.column.padBottom)) <= 1, 'the final block can still scroll up through the 35vh overscroll space', JSON.stringify(bottom));
+  await page.evaluate(() => { document.querySelector('#editor-pane').scrollTop = 0; });
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await sleep(140);
+});
+
+// ---------------------------------------------------------------------------
 const filteredErrors = consoleErrors.filter(e => !e.includes('favicon'));
 console.log(`\nSUMMARY passed=${passed} failed=${failures.length}`);
 if (failures.length) console.log('FAILURES:\n' + failures.join('\n'));
