@@ -48,6 +48,7 @@
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,
+        "template": "nsis/installer.nsi",
         "installerHooks": "nsis/file-associations.nsh"
       }
     }

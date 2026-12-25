@@ -10,7 +10,7 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 
 | 文件 | 说明 |
 | --- | --- |
-| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。安装或升级到 v0.1.3 后，会为当前用户附加登记 `md`、`markdown`、`mdown`、`mkd` 的“打开方式”候选与应用条目，不修改默认应用；卸载只清理自有键值。 |
+| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。安装或升级到新版本时会自动静默移除已注册的旧版本再安装当前版本，只保留一个已安装版本，并保留文档、恢复草稿、设置与快捷方式。安装 0.1.3 及之后的版本时，会为当前用户附加登记 `md`、`markdown`、`mdown`、`mkd` 的“打开方式”候选与应用条目，不修改默认应用；卸载只清理自有键值。 |
 | `Lullquill_<版本>_windows-x64-portable.zip` | Windows 便携版。完整解压即用，包含 `Lullquill.exe`、`使用说明.txt` 与 `示例文档.md`；官方 MSVC 构建已静态链接 WebView2 加载器，GNU 构建还会附带需与 exe 同目录的 `WebView2Loader.dll`。**便携版不注册文件关联，也不会加入 Windows“打开方式”**，可用“打开”对话框、最近文件或启动参数打开文档。 |
 | `Lullquill_<版本>_macos-aarch64.dmg` | macOS Apple Silicon 安装镜像（ad-hoc 签名、未公证）。 |
 | `Lullquill_<版本>_macos-x64.dmg` | macOS Intel 安装镜像（ad-hoc 签名、未公证）。 |

@@ -28,6 +28,7 @@ interface NsisConfig {
   installMode?: 'currentUser' | 'perMachine' | 'both';
   languages?: string[];
   displayLanguageSelector?: boolean;
+  template?: string;
   installerHooks?: string;
 }
 
@@ -167,6 +168,7 @@ describe('desktop packaging configs', () => {
         installMode: 'currentUser',
         languages: ['SimpChinese', 'English'],
         displayLanguageSelector: false,
+        template: 'nsis/installer.nsi',
         installerHooks: 'nsis/file-associations.nsh',
       },
     });
@@ -329,6 +331,92 @@ describe('desktop packaging configs', () => {
           !line.startsWith('DeleteRegValue ') && !line.startsWith('DeleteRegKey ') && line !== '!insertmacro UPDATEFILEASSOC',
       ),
     ).toEqual([]);
+  });
+
+  it('uses a vendored Tauri NSIS template without the reinstall / do-not-uninstall choice page', () => {
+    const nsis = base.bundle.windows?.nsis;
+    expect(nsis?.template).toBe('nsis/installer.nsi');
+    const templatePath = path.resolve(process.cwd(), 'src-tauri', nsis?.template ?? '');
+    expect(existsSync(templatePath), `expected the NSIS template at ${templatePath}`).toBe(true);
+    const template = readFileSync(templatePath, 'utf8').replaceAll('\r\n', '\n');
+
+    // Keep it a real Handlebars template (not a rendered, machine-specific script).
+    expect(template.startsWith('; Lullquill custom Tauri NSIS template.')).toBe(true);
+    expect(template).toContain('Target {{installer_target}}');
+    const active = template
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith(';'))
+      .join('\n');
+
+    // Upstream helper functions stay available, but the page that offered
+    // "安装前卸载 / 请勿卸载" is never registered.
+    expect(active).toContain('!include "pages\\reinstall.nsh"');
+    expect(active).not.toMatch(/^\s*Page custom PageReinstall\b/m);
+    expect(active).not.toMatch(/PageLeaveReinstall/);
+
+    // The replacement routine is compiled and runs before new files are
+    // written or the destination directory is created.
+    expect(active).toContain('!include "${TAURIDIR}\\nsis\\auto-upgrade.nsh"');
+    const installStart = active.indexOf('\nSection Install\n');
+    const installEnd = active.indexOf('\nSectionEnd', installStart);
+    expect(installStart).toBeGreaterThan(-1);
+    const installSection = active.slice(installStart, installEnd);
+    const upgradeCall = installSection.indexOf('\n  Call LullquillUpgrade\n');
+    const outPath = installSection.indexOf('\n  SetOutPath $INSTDIR\n');
+    expect(upgradeCall).toBeGreaterThan(-1);
+    expect(outPath).toBeGreaterThan(upgradeCall);
+    expect(active.indexOf('!include "${TAURIDIR}\\nsis\\auto-upgrade.nsh"')).toBeLessThan(installStart);
+  });
+
+  it('replaces any registered previous version in place, silently, before installing', () => {
+    const upgrade = readFileSync(path.join(process.cwd(), 'src-tauri', 'nsis', 'auto-upgrade.nsh'), 'utf8').replaceAll('\r\n', '\n');
+    const active = upgrade
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith(';'))
+      .join('\n');
+
+    // Fresh installs return. A stale registry entry with no old binary also
+    // returns; an old binary without its uninstaller aborts instead of
+    // creating a second copy.
+    expect(active).toContain('Call GetPreviousInstallLocation');
+    expect(active).toContain('${If} $LullquillUpgradeDir == ""');
+    expect(active).toContain('${IfNot} ${FileExists} "$LullquillUpgradeDir\\uninstall.exe"');
+    expect(active).toContain('${If} ${FileExists} "$LullquillUpgradeDir\\${MAINBINARYNAME}.exe"');
+    expect(active).toContain('StrCpy $LullquillUpgradeError "$(LullquillUpgradeMissingUninstaller)"');
+
+    // Interactive upgrades reuse Tauri's Restart Manager prompt before touching
+    // a running editor; silent installs still close it automatically.
+    const runningCheck = active.indexOf('!insertmacro CheckIfAppIsRunning "$LullquillUpgradeDir\\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
+    expect(runningCheck).toBeGreaterThan(-1);
+
+    // The previous uninstaller runs in place, silent, with update semantics so
+    // shortcuts/AppUserModelId/autostart registrations survive the replacement.
+    const exec = /ExecWait '([^']+)' \$LullquillUpgradeExitCode/.exec(active);
+    expect(exec?.[1]).toBe('"$LullquillUpgradeDir\\uninstall.exe" /S /UPDATE _?=$LullquillUpgradeDir');
+    expect(runningCheck).toBeLessThan(active.indexOf("ExecWait '"));
+
+    // Any launch error, non-zero old-uninstaller exit or leftover old binary
+    // aborts the install rather than continuing with two versions.
+    expect(active).toContain('IfErrors lullquill_upgrade_exec_failed');
+    expect(active).toContain('${If} $LullquillUpgradeExitCode != 0');
+    expect(active).toContain('${If} ${FileExists} "$LullquillUpgradeDir\\${MAINBINARYNAME}.exe"');
+    expect(active).toContain('Goto lullquill_upgrade_fail');
+    expect(active).toContain('Abort $LullquillUpgradeError');
+    expect(active).toContain('!insertmacro WriteErrorToConsole "$LullquillUpgradeError$\\n"');
+
+    // In-place uninstall leaves the old uninstaller/directory for us to clean.
+    expect(active).toContain('Delete "$LullquillUpgradeDir\\uninstall.exe"');
+    expect(active).toContain('RMDir "$LullquillUpgradeDir"');
+
+    // Only the old binaries/registration are removed; documents, recovery
+    // drafts and app settings stay untouched (the old uninstaller is not
+    // asked to delete app data and UpdateMode skips user-data cleanup).
+    expect(active).not.toMatch(/DELETEAPPDATA|RmDir\s+\/r|\$APPDATA|\$LOCALAPPDATA|\$DOCUMENTS/i);
+    expect(active).not.toMatch(/请勿卸载|Do not uninstall|dontUninstall/i);
+    for (const name of ['LullquillUpgradeRemoving', 'LullquillUpgradeFailed', 'LullquillUpgradeMissingUninstaller']) {
+      expect(active).toContain(`LangString ${name} \${LANG_SIMPCHINESE}`);
+      expect(active).toContain(`LangString ${name} \${LANG_ENGLISH}`);
+    }
   });
 
   it('gives macOS a native decorated window with overlaid traffic lights and ad-hoc app + DMG bundles', () => {
