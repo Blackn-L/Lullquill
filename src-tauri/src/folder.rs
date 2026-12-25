@@ -627,7 +627,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    // APFS on macOS rejects non-UTF-8 path components at syscall time
+    // (EILSEQ), so create this fixture only on Unix filesystems that accept
+    // arbitrary filename bytes (the Linux CI runner does).
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn non_utf8_names_are_replaced_lossily_without_failing_the_listing() {
         use std::ffi::OsString;
