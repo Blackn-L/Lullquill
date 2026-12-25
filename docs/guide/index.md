@@ -29,7 +29,7 @@ Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_windows-x64-portable.zip
 
 ### 从源码运行
 
-需要 Node.js `^22.12.0` 或 `>=24.0.0`、Rust stable（`cargo` / `rustc` 在 `PATH` 中）与对应平台的 Tauri WebView 运行时。
+需要 Node.js `^22.18.0` 或 `>=24.0.0`（工具脚本直接运行 TypeScript）、Rust stable（`cargo` / `rustc` 在 `PATH` 中）与对应平台的 Tauri WebView 运行时。
 
 ```powershell
 npm ci

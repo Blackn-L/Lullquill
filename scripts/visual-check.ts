@@ -1,4 +1,5 @@
 // Real-browser visual + interaction smoke check against the Vite dev server.
+// Run: node scripts/visual-check.ts   (expects Vite on 127.0.0.1:1420)
 // Uses the locally installed Microsoft Edge; no browser binary is bundled.
 import { chromium } from 'playwright-core';
 import { mkdir } from 'node:fs/promises';

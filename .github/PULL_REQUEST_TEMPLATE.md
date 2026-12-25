@@ -19,7 +19,7 @@
 - [ ] `npm run build`（TypeScript 类型检查 + Vite 生产构建）
 - [ ] `npm test`（Vitest 单元测试）
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml --locked`
-- [ ] 浏览器 E2E：先 `npm run dev`，再 `node scripts/e2e-check.mjs`（可注明运行的场景组）
+- [ ] 浏览器 E2E：先 `npm run dev`，再 `node scripts/e2e-check.ts`（可注明运行的场景组）
 - [ ] 真实桌面程序或 release 手工验证（涉及原生对话框、窗口、关闭拦截、asset 图片、安装包等时填写验证项）
 
 验证结果 / 说明：

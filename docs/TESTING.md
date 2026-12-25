@@ -6,12 +6,12 @@
 
 | 层次 | 工具 / 位置 | 验证内容 | 环境 | CI 阻塞 |
 | --- | --- | --- | --- | --- |
-| 静态检查与生产构建 | `tsc --noEmit`（TypeScript 7.1.2）、Vite 8.4.5 | 严格类型、未使用变量/参数、React/Tailwind/Rust 桥类型、可打包性 | Node ≥22.12 | 是 |
-| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；新增标签会话、恢复存储、磁盘冲突、桥接契约、查找替换（含真实 TipTap 高亮/替换）、图片资源与资源管理（fake gateway）、同目录选择视图模型与路径语义、关于页 GitHub 入口源码契约、NSIS 注册表写入与卸载清理断言；共 **20 文件 400 项**（标签会话、自动保存周期调度、恢复存储、磁盘冲突、桥接契约、查找替换/marks/源码撤销、图片解析/引用计划/剪贴板去重/管理器、同目录选择 `folder`、关于页 `about-github`、无障碍真实对比度与焦点/ARIA/目标契约及标签外阴影、入口 React-free 预算与懒浮层预加载断言、主题 hook、懒 Modal 错误恢复、打包配置）。 | Node ≥22.12 | 是（四平台） |
+| 静态检查与生产构建 | `tsc --noEmit` + `tsc -p tsconfig.tools.json`（TypeScript 7.1.2）、Vite 8.4.5 | 应用严格类型与工具脚本独立类型检查、React/Tailwind/Rust 桥类型、theme-init 编译、可打包性 | Node ≥22.18 | 是 |
+| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；新增标签会话、恢复存储、磁盘冲突、桥接契约、查找替换（含真实 TipTap 高亮/替换）、图片资源与资源管理（fake gateway）、同目录选择视图模型与路径语义、关于页 GitHub 入口源码契约、NSIS 注册表写入与卸载清理断言；共 **20 文件 400 项**（标签会话、自动保存周期调度、恢复存储、磁盘冲突、桥接契约、查找替换/marks/源码撤销、图片解析/引用计划/剪贴板去重/管理器、同目录选择 `folder`、关于页 `about-github`、无障碍真实对比度与焦点/ARIA/目标契约及标签外阴影、入口 React-free 预算与懒浮层预加载断言、主题 hook、懒 Modal 错误恢复、打包配置）；工具脚本与 theme-init 由独立类型检查覆盖。 | Node ≥22.18 | 是（四平台） |
 | Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **235 项**（新增只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
-| 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.12 | `Documentation` 工作流 |
-| 浏览器端到端 E2E | `scripts/e2e-check.mjs` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
+| 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.18 | `Documentation` 工作流 |
+| 浏览器端到端 E2E | `scripts/e2e-check.ts` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
 | 平台 Chrome / 懒加载探针 | 仓库外 Playwright 脚本，模拟 MacIntel / Linux platform 与延迟 chunk | Windows/macOS/Linux 布局、平台快捷键、原生按钮可见性、懒加载失败重试、严格 CSP | Chromium（Edge/Chrome） | 本地发布前 |
 | 多平台构建与发布 | `.github/workflows/release.yml` | NSIS+便携 zip、deb+AppImage、双架构 DMG、校验和、GitHub Release | GitHub 四个原生 runner | 标签/手动触发 |
 | 原生实机验收 | release exe、NSIS、便携 zip；macOS/Linux 物理机 | 原生对话框、启动参数、真实写盘、相对图片、安装/启动/卸载、DLL 依赖、系统 WebView | 桌面 | 发布前/实机跟进 |
@@ -21,7 +21,7 @@ happy-dom 无真实排版与原生 IPC；浏览器预览没有 Tauri 命令。Ru
 ## 2. 环境准备
 
 - Windows 10/11 x64（本机开发/实机冒烟）；CI 与发布同时覆盖 `ubuntu-22.04`、`macos-15`（arm64）与 `macos-15-intel`（x64）。
-- Node.js `^22.12.0` 或 `>=24.0.0` 与 npm（本机验证 Node 24，CI Node 22）。
+- Node.js `^22.18.0` 或 `>=24.0.0` 与 npm（本机验证 Node 26，CI Node 22）。`scripts/*.ts`、`packaging/scripts/release-version.ts` 由 Node 原生类型剥离直接运行，不引入 tsx/ts-node；`tsconfig.tools.json` 对工具脚本做独立检查，`npm run build` 会先串行执行两套 `tsc`。浏览器 `page.evaluate` 回调在真实 DOM 上执行，其 DOM 形状由 `scripts/test-globals.d.ts` 放宽；Node 侧测试驱动代码仍在 TypeScript 下检查。
 - Rust stable（本机 `rustc 1.100.1`、`x86_64-pc-windows-gnu`；CI 对应 runner 使用原生稳定工具链）。
 - Windows 需 Microsoft Edge WebView2 Runtime；Linux 构建需 WebKitGTK 4.1、GTK3、libsoup3、librsvg、patchelf 等（见 CI apt 步骤）；macOS 使用系统 WebKit/WKWebView。
 - 浏览器测试需本机 Microsoft Edge；`playwright-core` 不下载浏览器。
@@ -40,14 +40,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
 npm run dev            # 终端 1：http://127.0.0.1:1420/
-node scripts/e2e-check.mjs   # 终端 2：全量 E2E
+node scripts/e2e-check.ts   # 终端 2：全量 E2E
 
 npm ci --prefix docs && npm run build --prefix docs   # 文档站点
 npm run preview --prefix docs -- --port 4174          # 本地检查构建结果
 npm run tauri build -- --bundles nsis                 # Windows release + NSIS
 ```
 
-Rust 测试使用系统临时目录唯一子目录并在 Drop 时清理，不依赖固定盘符或网络。`node scripts/e2e-check.mjs` 可用 `LULLQUILL_URL`、`EDGE_PATH` 覆盖默认值。
+Rust 测试使用系统临时目录唯一子目录并在 Drop 时清理，不依赖固定盘符或网络。`node scripts/e2e-check.ts` 可用 `LULLQUILL_URL`、`EDGE_PATH` 覆盖默认值。
 
 ## 4. 前端单元测试
 
@@ -125,7 +125,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 
 ## 6. 浏览器 E2E
 
-`scripts/e2e-check.mjs` 驱动本机 Edge 真实键鼠，当前 **39 个场景组、2027 项通过、0 失败、无控制台错误（`NO_CONSOLE_ERRORS`）、exit 0**（v0.1.3 同一提交全量复验，不沿用旧版 38 组 1830 项）：
+`scripts/e2e-check.ts` 驱动本机 Edge 真实键鼠，当前 **39 个场景组、2027 项通过、0 失败、无控制台错误（`NO_CONSOLE_ERRORS`）、exit 0**（v0.1.3 同一提交全量复验，不沿用旧版 38 组 1830 项）：
 
 - 原 16 组：`initial-layout`、`outline`、`source-mode`、`menus-and-dialogs`、`dirty-and-confirm`、`input-rules`、`paste-markdown`、`task-marker-in-existing-task`、`task-checkbox`、`links-and-images`、`formatting-and-table-toolbar`、`nested-list-styles`、`shortcuts-commands-and-source-outline`、`shortcuts-misc`、`responsive-screens`、`themes-and-narrow`。
 - 工作区/可靠性：`tabs-and-session`、`recent-files-dialog`、`recovery-drafts`、`autosave-max-interval`、`desktop-startup-race`、`desktop-saveas-conflict-bind`、`desktop-overwrite-recreate-race`、`desktop-modal-cancel-settle`。

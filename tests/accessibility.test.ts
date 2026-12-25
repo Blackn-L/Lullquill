@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  *   - contrast is WCAG 2.x relative luminance.
  *
  * Runtime computed-style coverage (real Edge keyboard / pointer events) lives
- * in scripts/e2e-check.mjs under `accessibility-regressions` and
+ * in scripts/e2e-check.ts under `accessibility-regressions` and
  * `narrow-reflow-and-targets`. These tests pin the token and source contracts
  * so a future token edit fails fast without needing a browser.
  */

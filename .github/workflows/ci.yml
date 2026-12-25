@@ -137,8 +137,8 @@ jobs:
               throw "Vite dev server did not respond at $env:LULLQUILL_URL within 60 seconds."
             }
 
-            Write-Host 'Vite dev server is ready; running node scripts/e2e-check.mjs ...'
-            & node scripts/e2e-check.mjs
+            Write-Host 'Vite dev server is ready; running node scripts/e2e-check.ts ...'
+            & node scripts/e2e-check.ts
             $exitCode = $LASTEXITCODE
           } catch {
             Write-Host "::error::$($_.Exception.Message)"

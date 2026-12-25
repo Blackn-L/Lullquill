@@ -5,7 +5,7 @@
   "description": "Lullquill — a quiet, lightweight WYSIWYG Markdown editor",
   "license": "MIT",
   "engines": {
-    "node": "^22.12.0 || >=24.0.0"
+    "node": "^22.18.0 || >=24.0.0"
   },
   "repository": {
     "type": "git",
@@ -18,11 +18,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && tsc -p tsconfig.tools.json && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "typecheck:tools": "tsc -p tsconfig.tools.json"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

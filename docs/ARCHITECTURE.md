@@ -106,8 +106,8 @@ flowchart TB
 | `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置（`currentUser`、`installerHooks: "nsis/file-associations.nsh"`，不声明 `bundle.fileAssociations`）；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
 | `src-tauri/nsis/file-associations.nsh` | Windows 当前用户 NSIS 钩子：`POSTINSTALL` 写自有 `Lullquill.Markdown` ProgID、`md/markdown/mdown/mkd` 的 `OpenWithProgids` 候选、Applications 打开命令/`SupportedTypes`、`Software\Lullquill\Capabilities` 与 `RegisteredApplications`；绝不写扩展名默认值或 `UserChoice`，不登记 `.txt`；`POSTUNINSTALL` 只删自有值/键并按 `/ifempty` 清理共享容器 |
 | `tests/` | Vitest：**20 文件 400 项**：原 8 套 + workspace / recovery / file-conflict / bridge-contract / find-replace / images / accessibility / bundle-budget / theme-hook / modal-runtime-lazy / folder / about-github |
-| `scripts/e2e-check.mjs` / `visual-check.mjs` | 本机 Edge headless 端到端与视觉检查（Windows CI 阻塞门禁） |
-| `packaging/` | 便携版 `使用说明.txt` 版本模板、`release-version.mjs` 版本一致性与 tag 校验；不提交二进制 |
+| `scripts/e2e-check.ts` / `visual-check.ts` | TypeScript 工具脚本（Node 原生类型剥离），本机 Edge headless 端到端与视觉检查（Windows CI 阻塞门禁） |
+| `packaging/` | 便携版 `使用说明.txt` 版本模板、`release-version.ts`（TypeScript）版本一致性与 tag 校验；不提交二进制 |
 | `docs/` | VitePress 使用文档站点、工程手册、截图；Pages 工作流构建 `docs/.vitepress/dist` |
 | `.github/workflows/ci.yml` / `release.yml` / `pages.yml` | 四平台 CI 矩阵与 Windows E2E；标签/手动发布构建并上传各平台产物与统一校验和；文档构建与 GitHub Pages 部署 |
 
@@ -266,7 +266,7 @@ flowchart TB
 
 ### 7.2 主题运行时与组件
 
-- `themes.ts`：`THEMES` 三套元数据（`github-light`、`github-dark`、`paper`）、`REQUIRED_THEME_TOKENS`、`normalizeThemeId/readStoredTheme/writeStoredTheme`、`applyTheme/initTheme/setTheme`、`useTheme`（`useSyncExternalStore`）。为防止已保存深色/暖纸时首屏闪现默认浅色，`index.html` 在样式与入口模块之前加载同源阻塞式小脚本 `public/theme-init.js`：它只含三个合法主题的校验与映射，在首次绘制前设置 `data-theme`、`.dark`、`color-scheme` 与 `theme-color`，不内联脚本、不使用 eval，符合 `script-src 'self'`。随后 `main.ts` 的 `initTheme()` 读取同一存储并建立运行时订阅；存储不可用/损坏同样安全回落默认。`tests/theme.test.ts`（v0.1.3 增加三主题 `--lq-shadow-tab` 令牌值断言）校验令牌完整且各主题一致、`var()` 可解析、文字/背景对比度（含深色/暖纸 faint 在 surface/hover/active 及 on-danger）、元数据、存储回退/异常、DOM 应用、订阅。
+- `themes.ts`：`THEMES` 三套元数据（`github-light`、`github-dark`、`paper`）、`REQUIRED_THEME_TOKENS`、`normalizeThemeId/readStoredTheme/writeStoredTheme`、`applyTheme/initTheme/setTheme`、`useTheme`（`useSyncExternalStore`）。为防止已保存深色/暖纸时首屏闪现默认浅色，`src/theme-init.ts` 由 `vite.config.ts` 的 `lullquill-theme-init` 插件用 `transformWithOxc` 编译为运行时经典脚本 `theme-init.js`（dev 由中间件按需提供，build 作为未哈希资产输出）；`index.html` 用占位注释接入相对 `./theme-init.js`，在样式与入口模块之前同步加载：它只含三个合法主题的校验与映射，在首次绘制前设置 `data-theme`、`.dark`、`color-scheme` 与 `theme-color`，不内联脚本、不使用 eval，符合 `script-src 'self'`。随后 `main.ts` 的 `initTheme()` 读取同一存储并建立运行时订阅；存储不可用/损坏同样安全回落默认。`tests/theme.test.ts`（v0.1.3 增加三主题 `--lq-shadow-tab` 令牌值断言）校验令牌完整且各主题一致、`var()` 可解析、文字/背景对比度（含深色/暖纸 faint 在 surface/hover/active 及 on-danger）、元数据、存储回退/异常、DOM 应用、订阅。
 - React 岛由 `createRoot` 挂载到 `#modal-root`、`#theme-menu-root`、`#folder-menu-root`、`#toaster-root`。`dialog.tsx`/`dropdown-menu.tsx`/`input.tsx`/`label.tsx`/`button.tsx`/`sonner.tsx` 基于 Radix 原语并改写为消费令牌；`sonner.tsx` 用 `useTheme` 而非 next-themes，并定制底部居中定位与短淡入。`toaster.tsx` 维护单个 Sonner 槽与 `idle/active/closing` 状态机：可见期间复用同一 id 原位更新并重置自有定时器（success/info 2400 ms、error 4000 ms）；到期调用 `toast.dismiss` 后等待旧节点真正离开 DOM（MutationObserver，约 200 ms），退场窗口内到达的新通知只保留最新一条，待旧节点移除后重新呈现并获得完整生命周期，避免对已标记移除的 id 更新导致新通知不可见。窄屏（≤700px）保留紧凑的图标主题触发按钮与完整 aria-label，不再隐藏唯一切换入口。
 - 旧式浮层 CSS 置于 Tailwind `legacy` 层（晚于 preflight、早于 utilities），使原生壳层样式稳定且 React 组件可用 utilities 覆盖；`src/styles/overlays.css` 仍为令牌化对话框/按钮/表单视觉提供基础。字体使用跨平台系统栈，不打包远程字体或 Geist。
 
@@ -311,14 +311,14 @@ Windows Edge headless、Vite 开发服务、约 3.9 万字符 Markdown / 640 个
 | 源码 textarea 连续派发 15 次 input | 26.68 ms/次 | 0.72 ms/次（去抖后统一分析） | 约 37× |
 | 稳定后统计 | 16,768 词 / 24,166 字符；大纲 200 | 16,768 词 / 24,166 字符；大纲 200 | 结果一致 |
 
-基准只统计同步事件处理耗时，不含绘制、浏览器合成与桌面 IPC；绝对值随机器与文档形状变化，可用 `scripts/e2e-check.mjs` 与 cargo 测试复验正确性。浏览器 E2E 走 TS 回退，原生 Rust 路径由 `cargo test` 覆盖。
+基准只统计同步事件处理耗时，不含绘制、浏览器合成与桌面 IPC；绝对值随机器与文档形状变化，可用 `scripts/e2e-check.ts` 与 cargo 测试复验正确性。浏览器 E2E 走 TS 回退，原生 Rust 路径由 `cargo test` 覆盖。
 
 ## 10. 扩展指南
 
 | 想改什么 | 主要位置 | 还必须检查 |
 | --- | --- | --- |
 | 新增 Markdown 节点/标记或扩展 | `src/editor/extensions.ts`；必要时 `src/styles/editor.css` 令牌排版 | `@tiptap/markdown` 解析/序列化；未知标记需自定义规则并保持 URL 安全编码；`tests/roundtrip.test.ts` 加往返；更新 TS 规范化与 Rust `engine.rs` 双实现及差分测试；更新使用文档/CHANGELOG（若影响格式） |
-| 新增输入规则 | `extensions.ts` 的 `InputRule`/`Extension` 或 `markdown.ts` 纯函数 | 输入法组合、嵌套优先级、撤销单事务、选区落点；`scripts/e2e-check.mjs` 真实键入；Vitest 纯规则 |
+| 新增输入规则 | `extensions.ts` 的 `InputRule`/`Extension` 或 `markdown.ts` 纯函数 | 输入法组合、嵌套优先级、撤销单事务、选区落点；`scripts/e2e-check.ts` 真实键入；Vitest 纯规则 |
 | 新增/调整 Rust 命令 | `engine.rs` 或新纯模块 + `commands.rs` 薄包装 + `main.rs` 注册 + `bridge.ts` 类型 | 输入校验、中文错误、`spawn_blocking`、无跨 await 锁；契约序列化测试；安全边界与 capability；更新本节与 `docs/TESTING.md` |
 | 新增主题 | `src/styles/tokens.css` + `src/lib/themes.ts` | 全部 113 语义令牌（含 `--lq-shadow-tab`）、`color-scheme`、对比度、`tests/theme.test.ts`、三主题截图与 640px 窄屏 |
 | 新增/调整 shadcn 控件 | `npx shadcn@latest add …` → `src/components/ui/`，React 岛在 `src/ui/` | 只用语义令牌；Radix/Sonner 焦点与键盘；CSP 不引入内联脚本；E2E 保留旧 `data-action`/id/类契约或同步更新测试；更新本文 7 节 |
@@ -339,4 +339,4 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 ```
 
-涉及真实交互时启动 `npm run dev` 后运行 `node scripts/e2e-check.mjs`；涉及文档站点时运行 `npm run build --prefix docs`。发布构建与验收步骤见 [`RELEASE.md`](RELEASE.md)，测试分层与排查见 [`TESTING.md`](TESTING.md)。
+涉及真实交互时启动 `npm run dev` 后运行 `node scripts/e2e-check.ts`；涉及文档站点时运行 `npm run build --prefix docs`。发布构建与验收步骤见 [`RELEASE.md`](RELEASE.md)，测试分层与排查见 [`TESTING.md`](TESTING.md)。

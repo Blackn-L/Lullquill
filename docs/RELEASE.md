@@ -17,7 +17,7 @@
 
 `.github/workflows/release.yml` 在推送 `v*` 标签，或 Actions 手动触发 `Release` 并填写已有标签时运行：
 
-1. `packaging/scripts/release-version.mjs` 要求标签去掉 `v` 后与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 完全一致。
+1. `packaging/scripts/release-version.ts` 要求标签去掉 `v` 后与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 完全一致。
 2. 四个 GitHub 原生 runner 分别执行 `npm ci`、类型检查/构建、前端单测和 Tauri 打包：
 
    | Runner | 产物 |
@@ -45,7 +45,7 @@
 | `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.3` |
 | `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.3` / `Lullquill` / `com.lullquill.desktop` |
 | `src/ui/dialogs.tsx` 关于对话框 | `v0.1.3` |
-| `scripts/e2e-check.mjs` 关于对话框断言 | `v0.1.3` |
+| `scripts/e2e-check.ts` 关于对话框断言 | `v0.1.3` |
 | `src-tauri/tauri.conf.json` Windows NSIS | `installMode: "currentUser"`、`installerHooks: "nsis/file-associations.nsh"`；不声明 `bundle.fileAssociations` |
 | `CHANGELOG.md`、README、SECURITY、SUPPORT、使用/发布文档 | 对应版本与事实 |
 | `.github/workflows/release.yml` 手动默认标签 | `v0.1.3` |
@@ -53,7 +53,7 @@
 `package-lock.json` 中其他依赖自身的 `0.1.0` 等版本不应批量替换；只改根项目字段。`Cargo.lock` 只改 `name = "lullquill"` 对应包的版本。
 
 ```powershell
-Select-String -Path package.json,src-tauri/Cargo.toml,src-tauri/tauri.conf.json,src/ui/dialogs.tsx,scripts/e2e-check.mjs,.github/workflows/release.yml -Pattern '0\.1\.2'
+Select-String -Path package.json,src-tauri/Cargo.toml,src-tauri/tauri.conf.json,src/ui/dialogs.tsx,scripts/e2e-check.ts,.github/workflows/release.yml -Pattern '0\.1\.2'
 ```
 
 该命令应无输出；有输出说明仍有指向上一版的当前版本元数据或断言未同步。
@@ -71,7 +71,7 @@ npm ci --prefix docs
 npm run build --prefix docs
 ```
 
-完整浏览器 E2E：另开终端运行 `npm run dev`，执行 `node scripts/e2e-check.mjs`。
+完整浏览器 E2E：另开终端运行 `npm run dev`，执行 `node scripts/e2e-check.ts`。
 
 当前 0.1.3 验收基线（以实际日志为准）：
 

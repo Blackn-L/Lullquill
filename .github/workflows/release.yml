@@ -57,7 +57,7 @@ jobs:
         id: meta
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: node packaging/scripts/release-version.mjs
+        run: node packaging/scripts/release-version.ts
 
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@stable

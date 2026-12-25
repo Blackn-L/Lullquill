@@ -1,5 +1,5 @@
 // End-to-end browser smoke checks for Lullquill using the local Microsoft Edge.
-// Run: node scripts/e2e-check.mjs   (expects `npm run dev` on 127.0.0.1:1420)
+// Run: node scripts/e2e-check.ts   (expects `npm run dev` on 127.0.0.1:1420)
 import { chromium } from 'playwright-core';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -184,7 +184,8 @@ function overOpaque(color, backdrop = [255, 255, 255]) {
   return [r * a + backdrop[0] * (1 - a), g * a + backdrop[1] * (1 - a), b * a + backdrop[2] * (1 - a)];
 }
 
-function wcagLuminance([r, g, b]) {
+function wcagLuminance(rgb: number[]) {
+  const [r, g, b] = rgb;
   const linear = [r, g, b].map(value => {
     const channel = value / 255;
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
@@ -1433,7 +1434,7 @@ await section('responsive-screens', async () => {
   await sleep(200);
   await page.setViewportSize({ width: 760, height: 640 });
   await sleep(250);
-  let m = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: innerWidth, pane: document.querySelector('#editor-pane').scrollWidth, paneClient: document.querySelector('#editor-pane').clientWidth, titlebar: document.querySelector('#titlebar').getBoundingClientRect().toJSON(), menus: document.querySelector('#menubar').getBoundingClientRect().toJSON(), close: document.querySelector('#win-close').getBoundingClientRect().toJSON() }));
+  let m: any = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: innerWidth, pane: document.querySelector('#editor-pane').scrollWidth, paneClient: document.querySelector('#editor-pane').clientWidth, titlebar: document.querySelector('#titlebar').getBoundingClientRect().toJSON(), menus: document.querySelector('#menubar').getBoundingClientRect().toJSON(), close: document.querySelector('#win-close').getBoundingClientRect().toJSON() }));
   check(m.doc <= m.win && m.pane <= m.paneClient + 1, 'no horizontal overflow at 760×640', JSON.stringify(m));
   await page.screenshot({ path: path.join(shots, '80-welcome-760x640.png') });
   await page.locator('#outline-toggle').click();
@@ -2992,17 +2993,17 @@ await section('image-manager-smoke', async () => {
 // Desktop-contract simulations: fake Tauri internals for async startup races,
 // Save As conflict rebinding/retargeting and modal cancellation settlement.
 // ---------------------------------------------------------------------------
-function nativeDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
+function nativeDeferred(): any {
+  let resolve: (value?: unknown) => void;
+  let reject: (reason?: unknown) => void;
+  const promise = new Promise<any>((res, rej) => {
     resolve = res;
     reject = rej;
   });
   return { promise, resolve, reject };
 }
 
-async function createNativeDesktop() {
+async function createNativeDesktop(): Promise<any> {
   const nativeContext = await browser.newContext({ viewport: { width: 1180, height: 800 }, locale: 'zh-CN' });
   await nativeContext.addInitScript(() => {
     let nextId = 1;
@@ -3029,7 +3030,7 @@ async function createNativeDesktop() {
     };
   });
   const nativePage = await nativeContext.newPage();
-  const mock = {
+  const mock: any = {
     page: nativePage,
     context: nativeContext,
     files: new Map(),
@@ -3074,7 +3075,7 @@ async function createNativeDesktop() {
     };
   };
   mock.writeCalls = () => mock.calls.filter(call => call.cmd === 'write_markdown_file_checked');
-  mock.nativeInvoke = async (cmd, args = {}) => {
+  mock.nativeInvoke = async (cmd: string, args: any = {}): Promise<any> => {
     mock.calls.push({ cmd, args: JSON.parse(JSON.stringify(args)) });
     if (mock.beforeInvoke) {
       await mock.beforeInvoke(cmd, args, mock);
@@ -3101,7 +3102,7 @@ async function createNativeDesktop() {
           return override;
         }
         return Array.from(mock.recovery.values())
-          .map(snapshot => ({ ...snapshot }))
+          .map((snapshot: any) => ({ ...snapshot }))
           .sort((a, b) => b.updatedAt - a.updatedAt);
       }
       case 'delete_recovery_snapshot':
@@ -3285,7 +3286,7 @@ await section('desktop-startup-race', async () => {
       localStorage.clear();
       localStorage.setItem('lullquill.workspace.v1', JSON.stringify(data));
     }, seededWorkspace);
-    const staleList = Array.from(mock.recovery.values()).map(snapshot => ({ ...snapshot })).sort((a, b) => b.updatedAt - a.updatedAt);
+    const staleList = Array.from(mock.recovery.values()).map((snapshot: any) => ({ ...snapshot })).sort((a, b) => b.updatedAt - a.updatedAt);
     const listGate = nativeDeferred();
     const listSeen = nativeDeferred();
     const readBGate = nativeDeferred();
@@ -4855,8 +4856,8 @@ await section('accessibility-regressions', async () => {
     // use explicit ink >=4.5:1; ordinary hits keep muted text >=4.5:1.
     await page.keyboard.press('Control+f');
     await sleep(220);
-    const activeSamples = {};
-    const normalSamples = {};
+    const activeSamples: Record<string, any> = {};
+    const normalSamples: Record<string, any> = {};
     for (const query of ['写下', '的', '工具']) {
       await page.locator('#find-query').fill(query);
       await sleep(280);
@@ -5217,7 +5218,7 @@ await section('narrow-reflow-and-targets', async () => {
     for (const [width, height] of [[390, 800], [383, 640], [382, 640], [381, 640], [360, 640], [320, 568]]) {
       await page.setViewportSize({ width, height });
       await sleep(280);
-      const geo = await page.evaluate(() => {
+      const geo: any = await page.evaluate(() => {
         const rect = sel => { const el = typeof sel === 'string' ? document.querySelector(sel) : sel; if (!el) return null; const b = el.getBoundingClientRect(); return { l: +b.left.toFixed(1), r: +b.right.toFixed(1), t: +b.top.toFixed(1), b: +b.bottom.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1) }; };
         return {
           innerW: innerWidth,
@@ -5247,7 +5248,7 @@ await section('narrow-reflow-and-targets', async () => {
       for (const key of ['shell', 'titlebar', 'statusbar', 'tabbar']) {
         check(geo[key] && geo[key].l >= -0.5 && geo[key].r <= width + 0.5 && Math.abs(geo[key].w - width) <= 0.6, `${tag}: ${key} spans the viewport without clipping`, JSON.stringify(geo[key]));
       }
-      const controls = [['outlineToggle', geo.outlineToggle], ['winMin', geo.winMin], ['winMax', geo.winMax], ['winClose', geo.winClose], ['themeTag', geo.themeTag], ['sourceToggle', geo.sourceToggle], ['tabClose', geo.tabClose], ['tabNew', geo.tabNew], ...geo.menus.map(m => [`menu ${m.label}`, m])];
+      const controls: Array<[string, any]> = [['outlineToggle', geo.outlineToggle], ['winMin', geo.winMin], ['winMax', geo.winMax], ['winClose', geo.winClose], ['themeTag', geo.themeTag], ['sourceToggle', geo.sourceToggle], ['tabClose', geo.tabClose], ['tabNew', geo.tabNew], ...geo.menus.map((m: any) => [`menu ${m.label}`, m])];
       for (const [name, box] of controls) {
         check(box && box.l >= -0.5 && box.r <= width + 0.5 && box.w >= 24 - 0.05 && box.h >= 24 - 0.05, `${tag}: ${name} is fully on-screen and >=24px (${box ? `${box.l}-${box.r}, ${box.w}x${box.h}` : 'missing'})`);
       }
@@ -5348,7 +5349,7 @@ await section('narrow-reflow-and-targets', async () => {
 await section('outline-composited-animation', async () => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await resetFreshWelcome();
-  const unique = values => [...new Set(values.map(value => typeof value === 'number' ? Math.round(value * 100) / 100 : value))];
+  const unique: (values: any[]) => any[] = values => [...new Set(values.map(value => typeof value === 'number' ? Math.round(value * 100) / 100 : value))];
 
   const transitions = await page.evaluate(() => {
     const outer = document.querySelector('#outline');
@@ -5361,19 +5362,19 @@ await section('outline-composited-animation', async () => {
   eq(transitions.innerDuration, '0.18s', 'outline slide keeps the 180ms duration');
   check(transitions.outerDuration.split(',').every(value => Number.parseFloat(value) === 0), 'outline box animates no layout property (transition-duration 0s)', JSON.stringify(transitions));
 
-  const openFrames = await page.evaluate(async () => {
+  const openFrames: any[] = await page.evaluate(async () => {
     const outer = document.querySelector('#outline');
     const inner = outer.querySelector('.outline__inner');
     const pane = document.querySelector('#editor-pane');
     const frames = [];
     document.querySelector('#outline-toggle').click();
     const start = performance.now();
-    await new Promise(resolve => {
+    await new Promise<void>(resolve => {
       const tick = () => {
         const co = getComputedStyle(outer);
         const matrix = new DOMMatrixReadOnly(getComputedStyle(inner).transform);
         frames.push({ t: performance.now() - start, cls: outer.className, w: outer.getBoundingClientRect().width, bw: Number.parseFloat(co.borderRightWidth), innerX: matrix.m41, paneX: pane.getBoundingClientRect().x, paneW: pane.getBoundingClientRect().width });
-        if (performance.now() - start < 360) requestAnimationFrame(tick); else resolve();
+        if (performance.now() - start < 360) requestAnimationFrame(tick); else resolve(undefined);
       };
       requestAnimationFrame(tick);
     });
@@ -5399,12 +5400,12 @@ await section('outline-composited-animation', async () => {
     const frames = [];
     document.querySelector('#outline-toggle').click();
     const start = performance.now();
-    await new Promise(resolve => {
+    await new Promise<void>(resolve => {
       const tick = () => {
         const co = getComputedStyle(outer);
         const matrix = new DOMMatrixReadOnly(getComputedStyle(inner).transform);
         frames.push({ t: performance.now() - start, cls: outer.className, w: outer.getBoundingClientRect().width, bw: Number.parseFloat(co.borderRightWidth), innerX: matrix.m41, paneX: pane.getBoundingClientRect().x, aria: outer.getAttribute('aria-hidden'), inert: outer.hasAttribute('inert') });
-        if (performance.now() - start < 400) requestAnimationFrame(tick); else resolve();
+        if (performance.now() - start < 400) requestAnimationFrame(tick); else resolve(undefined);
       };
       requestAnimationFrame(tick);
     });
@@ -5430,11 +5431,11 @@ await section('outline-composited-animation', async () => {
     const reverseX = new DOMMatrixReadOnly(getComputedStyle(inner).transform).m41;
     document.querySelector('#outline-toggle').click();
     const start = performance.now();
-    await new Promise(resolve => {
+    await new Promise<void>(resolve => {
       const tick = () => {
         const matrix = new DOMMatrixReadOnly(getComputedStyle(inner).transform);
         frames.push({ w: outer.getBoundingClientRect().width, x: matrix.m41, cls: outer.className });
-        if (performance.now() - start < 320) requestAnimationFrame(tick); else resolve();
+        if (performance.now() - start < 320) requestAnimationFrame(tick); else resolve(undefined);
       };
       requestAnimationFrame(tick);
     });

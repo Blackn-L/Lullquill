@@ -195,7 +195,8 @@ Lullquill/
 │  ├─ tauri.linux.conf.json     Native decorated window, deb/AppImage
 │  └─ Cargo.toml / Cargo.lock
 ├─ tests/                       Vitest: 20 files, 400 tests (workspace / recovery / conflict / bridge / find / images / folder picker / About GitHub / accessibility / themes / packaging config / bundle budget + originals)
-├─ scripts/                     e2e-check.mjs, visual-check.mjs (local headless Edge)
+├─ scripts/                     e2e-check.ts, visual-check.ts (TypeScript run via native type stripping + local headless Edge)
+├─ tsconfig.tools.json          Separate TypeScript check for tooling scripts (run by the build)
 ├─ examples/示例文档.md
 ├─ docs/                        ARCHITECTURE.md, TESTING.md, RELEASE.md, screenshots/
 ├─ components.json              shadcn/ui config (radix-nova, CSS variables, @/ alias)
@@ -208,7 +209,7 @@ Lullquill/
 ### Requirements
 
 - Windows 10/11 x64, macOS, or Linux desktop; a Tauri WebView runtime for the platform (WebView2 on Windows).
-- Node.js `^22.12.0` or `>=24.0.0` with npm (Vitest 5 requires Node 22.12+; CI uses Node 22 and local verification used Node 24).
+- Node.js `^22.18.0` or `>=24.0.0` with npm. Tool scripts `scripts/*.ts` and `packaging/scripts/release-version.ts` run directly via Node native TypeScript type stripping (hence the Node 22.18 floor); CI uses Node 22 and local verification used Node 26.
 - Rust stable with `rustc`/`cargo` on `PATH`. Local development used `rustc 1.100.1` (`x86_64-pc-windows-gnu`); CI uses the default MSVC toolchain on `windows-latest`.
 - Browser E2E additionally needs Microsoft Edge installed locally; `playwright-core` does not download a browser.
 
@@ -243,7 +244,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --bundles nsis
 ```
 
-- Browser E2E: run `npm run dev` in one terminal and `node scripts/e2e-check.mjs` in another. The script drives local Edge with real keyboard and mouse input and writes reports/screenshots to the ignored `scripts/screenshots/`; see [`docs/TESTING.md`](docs/TESTING.md) (Chinese).
+- Browser E2E: run `npm run dev` in one terminal and `node scripts/e2e-check.ts` in another. The script drives local Edge with real keyboard and mouse input and writes reports/screenshots to the ignored `scripts/screenshots/`; see [`docs/TESTING.md`](docs/TESTING.md) (Chinese).
 - Raw Windows NSIS output is under `src-tauri/target/release/bundle/nsis/`. Linking a GNU release may print `.rsrc merge failure: multiple non-default manifests`; this is a known resource-manifest warning and does not affect running the product. Distribution steps are in [`docs/RELEASE.md`](docs/RELEASE.md).
 
 ### Current verification results

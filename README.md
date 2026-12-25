@@ -198,7 +198,8 @@ Lullquill/
 │  └─ Cargo.toml / Cargo.lock
 ├─ packaging/                   便携版使用说明模板、发布版本校验脚本
 ├─ tests/                       Vitest：20 文件 400 项（工作区/恢复/冲突/桥接/查找替换/图片资源/同目录选择/关于页 GitHub/无障碍/主题/打包配置/性能预算等）
-├─ scripts/                     e2e-check.mjs、visual-check.mjs（Edge headless）
+├─ scripts/                     e2e-check.ts、visual-check.ts（TypeScript，Node 原生类型剥离 + Edge headless）
+├─ tsconfig.tools.json          工具脚本的独立 TypeScript 检查（构建时自动执行）
 ├─ examples/示例文档.md
 ├─ docs/                        VitePress 使用文档、ARCHITECTURE.md、TESTING.md、RELEASE.md、screenshots/
 ├─ components.json              shadcn/ui 配置（radix-nova、CSS 变量、@/ 别名）
@@ -211,7 +212,7 @@ Lullquill/
 ### 环境要求
 
 - Windows 10/11 x64、macOS 或 Linux 桌面；Tauri 桌面端需要对应平台的 WebView 运行时（Windows 为 WebView2 Runtime）。
-- Node.js `^22.12.0` 或 `>=24.0.0` 与 npm（Vitest 5 要求 Node 22.12+；CI 使用 Node 22，本机验证使用 Node 24）。
+- Node.js `^22.18.0` 或 `>=24.0.0` 与 npm。工具脚本 `scripts/*.ts`、`packaging/scripts/release-version.ts` 直接由 Node 原生 TypeScript 类型剥离执行（因此下限为 Node 22.18）；CI 使用 Node 22，本机验证使用 Node 26。
 - Rust stable（`rustc` / `cargo` 在 `PATH` 中）。本机开发工具链为 `rustc 1.100.1` 的 `x86_64-pc-windows-gnu`；CI 使用 `windows-latest` 默认 MSVC 工具链。
 - 浏览器 E2E 额外需要本机 Microsoft Edge；`playwright-core` 不下载额外浏览器。
 
@@ -246,7 +247,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --bundles nsis
 ```
 
-- 浏览器 E2E：先在一个终端运行 `npm run dev`，再在另一个终端运行 `node scripts/e2e-check.mjs`。脚本用本机 Edge 真实键鼠输入，截图与报告写入被忽略的 `scripts/screenshots/`；详见 [`docs/TESTING.md`](docs/TESTING.md)。
+- 浏览器 E2E：先在一个终端运行 `npm run dev`，再在另一个终端运行 `node scripts/e2e-check.ts`。脚本用本机 Edge 真实键鼠输入，截图与报告写入被忽略的 `scripts/screenshots/`；详见 [`docs/TESTING.md`](docs/TESTING.md)。
 - Windows NSIS 原始输出位于 `src-tauri/target/release/bundle/nsis/`；GNU 工具链链接 release 时可能打印 `.rsrc merge failure: multiple non-default manifests` 警告，这是资源清单合并的已知提示，不影响产物运行。GNU 本地构建会输出需随便携版附带的 `WebView2Loader.dll`；Release 工作流的官方 MSVC 构建静态链接加载器，因此新上传的便携 zip 可直接运行 exe。分发步骤见 [`docs/RELEASE.md`](docs/RELEASE.md)。
 
 ### 当前验证结果
