@@ -56,11 +56,15 @@ export function measureSourceHeadings(textarea: HTMLTextAreaElement, headings: S
 }
 
 /** Share a single layout pass for headings, caret and reading position. */
-export function measureSource<T>(textarea: HTMLTextAreaElement, read: (top: (offset: number) => number) => T): T {
+export function measureSource<T>(
+  textarea: HTMLTextAreaElement,
+  read: (top: (offset: number) => number) => T,
+  width = textarea.clientWidth,
+): T {
   const mirror = document.createElement('div');
   mirror.setAttribute('aria-hidden', 'true');
   mirror.style.cssText = 'position:fixed; top:0; left:0; visibility:hidden; pointer-events:none';
-  mirror.style.width = `${textarea.clientWidth}px`;
+  mirror.style.width = `${width}px`;
   copySourceStyles(textarea, mirror);
   // Give the caret on the final empty line a measurable rectangle.
   const text = document.createTextNode(textarea.value + '\u200b');

@@ -1,8 +1,14 @@
 import type { Editor } from '@tiptap/core';
 import { DOMSerializer, Fragment, type DOMOutputSpec, type Node as PMNode } from '@tiptap/pm/model';
 import { lowlight } from '../editor/extensions';
+import { preparePreservedMarkdownExport } from '../editor/preserved-markdown';
 import { fileNameFromPath, isExternalOpenableUrl } from '../lib/url';
-import { documentCss } from './document-styles';
+import { documentCss, type ExportTheme } from './document-styles';
+import { prepareNavigation, type TocMode } from './navigation';
+
+// Match the editor's heading text before inline atoms (math, notes and
+// missing image fallbacks) gain a textual representation in the DOM.
+const headingLabels = new WeakMap<HTMLElement, string[]>();
 
 function documentContent(editor: Editor, source: string | null, selectionOnly: boolean): Fragment {
   if (source !== null) {
@@ -53,13 +59,16 @@ function codeBlock(node: PMNode): DOMOutputSpec {
   const language = String(node.attrs.language ?? '').split(/\s/, 1)[0];
   const className = /^[\w.+-]+$/.test(language) ? `language-${language}` : null;
   const text = node.textContent;
+  // Auto detection runs every grammar. Keep large pastes and diagrams as
+  // plain source instead of expanding them into thousands of token spans.
+  const known = language && lowlight.registered(language);
+  const plain: DOMOutputSpec = ['pre', ['code', { class: className }, text]];
+  if (language === 'mermaid' || text.length > (known ? 64_000 : 8_000)) return plain;
   try {
-    const tree = language && lowlight.registered(language)
-      ? lowlight.highlight(language, text)
-      : lowlight.highlightAuto(text);
+    const tree = known ? lowlight.highlight(language, text) : lowlight.highlightAuto(text);
     return ['pre', ['code', { class: className }, ...highlightSpans(tree.children)]];
   } catch {
-    return ['pre', ['code', text]];
+    return plain;
   }
 }
 
@@ -73,8 +82,14 @@ function newArticle(): HTMLElement {
 export function captureDocument(editor: Editor, source: string | null, selectionOnly: boolean): HTMLElement {
   const content = documentContent(editor, source, selectionOnly);
   const article = newArticle();
+  const nodes = DOMSerializer.nodesFromSchema(editor.schema);
+  const labels: string[] = [];
   const serializer = new DOMSerializer({
-    ...DOMSerializer.nodesFromSchema(editor.schema),
+    ...nodes,
+    heading: node => {
+      labels.push(node.textContent.trim() || '无标题');
+      return nodes.heading(node);
+    },
     // Bypass the editor's asset protocol and keep the Markdown destination verbatim.
     image: ({ attrs }) => ['img', { src: attrs.src, alt: attrs.alt ?? '', title: attrs.title }],
     table: () => ['table', ['tbody', 0]],
@@ -87,6 +102,8 @@ export function captureDocument(editor: Editor, source: string | null, selection
     },
   });
   serializer.serializeFragment(content, { document: article.ownerDocument }, article);
+  headingLabels.set(article, labels);
+  preparePreservedMarkdownExport(article);
   for (const input of article.querySelectorAll('input[type="checkbox"]')) {
     disableCheckbox(input);
   }
@@ -121,13 +138,19 @@ export function isRasterDataUrl(src: string): boolean {
 const CONTENT_TAGS = new Set([
   'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'hr', 'br', 'strong', 'em', 's',
   'a', 'img', 'pre', 'code', 'span', 'ul', 'ol', 'li', 'div', 'label', 'input',
-  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'sup', 'details', 'summary',
 ]);
 
 function copyElement(source: HTMLElement, doc: Document): Node | null {
   const tag = source.localName;
   if (!CONTENT_TAGS.has(tag)) return null;
   const target = doc.createElement(tag);
+  if (/^lq-fn(?:ref)?-\d+$/.test(source.id)) target.id = source.id;
+  if (tag === 'details' && source.hasAttribute('open')) target.setAttribute('open', '');
+  if ((tag === 'span' || tag === 'div') && (source.dataset.math === 'inline' || source.dataset.math === 'block')) {
+    target.dataset.math = source.dataset.math;
+    if (source.dataset.latex !== undefined) target.dataset.latex = source.dataset.latex;
+  }
   if (tag === 'img') {
     const src = source.getAttribute('src') ?? '';
     const alt = source.getAttribute('alt') ?? '';
@@ -174,6 +197,13 @@ function copyContent(source: HTMLElement, target: HTMLElement): void {
       target.append(child.nodeValue ?? '');
     } else if (child.nodeType === Node.ELEMENT_NODE) {
       const element = child as HTMLElement;
+      if (element.hasAttribute('data-toc')) {
+        const marker = target.ownerDocument.createElement('div');
+        marker.dataset.toc = '';
+        marker.textContent = '[TOC]';
+        target.append(marker);
+        continue;
+      }
       const copy = copyElement(element, target.ownerDocument);
       if (!copy) continue;
       if (copy.nodeType === Node.ELEMENT_NODE) copyContent(element, copy as HTMLElement);
@@ -186,11 +216,21 @@ function copyContent(source: HTMLElement, target: HTMLElement): void {
 export function safeArticle(article: HTMLElement): HTMLElement {
   const clean = newArticle();
   copyContent(article, clean);
+  // TipTap serializes the whole table as one tbody. Print engines repeat
+  // only a real header group. Never split a cell that spans into the body.
+  for (const table of clean.querySelectorAll('table')) {
+    const row = table.querySelector(':scope > tbody > tr:first-child');
+    if (!row || !row.children.length || table.querySelector(':scope > thead')) continue;
+    if (Array.from(row.children).every(cell => cell.localName === 'th' && (cell.getAttribute('rowspan') ?? '1') === '1')) {
+      const head = clean.ownerDocument.createElement('thead');
+      table.prepend(head);
+      head.append(row);
+    }
+  }
   return clean;
 }
 
-export function exportHtml(article: HTMLElement, title: string, theme: 'github-light' | 'paper'): string {
-  const clean = safeArticle(article);
+function serializeHtml(clean: HTMLElement, title: string, theme: ExportTheme): string {
   const doc = clean.ownerDocument;
   doc.documentElement.lang = 'zh-CN';
   doc.documentElement.dataset.theme = theme;
@@ -206,4 +246,27 @@ export function exportHtml(article: HTMLElement, title: string, theme: 'github-l
   doc.head.append(heading, style);
   doc.body.append(clean);
   return '<!doctype html>\n' + doc.documentElement.outerHTML;
+}
+
+function prepareStructure(article: HTMLElement, toc: TocMode): HTMLElement {
+  const clean = safeArticle(article);
+  prepareNavigation(clean, toc, headingLabels.get(article));
+  return clean;
+}
+
+export async function prepareOutput(article: HTMLElement, toc: TocMode): Promise<HTMLElement> {
+  const clean = prepareStructure(article, toc);
+  if (clean.querySelector('[data-math][data-latex], pre code.language-mermaid')) {
+    const { prepareTechnicalOutput } = await import('./technical');
+    await prepareTechnicalOutput(clean);
+  }
+  return clean;
+}
+
+export function exportHtml(article: HTMLElement, title: string, theme: ExportTheme): string {
+  return serializeHtml(prepareStructure(article, 'html'), title, theme);
+}
+
+export async function exportHtmlAsync(article: HTMLElement, title: string, theme: ExportTheme): Promise<string> {
+  return serializeHtml(await prepareOutput(article, 'html'), title, theme);
 }

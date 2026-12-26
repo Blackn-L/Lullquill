@@ -8,6 +8,8 @@ export interface PdfOptions {
   pageNumbers: boolean;
   highlight: boolean;
   images: boolean;
+  /** Omitted for regular printing, which follows the document's [TOC] marker. */
+  toc?: boolean;
 }
 
 export const DEFAULT_PDF_OPTIONS: PdfOptions = {

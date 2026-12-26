@@ -19,6 +19,7 @@ mod printing;
 mod recovery;
 mod startup;
 mod url_policy;
+mod versions;
 
 use close_state::CloseState;
 
@@ -26,6 +27,10 @@ fn main() {
     tauri::Builder::default()
         // 原生打开/保存对话框（前端通过 @tauri-apps/plugin-dialog 的 open / save 调用）。
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            versions::init(app.handle());
+            Ok(())
+        })
         // 记录是否已由前端确认强制关闭，决定 CloseRequested 是拦截还是放行。
         .manage(CloseState::new())
         .invoke_handler(tauri::generate_handler![
@@ -45,9 +50,13 @@ fn main() {
             commands::save_recovery_snapshot,
             commands::list_recovery_snapshots,
             commands::delete_recovery_snapshot,
+            versions::list_versions,
+            versions::read_version,
+            versions::clear_versions,
             // 外部修改检测与带校验保存
             commands::file_stamp,
             commands::write_markdown_file_checked,
+            assets::save_with_images::write_markdown_with_images_checked,
             printing::print_document,
             printing::export_html,
             commands::read_export_image,
@@ -57,6 +66,9 @@ fn main() {
             commands::list_image_assets,
             commands::rename_image_asset,
             commands::trash_image_assets,
+            assets::repair_images::list_trashed_images,
+            assets::repair_images::restore_trashed_image,
+            assets::repair_images::repair_missing_image,
         ])
         .on_window_event(events::handle_window_event)
         .run(tauri::generate_context!())

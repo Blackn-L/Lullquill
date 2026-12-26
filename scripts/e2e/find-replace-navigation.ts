@@ -52,6 +52,32 @@ await section('find-replace-table-tools', async () => {
   eq(await trigger.evaluate(el => el.getBoundingClientRect().top), initialTop, 'closing find restores the table button position');
 });
 
+await section('find-replace-rich-scroll', async () => {
+  await page.setViewportSize({ width: 760, height: 600 });
+  await resetClean();
+  await page.evaluate(() => {
+    const { editor } = window.__lqTest;
+    const text = '沿岸向南。\n\n'.repeat(60);
+    editor.commands.setContent(text + '远处的灯塔。\n\n灯塔旁的港口。\n\n' + text, { contentType: 'markdown' });
+    editor.commands.setTextSelection(1);
+  });
+  await press('ControlOrMeta+f');
+  await page.locator('#find-query').fill('灯塔');
+  const hit = page.locator('.find-match--active');
+  const position = await hit.evaluate(el => {
+    const pane = window.__lqTest.element('#editor-pane');
+    return {
+      top: el.getBoundingClientRect().top - pane.getBoundingClientRect().top,
+      height: pane.clientHeight,
+      scroll: pane.scrollTop,
+    };
+  });
+  check(Math.abs(position.top - position.height * 0.3) <= 2, 'a distant rich match leaves context above and below', JSON.stringify(position));
+  await press('Enter');
+  eq(await page.locator('#editor-pane').evaluate(pane => pane.scrollTop), position.scroll, 'a nearby visible rich match keeps its position');
+  await press('Escape');
+});
+
 await section('find-replace-source-soft-wrap-scroll', async () => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await resetClean();

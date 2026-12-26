@@ -62,7 +62,7 @@ await section('document-output', async () => {
     const html = mock.calls.find(c => c.cmd === 'export_html')?.args;
     eq(html?.name, '草稿', 'HTML save name uses the source stem');
     eq(html?.documentPath, file, 'export tracks the original tab path');
-    check(html?.html.includes('<h1>新草稿</h1>') && html.html.includes(png) && html.html.includes('外图'),
+    check(html?.html.includes('<h1 id="新草稿">新草稿</h1>') && html.html.includes(png) && html.html.includes('外图'),
       'single file contains the entire draft, local image and external alt text');
     check(!html?.html.includes('example.invalid') && !html?.html.includes('图片/图') && html?.html.includes('default-src'),
       'HTML is self-contained and carries its own CSP');

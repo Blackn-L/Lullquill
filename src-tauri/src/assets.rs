@@ -33,6 +33,11 @@ use serde::Serialize;
 
 use crate::{fs_ops, noreplace, path_lock};
 
+#[path = "repair_images.rs"]
+pub mod repair_images;
+#[path = "save_with_images.rs"]
+pub mod save_with_images;
+
 /// 文档同级资源目录名。
 pub const ASSETS_DIR_NAME: &str = "assets";
 /// 可恢复回收站根目录名（位于文档所在目录下）。
@@ -780,8 +785,29 @@ pub fn save_image_asset(
 /// files below its directory, never a link to another location or a device.
 pub fn read_export_image(document_path: &Path, relative_path: &str) -> Result<String, String> {
     let root = resolve_document_root(document_path)?;
+    let (kind, bytes) = read_relative_image(&root, relative_path)?;
+    Ok(format!(
+        "data:{};base64,{}",
+        kind.mime(),
+        STANDARD.encode(bytes)
+    ))
+}
+
+fn read_relative_image(root: &Path, relative_path: &str) -> Result<(ImageKind, Vec<u8>), String> {
+    let (kind, canonical) = resolve_relative_image(root, relative_path)?;
+    let bytes = read_source_image(&canonical)?;
+    if inspect_image_bytes(&bytes)? != kind {
+        return Err("图片内容与扩展名不匹配。".into());
+    }
+    Ok((kind, bytes))
+}
+
+fn resolve_relative_image(
+    root: &Path,
+    relative_path: &str,
+) -> Result<(ImageKind, PathBuf), String> {
     let relative = relative_path.replace('\\', "/");
-    let mut path = root.clone();
+    let mut path = root.to_path_buf();
     if relative.contains(':') || relative.contains('\0') {
         return Err("图片路径无效。".into());
     }
@@ -802,18 +828,10 @@ pub fn read_export_image(document_path: &Path, relative_path: &str) -> Result<St
         .unwrap_or_default();
     let kind = ImageKind::from_extension(ext).ok_or("不支持此图片格式。")?;
     let canonical = fs::canonicalize(&path).map_err(|err| fs_ops::describe_os_error(&err))?;
-    if !canonical_stays_at_expected_dir(&root, &path, &canonical) {
+    if !canonical_stays_at_expected_dir(root, &path, &canonical) {
         return Err("图片路径经过重定向。".into());
     }
-    let bytes = read_source_image(&canonical)?;
-    if inspect_image_bytes(&bytes)? != kind {
-        return Err("图片内容与扩展名不匹配。".into());
-    }
-    Ok(format!(
-        "data:{};base64,{}",
-        kind.mime(),
-        STANDARD.encode(bytes)
-    ))
+    Ok((kind, canonical))
 }
 
 fn read_source_image(source_path: &Path) -> Result<Vec<u8>, String> {

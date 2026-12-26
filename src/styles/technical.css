@@ -1,0 +1,74 @@
+.tiptap [data-math] {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  border-radius: var(--lq-radius-sm);
+}
+
+.tiptap [data-math="inline"] {
+  display: inline-block;
+  vertical-align: middle;
+  overflow-x: auto;
+  padding: 0 0.1em;
+}
+
+.tiptap [data-math="block"] {
+  margin: 1em 0;
+  overflow-x: auto;
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+.tiptap [data-math="block"] .katex-display {
+  margin: 0;
+  min-width: max-content;
+  padding: 0.5em;
+}
+
+.tiptap [data-math]:hover {
+  background: var(--lq-surface-hover);
+}
+
+.tiptap [data-math]:is(:focus-visible, .ProseMirror-selectednode) {
+  outline: 2px solid var(--lq-focus-ring);
+}
+
+.math-dialog textarea {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 10px;
+  resize: vertical;
+  max-height: 45vh;
+  background: var(--lq-input-bg);
+  color: var(--lq-text);
+  border: 1px solid var(--lq-input-border);
+  border-radius: var(--lq-radius-sm);
+  font: 14px/1.6 var(--lq-font-mono);
+}
+
+.math-dialog textarea:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+}
+
+.math-dialog [role="alert"] {
+  color: var(--lq-danger);
+}
+
+.tiptap .mermaid-preview {
+  min-height: 1px;
+  margin: 0 auto 1em;
+  color: var(--lq-text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.mermaid-preview canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+
+[data-theme="github-dark"] .mermaid-preview canvas {
+  filter: invert(1) hue-rotate(180deg);
+}

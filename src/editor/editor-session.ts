@@ -1,13 +1,19 @@
 import { Editor } from '@tiptap/core';
+import { closeHistory } from '@tiptap/pm/history';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { clampSourceScrollTop, normalizeSourceViewRange, type SourceViewRange, type SourceViewSnapshot } from '../lib/close-active';
-import { normalizeMarkdown } from '../lib/markdown';
-import { RevisionTracker } from '../lib/revision';
+import { extractSourceHeadings, normalizeMarkdown } from '../lib/markdown';
+import { headingFingerprint, RevisionTracker } from '../lib/revision';
 import type { TextStats } from '../lib/text';
 import { dirNameFromPath } from '../lib/url';
 import { UNTITLED_TITLE, type TabEditorMode, type WorkspaceTab } from '../lib/workspace';
-import { createEditorExtensions, settleTrailingNode, withTrailingParagraph } from './extensions';
+import { richReadingPosition, sourceReadingPosition } from '../ui/mode-view';
+import { measureSource } from '../ui/source-layout';
+import { createEditorExtensions, setAssetBaseDir, settleTrailingNode, withTrailingParagraph } from './extensions';
 import { insertMarkdownFromClipboard } from './paste';
+import { preservedMarkdownFallback } from './preserved-markdown';
+import { TabHistory } from './tab-history';
 
 export interface DocumentState {
   path: string | null;
@@ -50,9 +56,14 @@ export class EditorSession {
     diskModifiedMs: null,
   };
   sourceText = '';
+  sourceReason: string | null = null;
   /** Raw source snapshot accepted as the saved baseline (used for instant undo checks). */
   private sourceBaselineRaw: string | null = null;
-  private readonly revisions = new RevisionTracker();
+  private revisions = new RevisionTracker();
+  private readonly history = new TabHistory();
+  private mounted: WorkspaceTab | null = null;
+  private generation = 0;
+  private changedUnits = 0;
 
   constructor(
     private readonly editorMount: HTMLElement,
@@ -64,9 +75,37 @@ export class EditorSession {
     return this.state.mode;
   }
 
+  forgetTab(tab: WorkspaceTab): void {
+    this.history.forget(tab);
+  }
+
+  private detach(next: WorkspaceTab): void {
+    const editor = this.editor;
+    const tab = this.mounted;
+    if (!editor) return;
+    this.editor = null;
+    if (!tab || tab === next || tab.generation !== this.generation || tab.ephemeral) {
+      editor.destroy();
+      return;
+    }
+    this.history.park(tab, {
+      editor,
+      revisions: this.revisions,
+      source: this.mode === 'source',
+      sourceReason: this.sourceReason,
+      changedUnits: this.changedUnits,
+    });
+  }
+
   mount(tab: WorkspaceTab, sourceView: SourceViewSnapshot | null): SourceViewRange | null {
+    // Take the incoming tab first, so parking the outgoing one cannot evict it.
+    const cached = this.history.take(tab);
+    this.detach(tab);
+    this.mounted = tab;
+    this.generation = tab.generation;
+    this.revisions = cached?.revisions ?? new RevisionTracker();
+    this.changedUnits = cached?.changedUnits ?? 0;
     const raw = sourceView?.rawText ?? tab.draftMarkdown;
-    const draft = normalizeMarkdown(raw);
     this.state.tabId = tab.id;
     this.state.path = tab.path;
     this.state.title = tab.title || UNTITLED_TITLE;
@@ -75,22 +114,41 @@ export class EditorSession {
     this.state.diskFingerprint = tab.diskFingerprint;
     this.state.diskModifiedMs = tab.diskModifiedMs;
 
-    const editor = this.mountEditor(draft);
     const dirty = tab.isDirty || tab.forceDirty;
-    const rich = sourceView ? draft : this.getRichMarkdown();
-    const baseline = dirty ? this.docFromMarkdown(tab.baselineMarkdown) : editor.state.doc;
-    if (baseline) this.revisions.markSaved(baseline);
-
-    // Legacy recovery snapshots carry only text. A reference definition, for
-    // example, can disappear in the rich tree and make a real edit look clean.
     const selection = tab.selection?.mode === 'source' ? tab.selection : null;
-    const losesDraft = dirty && (
-      rich !== raw || (draft !== tab.baselineMarkdown && baseline?.eq(editor.state.doc))
-    );
-    const useSource = Boolean(sourceView || losesDraft || (selection && rich !== draft));
+    let useSource: boolean;
+    if (cached) {
+      setAssetBaseDir(tab.path ? dirNameFromPath(tab.path) || null : null);
+      cached.editor.mount(this.editorMount);
+      this.editor = cached.editor;
+      this.sourceReason = cached.sourceReason;
+      useSource = cached.source || Boolean(sourceView);
+      // A save may have completed in the background. Keep undo/redo but
+      // compare against the newly written revision, even after further edits.
+      if (cached.baseline !== tab.baselineMarkdown || cached.fingerprint !== tab.diskFingerprint) {
+        this.markSaved(tab.baselineMarkdown, dirty || useSource ? null : cached.doc, null);
+      }
+    } else {
+      const draft = normalizeMarkdown(raw);
+      const editor = this.mountEditor(draft);
+      const rich = this.getRichMarkdown();
+      const baseline = dirty ? this.docFromMarkdown(tab.baselineMarkdown) : editor.state.doc;
+      if (baseline) this.revisions.markSaved(baseline);
+
+      // Recovery snapshots carry only text. A missing definition must not
+      // silently turn a real edit into a clean document.
+      this.sourceReason = preservedMarkdownFallback(raw, rich);
+      const losesDraft = dirty && (
+        rich !== raw || (draft !== tab.baselineMarkdown && baseline?.eq(editor.state.doc))
+      );
+      useSource = Boolean(sourceView || this.sourceReason || losesDraft || selection);
+      tab.preserveSource = this.sourceReason !== null;
+      tab.draftMarkdown = useSource ? raw : rich;
+      if (!dirty) {
+        tab.baselineMarkdown = useSource ? (tab.preserveSource ? raw : draft) : rich;
+      }
+    }
     this.state.mode = useSource ? 'source' : 'wysiwyg';
-    tab.draftMarkdown = useSource ? raw : rich;
-    tab.baselineMarkdown = dirty || useSource ? normalizeMarkdown(tab.baselineMarkdown) : tab.draftMarkdown;
     tab.isDirty = dirty;
     this.state.isDirty = dirty;
     this.state.baselineMarkdown = tab.baselineMarkdown;
@@ -99,15 +157,20 @@ export class EditorSession {
     return sourceView ?? {
       selectionStart: selection?.from ?? 0,
       selectionEnd: selection?.to ?? 0,
-      selectionDirection: 'none',
+      selectionDirection: selection?.backward ? 'backward' : 'none',
       scrollTop: tab.scrollTop,
     };
   }
 
   private setSource(raw: string | null): void {
     this.sourceText = raw ?? '';
+    // An equal-value assignment is a no-op in WebView2. Force a fresh text
+    // node so native undo from another tab cannot edit an identical document.
+    if (raw !== null && this.sourceEditor.value === raw) {
+      this.sourceEditor.value = raw ? '' : ' ';
+    }
     this.sourceEditor.value = this.sourceText;
-    this.sourceBaselineRaw = raw === null ? null : this.state.baselineMarkdown;
+    this.sourceBaselineRaw = this.state.isDirty && raw !== null ? this.state.baselineMarkdown : raw;
     if (raw !== null) {
       this.sourceEditor.scrollTop = 0;
       this.sourceEditor.setSelectionRange(0, 0);
@@ -119,12 +182,38 @@ export class EditorSession {
     this.setSource(this.getRichMarkdown());
   }
 
-  exitSource(tab: WorkspaceTab): void {
-    const draft = this.getCurrentMarkdown();
+  exitSource(tab: WorkspaceTab): boolean {
+    const editor = this.editor;
+    if (!editor || this.mounted !== tab || this.mode !== 'source') return false;
+    const draft = normalizeMarkdown(this.sourceText);
+    const doc = this.docFromMarkdown(draft);
+    const rich = doc && editor.markdown ? normalizeMarkdown(editor.markdown.serialize(doc.toJSON())) : '';
+    this.sourceReason = doc ? preservedMarkdownFallback(this.sourceText, rich) : '无法转换当前 Markdown';
+    if (this.sourceReason || !doc) {
+      tab.preserveSource = true;
+      return false;
+    }
+    if (tab.preserveSource) {
+      // The hidden rich tree was only a lossy preview of protected syntax.
+      // It must never become an undo target.
+      this.mountEditor(draft);
+      this.changedUnits = 0;
+      // Removing only a protected definition can leave exactly the same rich
+      // tree. A lossy parse of the saved source cannot prove a clean state.
+      if (this.sourceText !== this.state.baselineMarkdown && preservedMarkdownFallback(this.state.baselineMarkdown, rich)) {
+        this.revisions = new RevisionTracker();
+      }
+    } else if (draft !== this.getRichMarkdown() && !doc.eq(editor.state.doc)) {
+      // Preserve earlier rich edits and group a source rewrite as one edit.
+      const tr = closeHistory(editor.state.tr).replaceWith(0, editor.state.doc.content.size, doc.content);
+      editor.view.dispatch(tr.setMeta('preventUpdate', true));
+      editor.view.dispatch(closeHistory(editor.state.tr));
+    }
+    tab.preserveSource = false;
     this.state.mode = 'wysiwyg';
-    this.mountEditor(draft);
     tab.draftMarkdown = this.getRichMarkdown();
     this.setSource(null);
+    return true;
   }
 
   recordEdit(tab: WorkspaceTab): void {
@@ -143,6 +232,7 @@ export class EditorSession {
     this.state.baselineMarkdown = markdown;
     const baseline = richDoc ?? this.docFromMarkdown(markdown);
     if (baseline) this.revisions.markSaved(baseline);
+    else this.revisions = new RevisionTracker();
     this.sourceBaselineRaw = sourceRaw ?? markdown;
   }
 
@@ -191,6 +281,14 @@ export class EditorSession {
           return insertMarkdownFromClipboard(editor, text);
         },
       },
+      onTransaction: ({ editor: updated, transaction }) => {
+        if (this.editor !== updated || !transaction.docChanged) return;
+        for (const map of transaction.mapping.maps) {
+          map.forEach((from, to, newFrom, newTo) => {
+            this.changedUnits += to - from + newTo - newFrom;
+          });
+        }
+      },
       onUpdate: ({ editor: updated }) => {
         if (this.editor === updated && this.mode === 'wysiwyg') {
           this.events.onUpdate();
@@ -211,38 +309,77 @@ export class EditorSession {
     return editor;
   }
 
-  restoreRichSelection(tab: WorkspaceTab): void {
+  recordReadingHeading(tab: WorkspaceTab): void {
+    tab.readingHeading = undefined;
     const editor = this.editor;
-    const saved = tab.selection;
-    if (!editor || !saved || saved.mode !== 'wysiwyg') {
+    if (!editor || !tab.path || this.mounted !== tab) return;
+    if (this.mode === 'source') {
+      const headings = extractSourceHeadings(this.sourceText);
+      if (!headings.length) return;
+      const offset = this.sourceEditor.clientHeight ? sourceReadingPosition(this.sourceEditor).offset
+        : this.sourceEditor.selectionStart;
+      const heading = headings.reverse().find(item => item.pos <= offset);
+      if (heading) tab.readingHeading = headingFingerprint(heading.text);
       return;
     }
-    const size = editor.state.doc.content.size;
-    const max = Math.max(1, size - 1);
-    const clamp = (value: number) => Math.min(max, Math.max(1, Math.trunc(value)));
-    const from = clamp(Math.min(saved.from, saved.to));
-    const to = clamp(Math.max(saved.from, saved.to));
-    try {
-      editor.commands.setTextSelection({ from, to });
-    } catch {
-      try {
-        editor.commands.setTextSelection(from);
-      } catch {
-        // Positions changed beyond recognition; leave the caret at the start.
-      }
+    const pane = this.editorMount.closest<HTMLElement>('.editor-pane');
+    const offset = pane?.clientHeight ? richReadingPosition(editor, pane).offset : editor.state.selection.head;
+    editor.state.doc.nodesBetween(0, offset, node => {
+      if (node.type.name === 'heading') tab.readingHeading = headingFingerprint(node.textContent);
+      return !node.isTextblock;
+    });
+  }
+
+  private restoreRichHeading(tab: WorkspaceTab, editor: Editor, heading: number): void {
+    const matches: number[] = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'heading' && headingFingerprint(node.textContent) === heading) matches.push(pos);
+      return !node.isTextblock;
+    });
+    if (matches.length !== 1) return;
+    const from = matches[0] + 1;
+    tab.selection = { mode: 'wysiwyg', from, to: from };
+    const pane = this.editorMount.closest<HTMLElement>('.editor-pane');
+    if (pane?.clientHeight) {
+      tab.scrollTop = Math.max(0, pane.scrollTop + editor.view.coordsAtPos(from).top - pane.getBoundingClientRect().top - 24);
     }
   }
 
+  restoreRichSelection(tab: WorkspaceTab): void {
+    const editor = this.editor;
+    if (!editor || this.mounted !== tab) return;
+    if (tab.restoreHeading !== undefined) {
+      this.restoreRichHeading(tab, editor, tab.restoreHeading);
+      tab.restoreHeading = undefined;
+    }
+    const saved = tab.selection;
+    if (!saved || saved.mode !== 'wysiwyg') {
+      return;
+    }
+    const { doc, selection, tr } = editor.state;
+    if (selection.from === saved.from && selection.to === saved.to &&
+        (selection.anchor > selection.head) === Boolean(saved.backward)) return;
+    const clamp = (value: number) => Math.min(doc.content.size, Math.max(0, Math.trunc(value)));
+    const from = doc.resolve(clamp(saved.from));
+    const to = doc.resolve(clamp(saved.to));
+    const restored = from.nodeAfter?.type.name === 'image' && to.pos === from.pos + 1
+      ? new NodeSelection(from)
+      : saved.backward ? TextSelection.between(to, from) : TextSelection.between(from, to);
+    editor.view.dispatch(tr.setSelection(restored).setMeta('addToHistory', false));
+  }
+
   recordSelection(tab: WorkspaceTab): void {
+    if (this.mounted !== tab) return;
     if (this.mode === 'source') {
       tab.selection = {
         from: this.sourceEditor.selectionStart,
         to: this.sourceEditor.selectionEnd,
         mode: 'source',
+        backward: this.sourceEditor.selectionDirection === 'backward',
       };
     } else if (this.editor) {
-      const { from, to } = this.editor.state.selection;
-      tab.selection = { from, to, mode: 'wysiwyg' };
+      const { from, to, anchor, head } = this.editor.state.selection;
+      tab.selection = { from, to, mode: 'wysiwyg', backward: anchor > head };
     }
   }
 
@@ -262,8 +399,17 @@ export class EditorSession {
   }
 
   restoreSourceView(tab: WorkspaceTab, snapshot: SourceViewRange, focus = true): void {
+    if (this.mounted !== tab) return;
     const range = normalizeSourceViewRange(snapshot, this.sourceText.length);
     const editor = this.sourceEditor;
+    if (tab.restoreHeading !== undefined) {
+      const headings = extractSourceHeadings(this.sourceText).filter(item => headingFingerprint(item.text) === tab.restoreHeading);
+      tab.restoreHeading = undefined;
+      if (headings.length === 1) {
+        range.selectionStart = range.selectionEnd = headings[0].pos;
+        range.scrollTop = measureSource(editor, top => top(headings[0].pos) - 24);
+      }
+    }
     editor.setSelectionRange(range.selectionStart, range.selectionEnd, range.selectionDirection);
     const maxScroll = Math.max(0, editor.scrollHeight - editor.clientHeight);
     const targetScroll = clampSourceScrollTop(range.scrollTop, maxScroll);
@@ -276,6 +422,7 @@ export class EditorSession {
       from: range.selectionStart,
       to: range.selectionEnd,
       mode: 'source',
+      backward: range.selectionDirection === 'backward',
     };
     tab.scrollTop = appliedScroll;
     if (focus) editor.focus({ preventScroll: true });
@@ -290,7 +437,7 @@ export class EditorSession {
 
   getCurrentMarkdown(): string {
     if (this.mode === 'source') {
-      return normalizeMarkdown(this.sourceText);
+      return this.mounted?.preserveSource ? this.sourceText : normalizeMarkdown(this.sourceText);
     }
     return this.getRichMarkdown();
   }

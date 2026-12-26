@@ -322,7 +322,7 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 4px 8px 28px 0;
+  padding: 4px 8px 28px;
 }
 
 .outline__list {
@@ -340,10 +340,11 @@
   position: relative;
   display: block;
   width: 100%;
-  padding: 6px 12px 6px 16px;
+  padding: 6px 10px;
+  padding-left: calc(12px + (var(--outline-level, 1) - 1) * 12px);
   overflow: hidden;
   border: 0;
-  border-radius: 0 6px 6px 0;
+  border-radius: var(--lq-radius-sm);
   background: transparent;
   color: var(--lq-text-muted);
   font-family: var(--lq-font-sans);
@@ -357,26 +358,6 @@
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 
-.outline__link[data-level='2'] {
-  padding-left: 30px;
-}
-
-.outline__link[data-level='3'] {
-  padding-left: 44px;
-}
-
-.outline__link[data-level='4'] {
-  padding-left: 58px;
-}
-
-.outline__link[data-level='5'] {
-  padding-left: 72px;
-}
-
-.outline__link[data-level='6'] {
-  padding-left: 86px;
-}
-
 .outline__link:hover {
   background: var(--lq-surface-active);
   color: var(--lq-text);
@@ -387,22 +368,8 @@
 }
 
 .outline__link.is-active {
-  color: var(--lq-link);
-  font-weight: 500;
-}
-
-.outline__link.is-active::before {
-  content: '';
-  display: inline-block;
-  /* Use the level's existing indent. The solid dot also survives forced colors. */
-  margin: 0 6px 2px -12px;
-  border: 3px solid currentColor;
-  border-radius: 50%;
-}
-
-.outline__link.is-active:hover {
-  background: var(--lq-surface-active);
-  color: var(--lq-accent-hover);
+  color: var(--lq-text);
+  font-weight: 600;
 }
 
 .outline__empty {
@@ -663,6 +630,14 @@
 /* -------------------------------------------------------------------------- */
 /* Narrow windows / browser preview                                           */
 /* -------------------------------------------------------------------------- */
+
+/* Keep room for about 30 Chinese characters on a line at the desktop
+   window's minimum width. The overlay has the full sidebar width. */
+@media (min-width: 701px) {
+  .app-shell {
+    --lq-outline-w: clamp(208px, 25vw, 268px);
+  }
+}
 
 @media (max-width: 980px) {
   .app-shell {

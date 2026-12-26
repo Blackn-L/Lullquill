@@ -46,7 +46,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 3. `Ctrl+S` 保存。新文档会弹出原生保存对话框；文件名不带扩展名时自动保存为 `.md`。成功后会提示“已保存”。开发版在标签上标记未保存的修改，专注写作时标记移到标题栏。
 4. `Ctrl+Shift+L` 打开大纲侧栏；`Ctrl+/` 进入源码模式，再按一次返回排版视图。
 5. `Ctrl+F` 查找，`Ctrl+H` 替换；`Ctrl+N` 再开一个标签，`Ctrl+Tab` 切换，`Ctrl+W` 关闭当前标签。标签栏右侧的文件夹胶囊以当前文档所在文件夹命名（窄窗口为文件夹图标），点击可只读查看并快速切换同一文件夹里的 Markdown 文件；未保存的欢迎文档会提示先保存。标签外观为哑光中性画布胶囊，键盘聚焦时仍有实心焦点环。
-6. `Ctrl+O` 或“文件 → 最近文件…”打开已有 `.md` 文件，也可以把文件路径作为启动参数传给 `Lullquill.exe`。已保存的本地文档可以直接把图片粘贴或拖进编辑区，通过“格式 → 图片资源…”管理。
+6. `Ctrl+O` 打开已有 `.md` 文件。已发布版用“文件 → 最近文件…”查看历史，开发版改用“文件 → 快速打开…”。也可以把文件路径作为启动参数传给 `Lullquill.exe`。已保存的本地文档可以直接把图片粘贴或拖进编辑区，通过“格式 → 图片资源…”管理。
 7. “帮助 → 关于 Lullquill”显示当前版本与 GitHub 仓库入口（<https://github.com/Blackn-L/Lullquill>），可点击为项目点 Star；桌面版由系统默认浏览器打开，浏览器预览不会打开新标签页或弹窗。
 
 ::: tip 先保存再让图片落盘
@@ -59,6 +59,11 @@ cargo run --manifest-path src-tauri/Cargo.toml
 
 开发版可将 Markdown 文件拖入桌面窗口打开，或在标签栏右侧的文件夹中搜索文件名。“文件”菜单提供 PDF 导出、打印和离线单文件 HTML 导出。“编辑 → 复制为富文本”可复制选区或全文，“视图 → 专注写作”可暂时隐藏菜单、标签、大纲和状态栏。
 
+### 开发版常用操作
+
+- **回到文稿**　按 `Ctrl+Shift+O`，输入文件名、路径或本文标题，按 `Enter` 打开。按 `Ctrl+Shift+T` 重开刚关闭的本地文档。找回保存前的文字可用“文件 → 版本历史…”。[阅读位置、版本历史与图片管理](/guide/files)
+- **写长文**　单独一行输入 `[TOC]` 后按 `Enter` 插入目录。点击条目跳到章节，按 `Ctrl+[` 返回。选中文字查看选区字数，点击状态栏字数查看章节统计与阅读时间。[脚注、公式、图表和正则替换](/guide/editing)
+
 ## 常用快捷键速览
 
 下表使用 Windows 和 Linux 键位。macOS 上大多数命令使用 `⌘`（Command），切换标签、替换和引用使用 `⌃`（Control）。在“帮助 → 快捷键速查”中查看当前系统的按键。
@@ -70,7 +75,8 @@ cargo run --manifest-path src-tauri/Cargo.toml
 | 段落 | `Ctrl+Shift+Q` 引用 · `Ctrl+Shift+K` 代码块 · `Ctrl+Shift+[` 有序列表 · `Ctrl+Shift+]` 无序列表 · `Ctrl+Shift+X` 任务列表 · `Ctrl+T` 插入 3×3 表格 |
 | 行内格式 | `Ctrl+B` 加粗 · `Ctrl+I` 斜体 · `Alt+Shift+5` 删除线 · `Ctrl+E` 行内代码 · `Ctrl+K` 超链接 · `Ctrl+Shift+I` 图片 |
 | 视图 | `Ctrl+Shift+L` 大纲 · `Ctrl+/` 源码模式 |
-| 开发版 | `Ctrl+P` 打印 · `Ctrl+Shift+F` 切换专注写作 · `Esc` 退出专注写作 |
+| 开发版导航 | `Ctrl+Shift+O` 快速打开 · `Ctrl+Shift+T` 重开关闭的文档 · `Ctrl+[` 返回上次位置 |
+| 开发版 | 查找栏内 `Alt+R` 切换正则 · `Ctrl+P` 打印 · `Ctrl+Shift+F` 切换专注写作 · `Esc` 退出专注写作 |
 | 查找替换 | `Ctrl+F` 查找 · `Ctrl+H` 替换 · `Enter` / `Shift+Enter` 下一个 / 上一个匹配 · `Esc` 关闭查找栏 |
 | 通用 | `Ctrl+Z` 撤销 · `Ctrl+Y` 重做 · `Esc` 关闭菜单或对话框 |
 

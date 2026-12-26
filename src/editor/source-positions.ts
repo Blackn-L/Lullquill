@@ -3,6 +3,7 @@ import { markdownImageEnd, markdownLinkTargetEnd } from '../images/image-assets'
 
 // Bound the search for the next visible character when syntax changes a run.
 const TEXT_LOOKAHEAD = 128;
+const RAW_NODES = new Set(['preservedBlock', 'preservedInline', 'mathBlock', 'mathInline']);
 
 interface TextRun {
   rich: number;
@@ -86,6 +87,29 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
       if (node.marks.some(mark => mark.type.name === 'link') && skip(/[*_~`]*\]/y)) {
         cursor = markdownLinkTargetEnd(markdown, cursor);
       }
+    } else if (node.type.name === 'toc') {
+      const marker = /^ {0,3}\[toc\][ \t]*(?=\n|$)/i.exec(markdown.slice(cursor));
+      if (marker) {
+        record(pos, cursor);
+        record(pos + node.nodeSize, cursor + marker[0].length);
+      }
+    } else if (RAW_NODES.has(node.type.name)) {
+      // A protected node occupies one rich position even if its Markdown
+      // spans a whole page. Skip it before matching any following text.
+      let raw = node.attrs.raw;
+      const latex = node.attrs.latex;
+      if (typeof latex === 'string' && !raw?.includes(latex)) {
+        raw = node.type.name === 'mathBlock' ? '$$\n' + latex + '\n$$' : '$' + latex + '$';
+      }
+      if (typeof raw === 'string' && raw.length > 0) {
+        const offset = markdown.slice(cursor, cursor + raw.length + TEXT_LOOKAHEAD).indexOf(raw);
+        if (offset >= 0) {
+          const start = cursor + offset;
+          record(pos, start);
+          record(pos + node.nodeSize, start + raw.length);
+        }
+      }
+      return false;
     } else if (node.type.name === 'image') {
       record(pos, cursor);
       record(pos + 1, markdownImageEnd(markdown, cursor));

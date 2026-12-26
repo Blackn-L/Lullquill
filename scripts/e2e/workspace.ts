@@ -110,10 +110,10 @@ await section('tabs-and-session', async () => {
   await openMenu('文件');
   await menuItem('file.recent').click();
   await sleep(240);
-  eq((await page.locator('.modal-title').textContent())?.trim(), '最近文件', 'recent files dialog opens from the File menu');
-  check((await page.locator('.recent-empty').innerText()).includes('暂无最近文件'), 'recent files dialog has an empty state');
+  eq((await page.locator('.modal-title').textContent())?.trim(), '快速打开', 'quick open dialog opens from the File menu');
+  eq(await page.locator('.recent-item').getAttribute('data-tab-id'), secondId, 'the other draft is available without recent files');
   eq(await page.locator('[data-action="clear-recent"]').isDisabled(), true, 'clear recents is disabled for an empty list');
-  await page.locator('.modal-card [data-action="close"]').click();
+  await page.locator('.modal--quick-open .modal-x').click();
   await sleep(140);
   eq(await page.locator('.modal-card').count(), 0, 'recent files dialog closes');
 
@@ -204,10 +204,11 @@ await section('recent-files-dialog', async () => {
   await openMenu('文件');
   await menuItem('file.recent').click();
   await sleep(260);
-  eq((await page.locator('.modal-title').textContent())?.trim(), '最近文件', 'recent dialog title');
+  eq((await page.locator('.modal-title').textContent())?.trim(), '快速打开', 'quick open dialog title');
   eq(await page.locator('.recent-item').count(), 2, 'recent dialog lists stored entries');
   eq((await page.locator('.recent-item').first().locator('.recent-item__title').textContent())?.trim(), 'Spec.md', 'recent dialog shows newest title first');
-  check((await page.locator('.recent-item').first().locator('.recent-item__path').textContent())?.includes('C:\\Notes\\Spec.md'), 'recent dialog shows file path');
+  eq(await page.locator('.recent-item__path').first().textContent(), 'C:\\Notes', 'quick open shows the parent directory below the filename');
+  eq(await page.locator('.recent-item').first().getAttribute('title'), 'C:\\Notes\\Spec.md', 'quick open retains the full path on hover');
   check(((await page.locator('.recent-item').first().locator('.recent-item__time').textContent()) || '').trim().length >= 8, 'recent dialog shows formatted time');
   eq(await page.locator('[data-action="clear-recent"]').isDisabled(), false, 'clear recents enabled with entries');
   await page.screenshot({ path: path.join(shots, '104-recent-files-dialog.png') });
@@ -219,7 +220,7 @@ await section('recent-files-dialog', async () => {
   eq((await workspaceState()).recentFiles.length, 0, 'clear updates app recent state');
   const storedRecent = await storedRecentFiles(page);
   check(Array.isArray(storedRecent) && storedRecent.length === 0, 'clear persists an empty recent list');
-  await page.locator('.modal-card [data-action="close"]').click();
+  await page.locator('.modal--quick-open .modal-x').click();
   await sleep(140);
   eq(await page.locator('.modal-card').count(), 0, 'recent dialog closes after clearing');
 });

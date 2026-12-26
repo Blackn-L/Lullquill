@@ -1,0 +1,56 @@
+.modal-card.modal--versions {
+  --lq-modal-width: 740px;
+}
+
+.versions-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.versions-picker,
+.versions-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+
+.versions-picker select {
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--lq-border);
+  border-radius: var(--lq-radius-md);
+  color: var(--lq-text);
+  background: var(--lq-surface-raised);
+  font: 13px var(--lq-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.versions-scope input {
+  accent-color: var(--lq-accent);
+}
+
+.versions-error {
+  color: var(--lq-danger);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 440px) {
+  .modal--versions .modal-footer__spacer {
+    display: none;
+  }
+
+  .modal--versions .modal-footer {
+    gap: 6px;
+  }
+
+  .modal--versions .modal-footer button {
+    padding-inline: 8px;
+    min-width: 0;
+  }
+}

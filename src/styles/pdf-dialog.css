@@ -75,8 +75,8 @@
 }
 
 .pdf-content-options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto 1fr;
   gap: 4px 24px;
   padding-top: 12px;
   border-top: 1px solid var(--lq-border-soft);
@@ -99,7 +99,13 @@
 }
 
 .pdf-content-options .field-hint {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 320px) {
+  .pdf-content-options {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 400px) {

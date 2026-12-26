@@ -1,14 +1,76 @@
 import type { Editor, JSONContent } from '@tiptap/core';
+import { CellSelection, findTable, isInTable, selectedRect, TableMap } from '@tiptap/pm/tables';
 import { isInlineOnlyMarkdown, looksLikeMarkdown } from '../lib/markdown';
+import { dispatchBlockEdit } from './block-edit';
+
+function pasteTsv(editor: Editor, text: string): boolean {
+  const { state, view } = editor;
+  const { selection, schema } = state;
+  const { table, tableRow, tableCell, tableHeader, paragraph } = schema.nodes;
+  if (!table || !text.includes('\t')) return false;
+  const rows = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map(line => line.split('\t'));
+  const width = rows[0].length;
+  if (width < 2 || rows.some(row => row.length !== width)) return false;
+  const target = isInTable(state) ? selectedRect(state) : null;
+  if (target && findTable(selection.$anchor)?.start !== target.tableStart) return false;
+  // In prose, tabs used only for indentation are ambiguous. In a table
+  // even a leading or trailing empty field explicitly clears a cell.
+  if (!target && rows.every(row => row.slice(0, -1).every(field => !field.trim()))) return false;
+  const top = target?.top ?? 0;
+  const left = target?.left ?? 0;
+  const height = Math.max(target?.map.height ?? 0, top + rows.length);
+  const columns = Math.max(target?.map.width ?? 0, left + width);
+  // A tall range pasted into a wide table can multiply the clipboard size.
+  if (height * columns > 100_000) return false;
+  const previous = target?.table;
+  if (target && target.table.children.some(row => row.childCount !== target.map.width)) return false;
+
+  const content = Array.from({ length: height }, (_, y) => {
+    const oldRow = previous?.maybeChild(y);
+    const values = rows[y - top];
+    if (oldRow && !values && oldRow.childCount === columns) return oldRow;
+    const cells = Array.from({ length: columns }, (_, x) => {
+      const oldCell = oldRow?.maybeChild(x);
+      const value = values?.[x - left];
+      if (oldCell && value === undefined) return oldCell;
+      const type = oldCell?.type ?? (y === 0 ? tableHeader : tableCell);
+      const attrs = oldCell?.attrs ?? { align: previous?.firstChild?.maybeChild(x)?.attrs.align ?? null };
+      return type.create(attrs, paragraph.create(null, value ? schema.text(value) : null));
+    });
+    return tableRow.create(oldRow?.attrs, cells);
+  });
+  const next = table.create(previous?.attrs, content);
+  const tr = state.tr;
+  if (target) {
+    const pos = target.tableStart - 1;
+    tr.replaceWith(pos, pos + target.table.nodeSize, next);
+    const map = TableMap.get(next);
+    const first = map.positionAt(top, left, next);
+    const last = map.positionAt(top + rows.length - 1, left + width - 1, next);
+    tr.setSelection(CellSelection.create(tr.doc, target.tableStart + first, target.tableStart + last));
+  } else {
+    tr.replaceSelectionWith(next);
+  }
+  // TipTap runs inline Markdown paste rules on uiEvent=paste. These cells
+  // already contain literal clipboard data, including asterisks and brackets.
+  dispatchBlockEdit(view, tr.setMeta('paste', true).scrollIntoView());
+  return true;
+}
 
 /**
- * Insert clipboard Markdown as rich content. Returns false when the text is
+ * Insert clipboard Markdown or tabular data. Returns false when the text is
  * ordinary plain text so the editor's default paste pipeline can handle it.
  */
 export function insertMarkdownFromClipboard(editor: Editor, plainText: string): boolean {
-  if (!plainText || !looksLikeMarkdown(plainText)) {
-    return false;
+  if (!plainText || !editor.isEditable) return false;
+  const { state, view } = editor;
+  if (state.selection.$from.parent.type.spec.code) {
+    const tr = state.tr.insertText(plainText.replace(/\r\n?/g, '\n'));
+    dispatchBlockEdit(view, tr.setMeta('paste', true).scrollIntoView());
+    return true;
   }
+  if (pasteTsv(editor, plainText)) return true;
+  if (!looksLikeMarkdown(plainText)) return false;
   const manager = editor.markdown;
   if (!manager) {
     return false;

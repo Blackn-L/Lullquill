@@ -1,0 +1,296 @@
+import { Extension, Node, type Extensions, type MarkdownToken } from '@tiptap/core';
+import { MarkdownManager } from '@tiptap/markdown';
+import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model';
+import { NodeSelection, Plugin } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
+import { normalizeMarkdown, preservedBlockAt } from '../lib/markdown';
+import { isSafeEditorHref, normalizeImageSrc } from '../lib/url';
+import '../styles/preserved-markdown.css';
+
+/** A failed round trip matters even if the parsed document happens to be empty. */
+export function preservedMarkdownFallback(raw: string, rich: string): string | null {
+  if (raw === rich || normalizeMarkdown(raw) === normalizeMarkdown(rich)) return null;
+  if (!rich.trim() && raw.trim()) return '排版视图无法还原正文，已保留源码';
+  if (/^\uFEFF?---[ \t]*\r?\n[^\n]+:|\[\^|\]\[|^ {0,3}\[[^\n]+\]:|<!--|<\/?[a-z][\w:-]*(?:\s|\/?>)|\$[^\n$]+\$|\$\$/im.test(raw)) {
+    return '排版视图会改写部分 Markdown，已保留源码';
+  }
+  return null;
+}
+
+const SOURCE_HINT = '切换到源码模式编辑';
+
+function renderBlock({ attrs }: PMNode): DOMOutputSpec {
+  const raw = String(attrs.raw);
+  const label = String(attrs.label);
+  const base = { 'data-preserved': attrs.kind, contenteditable: 'false' };
+  if (attrs.kind === 'footnote') {
+    const body = raw.slice(raw.indexOf(']:') + 2).trimStart().replace(/\n(?: {2,4}|\t)/g, '\n');
+    return ['div', { ...base, 'data-footnote': label },
+      ['a', { tabindex: '0', role: 'link', title: '返回脚注引用', 'aria-label': '返回脚注引用 ' + label }, '[' + label + '] ↩'],
+      ['span', { title: SOURCE_HINT }, ' ' + body],
+    ];
+  }
+  if (attrs.kind === 'details') {
+    const tag = /^\s*<details(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(raw)?.[0] ?? '';
+    const contents = raw.slice(tag.length).replace(/<\/details\s*>\s*$/i, '').trim();
+    const summary = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(contents);
+    return ['details', { ...base, open: /\sopen(?:[\s=>])/i.test(tag) ? '' : null },
+      ['summary', { title: SOURCE_HINT }, summary?.[1].trim() || '展开内容'],
+      ['div', contents.slice(summary?.[0].length ?? 0).trim()],
+    ];
+  }
+  const names: Record<string, string> = {
+    yaml: '文首元数据',
+    comment: '注释',
+    definition: '链接定义 [' + label + ']',
+    html: 'HTML 原文',
+  };
+  const text = attrs.kind === 'comment' ? raw.trim().slice(4, -3).trim() : raw;
+  return ['details', base, ['summary', { title: SOURCE_HINT }, names[attrs.kind]], ['div', text]];
+}
+
+function renderInline({ attrs, type }: PMNode): DOMOutputSpec {
+  const label = String(attrs.label);
+  const raw = String(attrs.raw);
+  const base = { 'data-preserved': attrs.kind, contenteditable: 'false' };
+  if (attrs.kind === 'footnote-ref') {
+    return ['sup', { ...base, 'data-footnote-ref': label },
+      ['a', { tabindex: '0', role: 'link', title: '查看脚注 ' + label, 'aria-label': '查看脚注 ' + label }, label],
+    ];
+  }
+  if (attrs.kind === 'comment') {
+    const title = raw.slice(4, -3).trim();
+    return ['span', { ...base, title, tabindex: '0', role: 'note', 'aria-label': '注释 ' + title }, '〔注〕'];
+  }
+  if (attrs.kind === 'reference-image') {
+    // Reuse the same document-relative resolution and loading hints as ![]().
+    const src = String(attrs.href ?? '');
+    const image = type.schema.nodes.image;
+    if (image?.spec.toDOM && normalizeImageSrc(src).ok && !src.startsWith('//')) {
+      const dom = image.spec.toDOM(image.create({ src, alt: label, title: attrs.title }));
+      return ['span', { ...base, 'data-reference-src': src }, dom];
+    }
+    return ['span', base, label];
+  }
+  if (attrs.kind === 'reference') {
+    const href = String(attrs.href ?? '');
+    const title = attrs.title || href;
+    if (isSafeEditorHref(href)) {
+      return ['a', { ...base, href, title, rel: 'noopener noreferrer' }, label];
+    }
+    return ['span', { ...base, title: SOURCE_HINT }, label];
+  }
+  return ['span', { ...base, title: SOURCE_HINT }, raw];
+}
+
+const FOOTNOTE_LINK = '[data-footnote-ref] > a, [data-footnote] > a';
+const READ_ONLY_CONTROLS = FOOTNOTE_LINK + ', details[data-preserved] > summary, span[data-preserved="comment"]';
+
+function preservedControls() {
+  let lastReference: HTMLElement | null = null;
+  function jump(view: EditorView, event: MouseEvent | KeyboardEvent) {
+    if (!(event.target instanceof Element)) return false;
+    const link = event.target.closest(FOOTNOTE_LINK);
+    const owner = link?.parentElement;
+    if (!owner) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const returning = owner.hasAttribute('data-footnote');
+    const label = owner.dataset.footnote ?? owner.dataset.footnoteRef;
+    const key = returning ? 'data-footnote-ref' : 'data-footnote';
+    let target: HTMLElement | undefined;
+    if (returning && lastReference && lastReference.dataset.footnoteRef === label && view.dom.contains(lastReference)) {
+      target = lastReference;
+    } else {
+      target = Array.from(view.dom.querySelectorAll<HTMLElement>('[' + key + ']'))
+        .find(element => element.getAttribute(key) === label);
+    }
+    if (!target) return true;
+    if (!returning) lastReference = owner;
+    const pos = view.posAtDOM(target, 0, -1);
+    const { doc, tr } = view.state;
+    view.dispatch(tr.setSelection(NodeSelection.create(doc, pos)).setMeta('addToHistory', false));
+    target.scrollIntoView?.({ block: 'center' });
+    target.querySelector('a')?.focus({ preventScroll: true });
+    return true;
+  }
+  return new Plugin({
+    props: {
+      handleDOMEvents: {
+        // Leave disclosure and focus behavior to the browser. In particular,
+        // Enter on a summary must never split the underlying editor paragraph.
+        mousedown(_view, event) {
+          return event.target instanceof Element && !!event.target.closest(READ_ONLY_CONTROLS);
+        },
+        click: jump,
+        keydown(view, event) {
+          if (!(event.target instanceof Element) || !event.target.closest(READ_ONLY_CONTROLS)) return false;
+          if (event.key === 'Enter' || event.key === ' ') jump(view, event);
+          return true;
+        },
+      },
+    },
+  });
+}
+
+/** Transform only a detached export. IDs are local counters, never author-provided HTML. */
+export function preparePreservedMarkdownExport(article: HTMLElement): void {
+  article.querySelectorAll('[data-preserved="yaml"], [data-preserved="definition"], [data-preserved="comment"]')
+    .forEach(node => node.remove());
+  // The export image resolver expects the original destination, never an
+  // editor-only asset protocol URL.
+  for (const wrapper of article.querySelectorAll<HTMLElement>('[data-reference-src]')) {
+    const image = wrapper.querySelector('img');
+    if (image) {
+      image.setAttribute('src', wrapper.dataset.referenceSrc!);
+      wrapper.replaceWith(image);
+    }
+  }
+  const notes = new Map<string, HTMLElement>();
+  let count = 0;
+  for (const note of article.querySelectorAll<HTMLElement>('[data-footnote]')) {
+    const label = note.dataset.footnote!;
+    if (!notes.has(label)) notes.set(label, note);
+    note.id = 'lq-fn-' + ++count;
+    article.append(note);
+  }
+  count = 0;
+  for (const ref of article.querySelectorAll<HTMLElement>('[data-footnote-ref]')) {
+    const note = notes.get(ref.dataset.footnoteRef!);
+    if (!note) continue;
+    ref.id = 'lq-fnref-' + ++count;
+    ref.querySelector('a')?.setAttribute('href', '#' + note.id);
+    note.querySelector('a:not([href])')?.setAttribute('href', '#' + ref.id);
+  }
+}
+
+// Marked adds a single line break to the preceding token.raw. Keep a separate
+// copy in attrs, so that a later lexer step cannot change what gets saved.
+function blockToken(source: string, tokens: MarkdownToken[], attrs: { kind: string; raw: string; label?: string }): MarkdownToken {
+  const end = attrs.raw.length;
+  const previous = tokens.at(-1);
+  const joinBefore = Boolean(previous && previous.type !== 'space' && !/\n[ \t]*\n$/.test(previous.raw ?? ''));
+  const joinAfter = source[end] === '\n' && end + 1 < source.length && source[end + 1] !== '\n';
+  return { type: 'preservedBlock', raw: attrs.raw, attrs: { ...attrs, joinBefore, joinAfter } };
+}
+
+// The stock doc renderer adds a blank line between every pair of blocks.
+// Adjacent reference definitions and a heading directly after YAML need one LF.
+const PreservedSpacing = Extension.create({
+  name: 'preservedMarkdownSpacing',
+  markdownTokenName: 'doc',
+  parseMarkdown: (token, helpers) => helpers.createNode('doc', {}, helpers.parseChildren(token.tokens ?? [])),
+  renderMarkdown(node, helpers) {
+    const children = node.content ?? [];
+    const render = helpers.renderChild;
+    if (!render || !children.some(child => child.type === 'preservedBlock')) {
+      return helpers.renderChildren(children, '\n\n');
+    }
+    return children.map((child, index) => {
+      const text = render(child, index);
+      if (!index) return text;
+      const joined = child.attrs?.joinBefore || children[index - 1].attrs?.joinAfter;
+      return (joined ? '\n' : '\n\n') + text;
+    }).join('');
+  },
+});
+
+const atom = {
+  atom: true,
+  // Marked prepends each registered tokenizer. Low TipTap priority puts ours
+  // ahead of table, list and built-in HTML tokenization, after schema creation.
+  priority: 1,
+  addAttributes: () => ({
+    kind: { default: null },
+    raw: { default: '' },
+    label: { default: null },
+  }),
+  parseMarkdown: (token: MarkdownToken) => ({ type: token.type, attrs: token.attrs }),
+  renderMarkdown: (node: { attrs?: Record<string, unknown> }) => String(node.attrs?.raw ?? ''),
+  renderText: ({ node }: { node: PMNode }) => String(node.attrs.raw),
+};
+
+export function createPreservedMarkdownExtensions(): Extensions {
+  // Reuse the GFM grammar bundled with TipTap. This private lexer has no
+  // extensions and never parses HTML into live DOM.
+  const { Lexer } = new MarkdownManager().instance;
+  const gfm = new Lexer({ gfm: true }).options.tokenizer!;
+  let links: Parameters<typeof gfm.reflink>[1] = Object.create(null);
+  const block = Node.create({
+    ...atom,
+    name: 'preservedBlock',
+    group: 'block',
+    // Opening a document must put the first keystroke in the body, even when
+    // metadata precedes it. Footnote jumps set a NodeSelection explicitly.
+    selectable: false,
+    addAttributes: () => ({
+      ...atom.addAttributes(),
+      joinBefore: { default: false },
+      joinAfter: { default: false },
+    }),
+    renderHTML: ({ node }) => renderBlock(node),
+    addProseMirrorPlugins: () => [preservedControls()],
+    markdownTokenizer: {
+      name: 'preservedBlock',
+      level: 'block',
+      start(source) {
+        // Interrupt a paragraph for adjacent definitions. Stop at its first
+        // blank line instead of probing the remaining document at every block.
+        const boundary = /\n(?: {0,3}\[[^\n\]]+\]:|[ \t]*(?=\n|$))/.exec(source);
+        return boundary?.[0].includes('[') ? boundary.index + 1 : -1;
+      },
+      tokenize(source, tokens, lexer) {
+        // Only the outer TokensList has links. Quoted/list fragments must not
+        // register front matter or reset references in the enclosing parse.
+        const documentStart = !tokens.length && 'links' in tokens;
+        if (documentStart) links = Object.create(null);
+        const block = preservedBlockAt(source, documentStart);
+        if (block) return blockToken(source, tokens, block);
+        if (/^ {0,3}\[/.test(source)) {
+          const def = gfm.def(source);
+          if (!def) return;
+          links[def.tag] ??= { href: def.href, title: def.title };
+          return blockToken(source, tokens, { kind: 'definition', raw: def.raw.replace(/\n+$/, ''), label: def.tag });
+        }
+        if (!/^ {0,3}</.test(source)) return;
+        const html = gfm.html(source);
+        if (!html) return;
+        const raw = html.raw.replace(/\n+$/, '');
+        if (/^ {0,3}<!--/.test(raw) && raw.includes('-->')) {
+          return { type: 'paragraph', raw, tokens: lexer.inlineTokens(raw) };
+        }
+        return blockToken(source, tokens, { kind: 'html', raw });
+      },
+    },
+  });
+  const inline = Node.create({
+    ...atom,
+    name: 'preservedInline',
+    inline: true,
+    group: 'inline',
+    addAttributes: () => ({ ...atom.addAttributes(), href: { default: null }, title: { default: null } }),
+    renderHTML: ({ node }) => renderInline(node),
+    markdownTokenizer: {
+      name: 'preservedInline',
+      level: 'inline',
+      start: () => -1,
+      tokenize(source) {
+        const type = 'preservedInline';
+        if (source[0] === '<') {
+          const raw = gfm.rules.inline.tag.exec(source)?.[0];
+          if (!raw || /^<br\s*\/?>$/i.test(raw)) return;
+          return { type, raw, attrs: { kind: raw.startsWith('<!--') ? 'comment' : 'html', raw } };
+        }
+        if (!/^!?\[/.test(source)) return;
+        const ref = /^\[\^([^\s[\]]+)\](?!\()/.exec(source);
+        if (ref) return { type, raw: ref[0], attrs: { kind: 'footnote-ref', raw: ref[0], label: ref[1] } };
+        const link = gfm.reflink(source, links);
+        if (!link || link.type === 'text' || source[link.raw.length] === '(') return;
+        const { raw, href, title, text } = link;
+        const kind = link.type === 'image' ? 'reference-image' : 'reference';
+        return { type, raw, attrs: { kind, raw, label: text, href, title } };
+      },
+    },
+  });
+  return [block, inline, PreservedSpacing];
+}

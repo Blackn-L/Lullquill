@@ -1,25 +1,25 @@
 /* Both controls sit directly in the shell, outside its grid flow. */
-.table-tools__trigger,
-.table-tools__menu {
+.block-tools__trigger,
+.block-tools__menu {
   position: fixed;
   z-index: 50;
 }
 
-.table-tools__trigger {
+.block-tools__trigger {
   height: 28px;
 }
 
-.table-tools__trigger:focus-visible {
+.block-tools__trigger:focus-visible {
   outline-offset: -2px;
 }
 
-.table-tools__trigger[aria-expanded='true'] {
+.block-tools__trigger[aria-expanded='true'] {
   background: var(--lq-surface-hover);
   color: var(--lq-text);
 }
 
-.table-tools__menu {
-  width: 156px;
+.block-tools__menu {
+  width: 188px;
   padding: 5px;
   overflow: hidden auto;
   overscroll-behavior: contain;
@@ -29,7 +29,27 @@
   box-shadow: var(--lq-shadow-menu);
 }
 
-.table-tools__menu [data-table-action='deleteTable']:is(:focus, :hover) {
+.block-tools__menu [data-table-action='deleteTable']:is(:focus, :hover) {
   background: var(--lq-danger-soft);
   color: var(--lq-danger);
+}
+
+.block-tools__menu [aria-checked='false'] .menu-item__icon {
+  visibility: hidden;
+}
+
+.block-tools__menu [aria-checked='true'] .menu-item__icon {
+  color: var(--lq-accent);
+}
+
+#code-tools-menu .menu-item__shortcut {
+  max-width: 62px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tiptap pre.code-block--wrap,
+.tiptap pre.code-block--wrap code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

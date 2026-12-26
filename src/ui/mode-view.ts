@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { sourcePositions } from '../editor/source-positions';
 import type { SourceViewRange } from '../lib/close-active';
@@ -44,8 +45,12 @@ export function sourceRangeForRichView(
   };
 }
 
-export function sourceReadingPosition(textarea: HTMLTextAreaElement): ReadingPosition {
-  const { scrollTop, clientHeight, selectionDirection, selectionStart, selectionEnd } = textarea;
+export function sourceReadingPosition(
+  textarea: HTMLTextAreaElement,
+  width = textarea.clientWidth,
+  scrollTop = textarea.scrollTop,
+): ReadingPosition {
+  const { clientHeight, selectionDirection, selectionStart, selectionEnd } = textarea;
   const head = selectionDirection === 'backward' ? selectionStart : selectionEnd;
   return measureSource(textarea, top => {
     const y = top(head) - scrollTop;
@@ -60,7 +65,84 @@ export function sourceReadingPosition(textarea: HTMLTextAreaElement): ReadingPos
       else high = mid;
     }
     return { offset: low, top: top(low) - scrollTop };
+  }, width);
+}
+
+/** Width changes rewrap all the lines above the reader. Keep a text position
+ * rather than a percentage, which drifts on mixed prose, code and tables. */
+export function trackReadingPosition(
+  pane: HTMLElement,
+  surface: HTMLElement,
+  source: HTMLTextAreaElement,
+  getEditor: () => Editor | null,
+): () => void {
+  let richWidth = surface.clientWidth;
+  let sourceWidth = source.clientWidth;
+  let sourceTop = source.scrollTop;
+  let richAnchor: (ReadingPosition & { doc: ProseMirrorNode; scrollTop: number }) | null = null;
+  let sourceAnchor: (ReadingPosition & { doc: ProseMirrorNode }) | null = null;
+
+  function rememberSource() {
+    // Some engines already adjust scrollTop during textarea reflow.
+    if (source.clientWidth !== sourceWidth) return;
+    if (sourceTop !== source.scrollTop) sourceAnchor = null;
+    sourceTop = source.scrollTop;
+  }
+
+  function resetSourceAnchor() {
+    sourceAnchor = null;
+  }
+
+  function rememberRich() {
+    const editor = getEditor();
+    if (!editor || !source.hidden || !pane.scrollTop) {
+      richAnchor = null;
+      return;
+    }
+    // Layout can emit a scroll event before ResizeObserver delivers the new width.
+    if (surface.clientWidth !== richWidth) return;
+    if (richAnchor?.doc === editor.state.doc && richAnchor.scrollTop === pane.scrollTop) return;
+    const reading = richReadingPosition(editor, pane);
+    richAnchor = reading.top >= 0 && reading.top < pane.clientHeight
+      ? { ...reading, doc: editor.state.doc, scrollTop: pane.scrollTop }
+      : null;
+  }
+
+  const observer = new ResizeObserver(() => {
+    const nextRichWidth = surface.clientWidth;
+    const nextSourceWidth = source.clientWidth;
+    const editor = getEditor();
+    if (!nextRichWidth || richAnchor?.doc !== editor?.state.doc) richAnchor = null;
+    if (nextRichWidth !== richWidth && editor && richAnchor) {
+      const top = editor.view.coordsAtPos(richAnchor.offset).top - pane.getBoundingClientRect().top;
+      pane.scrollTop += top - richAnchor.top;
+      richAnchor.scrollTop = pane.scrollTop;
+    }
+    if (!nextSourceWidth || sourceAnchor?.doc !== editor?.state.doc) sourceAnchor = null;
+    if (editor && sourceWidth && nextSourceWidth && nextSourceWidth !== sourceWidth && sourceTop) {
+      // A textarea can be measured at its old width on demand. Keep this
+      // full-text layout off the input and scrolling paths.
+      const reading = sourceAnchor ?? sourceReadingPosition(source, sourceWidth, sourceTop);
+      sourceAnchor = { ...reading, doc: editor.state.doc };
+      source.scrollTop = measureSource(source, top => top(reading.offset) - reading.top);
+    }
+    richWidth = nextRichWidth;
+    sourceWidth = nextSourceWidth;
+    sourceTop = source.scrollTop;
   });
+  pane.addEventListener('scroll', rememberRich, { passive: true });
+  source.addEventListener('scroll', rememberSource, { passive: true });
+  source.addEventListener('input', resetSourceAnchor);
+  source.addEventListener('selectionchange', resetSourceAnchor);
+  observer.observe(surface);
+  observer.observe(source);
+  return () => {
+    observer.disconnect();
+    pane.removeEventListener('scroll', rememberRich);
+    source.removeEventListener('scroll', rememberSource);
+    source.removeEventListener('input', resetSourceAnchor);
+    source.removeEventListener('selectionchange', resetSourceAnchor);
+  };
 }
 
 export function restoreRichView(

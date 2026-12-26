@@ -534,12 +534,14 @@ pub(crate) fn write_markdown_to_absolute(absolute: &Path, content: &str) -> Resu
     // 先关闭临时文件句柄：Windows 不允许重命名仍处于打开状态的文件。
     drop(temp_file);
 
+    let previous = crate::versions::capture(absolute, &write_target, content);
     if let Err(err) = fs::rename(&temp_path, &write_target) {
         let _ = fs::remove_file(&temp_path);
         return Err(map_write_error(absolute, &err));
     }
 
     sync_parent_directory(parent);
+    crate::versions::record(previous);
     Ok(())
 }
 

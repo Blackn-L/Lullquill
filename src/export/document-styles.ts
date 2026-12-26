@@ -5,6 +5,11 @@ const palettes = {
     accent: '#0969da', keyword: '#cf222e', string: '#0a3069', number: '#0550ae',
     fn: '#8250df', type: '#953800', tag: '#116329',
   },
+  'github-dark': {
+    canvas: '#0d1117', ink: '#e6edf3', muted: '#9da7b3', border: '#30363d', surface: '#161b22',
+    accent: '#58a6ff', keyword: '#ff7b72', string: '#a5d6ff', number: '#79c0ff',
+    fn: '#d2a8ff', type: '#ffa657', tag: '#7ee787',
+  },
   paper: {
     canvas: '#faf6ec', ink: '#2b2620', muted: '#655746', border: '#d9cbb1', surface: '#f3ecdc',
     accent: '#96421c', keyword: '#a3372a', string: '#4c6b2c', number: '#8a4a12',
@@ -12,7 +17,7 @@ const palettes = {
   },
 };
 
-type ExportTheme = keyof typeof palettes;
+export type ExportTheme = keyof typeof palettes;
 
 function contentStyles(theme: ExportTheme): Record<string, string> {
   const color = palettes[theme];
@@ -31,8 +36,10 @@ function contentStyles(theme: ExportTheme): Record<string, string> {
     'li[data-type="taskItem"]': 'display: flex; gap: .5em',
     'li[data-type="taskItem"] > div': 'min-width: 0',
     'li[data-checked="true"] > div': `color: ${color.muted}`,
-    pre: 'padding: 1rem; border-radius: .4rem; white-space: pre-wrap',
-    code: `font: .9em/1.6 ui-monospace, Consolas, monospace; background-color: ${color.surface}`,
+    'details > div, div[id^="lq-fn-"] > span': 'white-space: pre-wrap',
+    'div[id^="lq-fn-"]': `font-size: .9em; color: ${color.muted}; margin-bottom: .5em`,
+    pre: 'padding: 1rem; border-radius: .4rem; white-space: pre-wrap; overflow-wrap: anywhere',
+    code: `font: .9em/1.6 Menlo, Consolas, "STHeiti", "Microsoft YaHei", monospace; background-color: ${color.surface}`,
     '.hljs-comment, .hljs-quote': `color: ${color.muted}`,
     '.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-deletion': `color: ${color.keyword}`,
     '.hljs-string, .hljs-regexp, .hljs-template-variable': `color: ${color.string}`,
@@ -60,26 +67,46 @@ export function inlineClipboardStyles(article: HTMLElement): void {
   }
 }
 
-export function documentCss(theme: ExportTheme): string {
+function paletteCss(theme: ExportTheme): string {
   const rules = Object.entries(contentStyles(theme)).map(([selector, style]) => `${selector} { ${style} }`);
   return `
 body { margin: 0; background: ${palettes[theme].canvas}; ${typography(theme)} }
+input { margin: 0; accent-color: ${palettes[theme].accent}; }
+nav { border-block: 1px solid ${palettes[theme].border}; }
+${rules.join('\n')}`;
+}
+
+export function documentCss(theme: ExportTheme): string {
+  return `
+${paletteCss(theme)}
 .tiptap { max-width: 50rem; margin: auto; padding: clamp(1rem, 5vw, 4rem); }
 .tiptap > :first-child { margin-top: 0; }
-h1, h2, h3, h4, h5, h6 { margin: 1.5rem 0 .75rem; line-height: 1.3; }
+h1, h2, h3, h4, h5, h6 { margin: 1.5rem 0 .75rem; line-height: 1.3; scroll-margin-top: 1rem; }
 h3 { font-size: 1.25em; }
+nav { margin-bottom: 1.5rem; padding: .8em 0; }
+nav strong { display: block; }
+nav ul { list-style: none; padding-left: 1.2em; margin: .25em 0 0; }
+nav > ul { padding-left: 0; }
+nav a { text-decoration: none; }
+nav a:hover, nav a:focus-visible { text-decoration: underline; }
+details { margin-bottom: 1em; }
+summary { cursor: pointer; }
+[data-math] { max-width: 100%; overflow-x: auto; }
+[data-math="inline"] { display: inline-block; vertical-align: middle; }
+[data-math="block"] { margin-block: 1em; }
 p, pre, blockquote, ul, ol, table { margin: 0 0 1rem; }
 ol, ul { padding-left: 2em; }
 li + li { margin-top: .25em; }
-input { margin: 0; accent-color: ${palettes[theme].accent}; }
 th, td { text-align: left; }
 :not(pre) > code { padding: .2em .4em; border-radius: .3em; white-space: break-spaces; }
-${rules.join('\n')}
 @media print {
-  body { background: white; font-size: 11pt; }
+  ${theme === 'github-dark' ? paletteCss('github-light') : ''}
+  body { background: white; font: 11pt/1.75 Arial, "STHeiti", "Microsoft YaHei", sans-serif; }
   .tiptap { padding: 0; max-width: none; }
-  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
-  img, tr { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6, nav strong { break-after: avoid; }
+  thead { display: table-header-group; }
+  img, tr, thead { break-inside: avoid; }
+  pre { break-inside: auto; orphans: 2; widows: 2; box-decoration-break: clone; }
 }
 `;
 }

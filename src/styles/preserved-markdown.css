@@ -1,0 +1,68 @@
+.tiptap [data-preserved] {
+  overflow-wrap: anywhere;
+  scroll-margin-block: 2em;
+}
+
+.tiptap details[data-preserved],
+.tiptap [data-footnote] {
+  margin: 0 0 1em;
+  padding-inline-start: 0.85em;
+  border-inline-start: 2px solid var(--lq-border);
+  color: var(--lq-text-muted);
+  font-size: 0.9em;
+}
+
+.tiptap details[data-preserved] summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.tiptap details[data-preserved] > div,
+.tiptap [data-footnote] > span {
+  white-space: pre-wrap;
+}
+
+.tiptap details[data-preserved] > div {
+  margin-top: 0.5em;
+}
+
+.tiptap details[data-preserved='details'] {
+  color: var(--lq-text);
+  font-size: inherit;
+}
+
+.tiptap [data-preserved='yaml'] > div,
+.tiptap [data-preserved='definition'] > div,
+.tiptap [data-preserved='html'] {
+  font-family: var(--lq-code-font-family);
+}
+
+.tiptap span[data-preserved='comment'] {
+  color: var(--lq-text-muted);
+  cursor: help;
+  font-size: 0.8em;
+}
+
+.tiptap span[data-preserved='comment']:focus-visible::after {
+  content: attr(title);
+  white-space: pre-wrap;
+}
+
+.tiptap sup[data-footnote-ref] {
+  vertical-align: super;
+  font-size: 0.76em;
+  line-height: 0;
+}
+
+.tiptap :is([data-footnote-ref], [data-footnote]) > a {
+  cursor: pointer;
+  padding-inline: 0.15em;
+}
+
+.tiptap [data-preserved] :is(a, summary):focus-visible,
+.tiptap span[data-preserved='comment']:focus-visible,
+.tiptap [data-preserved].ProseMirror-selectednode {
+  outline: 2px solid var(--lq-focus-ring-soft);
+  outline-offset: 2px;
+  border-radius: 2px;
+}

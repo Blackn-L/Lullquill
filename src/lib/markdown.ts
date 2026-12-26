@@ -48,6 +48,88 @@ function closesFence(line: string, fence: FenceState): boolean {
   return marker[0] === fence.char && marker.length >= fence.length;
 }
 
+export interface PreservedBlock {
+  kind: 'yaml' | 'footnote' | 'comment' | 'details';
+  raw: string;
+  label?: string;
+}
+
+/** Keep nested disclosures together, including blank lines and commented-out tags. */
+function detailsEnd(source: string): number {
+  const tags = /<!--[\s\S]*?-->|<\/?details(?=[\s>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  let depth = 0;
+  for (const match of source.matchAll(tags)) {
+    if (match[0].startsWith('<!--')) continue;
+    depth += match[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return match.index + match[0].length;
+  }
+  return -1;
+}
+
+/**
+ * Read only a candidate at the beginning of the remaining input. Both the
+ * file normalizer and the Markdown tokenizer need the same literal boundaries.
+ */
+export function preservedBlockAt(source: string, documentStart: boolean): PreservedBlock | null {
+  if (documentStart && /^\uFEFF?---[ \t]*\n/.test(source)) {
+    const close = /\n(?:---|\.\.\.)[ \t]*(?=\n|$)/.exec(source);
+    if (close) {
+      const raw = source.slice(0, close.index + close[0].length);
+      // Two thematic breaks enclosing ordinary paragraphs are still breaks.
+      const first = raw.split('\n').slice(1).find(line => line.trim() && !line.trimStart().startsWith('#'));
+      if (first && /^(?:[^\s#][^\n]*?:(?:[ \t]|$)|- |%YAML |\{.*\}$|\[.*\]$)/.test(first.trim())) {
+        return { kind: 'yaml', raw };
+      }
+    }
+  }
+
+  const note = /^ {0,3}\[\^([^\s[\]]+)\]:[^\n]*/.exec(source);
+  if (note) {
+    // Blank lines are part of the definition only before an indented continuation.
+    const continuation = /\n(?:[ \t]*\n)*(?: {2}|\t)[ \t]*\S[^\n]*/y;
+    let end = note[0].length;
+    continuation.lastIndex = end;
+    while (continuation.test(source)) end = continuation.lastIndex;
+    return { kind: 'footnote', label: note[1], raw: source.slice(0, end) };
+  }
+
+  const html = /^ {0,3}(<!--|<details(?=[\s>]))/i.exec(source);
+  if (!html) return null;
+  const comment = html[1] === '<!--';
+  const end = comment ? source.indexOf('-->', html[0].length) + 3 : detailsEnd(source);
+  if (end < html[0].length) return null;
+  const tail = /^[ \t]*(?=\n|$)/.exec(source.slice(end));
+  if (!tail) return null;
+  return { kind: comment ? 'comment' : 'details', raw: source.slice(0, end + tail[0].length) };
+}
+
+/** Offsets refer to the LF source, including all lines hidden in literal blocks. */
+function* sourceLines(source: string) {
+  let fence: FenceState | null = null;
+  let literalEnd = 0;
+  let offset = 0;
+  let index = 0;
+  for (const line of source.split('\n')) {
+    const inside = Boolean(fence) || offset < literalEnd;
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
+    } else if (!inside) {
+      fence = openFence(line);
+      if (/^ {0,3}(?:\[\^|<!--|<details\b)|^\uFEFF?---/i.test(line)) {
+        const block = preservedBlockAt(source.slice(offset), offset === 0);
+        if (block) literalEnd = offset + block.raw.length;
+      } else if (/^ {0,3}(?:\$\$|\\\[)[ \t]*$/.test(line)) {
+        const closing = line.includes('$$') ? /\n {0,3}\$\$[ \t]*(?=\n|$)/ : /\n {0,3}\\\][ \t]*(?=\n|$)/;
+        const close = closing.exec(source.slice(offset));
+        if (close) literalEnd = offset + close.index + close[0].length;
+      }
+    }
+    yield { line, index, offset, literal: inside || Boolean(fence) || offset < literalEnd };
+    offset += line.length + 1;
+    index += 1;
+  }
+}
+
 /**
  * TipTap's serializer emits `&nbsp;` for repeated empty paragraphs (and a
  * trailing-node paragraph can leave one at EOF). Outside code fences those
@@ -63,9 +145,9 @@ function isBlankOrPlaceholder(line: string): boolean {
  *
  * Rules:
  * - CRLF and lone CR become LF.
- * - Outside fenced code blocks: leading blank lines are dropped, runs of blank
+ * - Outside literal blocks: leading blank lines are dropped, runs of blank
  *   lines collapse to a single blank line, and trailing blank lines are dropped.
- * - Inside fenced code blocks: every byte is preserved — blank lines, indentation
+ * - Inside literal blocks: every byte is preserved — blank lines, indentation
  *   and trailing spaces are significant there.
  * - Non-empty output ends with exactly one LF; an empty document stays empty.
  */
@@ -79,59 +161,23 @@ export function normalizeMarkdown(input: string): string {
     return '';
   }
 
-  const lines = normalized.split('\n');
   const output: string[] = [];
-  let fence: FenceState | null = null;
   let pendingBlank = false;
-  let hasContent = false;
 
-  for (const line of lines) {
-    if (fence) {
-      output.push(line);
-      if (closesFence(line, fence)) {
-        fence = null;
-      }
+  for (const { line, literal } of sourceLines(normalized)) {
+    if (!literal && isBlankOrPlaceholder(line)) {
+      pendingBlank = output.length > 0;
       continue;
     }
 
-    const opened = openFence(line);
-    if (opened) {
-      if (pendingBlank && hasContent) {
-        output.push('');
-      }
-      pendingBlank = false;
-      hasContent = true;
-      output.push(line);
-      fence = opened;
-      continue;
-    }
-
-    if (isBlankOrPlaceholder(line)) {
-      if (hasContent) {
-        pendingBlank = true;
-      }
-      continue;
-    }
-
-    if (pendingBlank && hasContent) {
-      output.push('');
-    }
+    if (pendingBlank) output.push('');
     pendingBlank = false;
-    hasContent = true;
     output.push(line);
-  }
-
-  if (output.length === 0) {
-    return '';
   }
 
   // For an unclosed fence we still normalise the very end of the file so that
   // repeated saves stay stable; interior lines above were left untouched.
-  if (fence) {
-    while (output.length > 0 && output[output.length - 1] === '') {
-      output.pop();
-    }
-  }
+  while (output.at(-1) === '') output.pop();
 
   const result = output.join('\n');
   return result ? `${result}\n` : '';
@@ -145,6 +191,8 @@ const TABLE_DELIMITER_RE = /^ {0,3}\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[
 const TABLE_DELIMITER_LOOSE_RE = /^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)+\|?[ \t]*$/;
 
 const INLINE_MARKDOWN_PATTERNS: RegExp[] = [
+  /\[\^[^\s[\]]+\]/, // footnote
+  /<!--.*?-->/, // annotation
   /\*\*[^*\n]+\*\*/, // **bold**
   /__[^_\n]+__/, // __bold__
   /~~[^~\n]+~~/, // ~~strike~~
@@ -188,6 +236,8 @@ export function looksLikeMarkdown(text: string): boolean {
     const line = lines[i];
     if (
       /^ {0,3}#{1,6}[ \t]+\S/.test(line) ||
+      /^ {0,3}(?:<!--|<details\b|\[[^\]]+\]:[ \t]*\S)/i.test(line) ||
+      /\[\^[^\s[\]]+\]|<!--.*?-->/.test(line) ||
       /^ {0,3}>[ \t]?\S/.test(line) ||
       /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\S/.test(line) ||
       /^ {0,3}\[[ xX]\][ \t]+\S/.test(line) ||
@@ -245,26 +295,8 @@ export function looksLikeMarkdown(text: string): boolean {
  */
 export function extractSourceHeadings(source: string): SourceHeading[] {
   const headings: SourceHeading[] = [];
-  const lines = source.replace(/\r\n?/g, '\n').split('\n');
-  let fence: FenceState | null = null;
-  let offset = 0;
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (fence) {
-      if (closesFence(line, fence)) {
-        fence = null;
-      }
-      offset += line.length + 1;
-      continue;
-    }
-
-    const opened = openFence(line);
-    if (opened) {
-      fence = opened;
-      offset += line.length + 1;
-      continue;
-    }
+  for (const { line, index, offset, literal } of sourceLines(source.replace(/\r\n?/g, '\n'))) {
+    if (literal) continue;
 
     const match = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
     if (match) {
@@ -273,7 +305,6 @@ export function extractSourceHeadings(source: string): SourceHeading[] {
         headings.push({ level: match[1].length, text, line: index, pos: offset });
       }
     }
-    offset += line.length + 1;
   }
 
   return headings;

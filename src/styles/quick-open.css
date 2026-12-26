@@ -1,0 +1,142 @@
+.modal-card.modal--quick-open {
+  --lq-modal-width: 580px;
+  --quick-top: clamp(12px, 50vh - 216px, 16vh);
+  --quick-gutter: 16px;
+  /* Anchor the field even as typing or a late directory response changes
+     the list height. Only the list scrolls. */
+  top: var(--quick-top);
+  max-height: calc(100vh - var(--quick-top) - 12px);
+  max-height: calc(100dvh - var(--quick-top) - 12px);
+  transform: translateX(-50%);
+  animation-name: fade-in;
+}
+
+.quick-search {
+  position: relative;
+  flex: none;
+  padding: 16px 54px 10px var(--quick-gutter);
+}
+
+.quick-search > svg {
+  position: absolute;
+  top: 26px;
+  left: calc(var(--quick-gutter) + 11px);
+  color: var(--lq-text-muted);
+  pointer-events: none;
+}
+
+.modal--quick-open .modal-x {
+  top: 20px;
+  right: 12px;
+}
+
+.modal--quick-open .modal-body {
+  padding: 2px var(--quick-gutter) 8px;
+  max-height: min(52vh, 440px);
+  overscroll-behavior: contain;
+  scroll-padding: 8px;
+}
+
+.modal--quick-open .modal-footer {
+  min-height: 43px;
+  padding: 7px var(--quick-gutter);
+  border-top: 1px solid var(--lq-border-soft);
+}
+
+.modal--quick-open .modal-footer:empty,
+.modal--quick-open .modal-footer:has(.recent-clear:disabled:only-child) {
+  display: none;
+}
+
+.quick-keys {
+  margin-inline: 6px auto;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+}
+
+.quick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
+  border-radius: var(--lq-radius-md);
+}
+
+.quick-row:hover {
+  background: var(--lq-surface-hover-subtle);
+}
+
+.quick-row[aria-selected='true'] {
+  background: var(--lq-surface-active);
+}
+
+@media (forced-colors: active) {
+  .quick-row[aria-selected='true'] .recent-item__title {
+    text-decoration: underline;
+  }
+}
+
+.quick-row .recent-item {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.quick-row .recent-item:hover {
+  background: transparent;
+}
+
+.quick-row .recent-item__path {
+  /* Ellipsize long paths from the left to keep the parent directory visible. */
+  direction: rtl;
+}
+
+.quick-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.quick-note {
+  padding: 6px 10px;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+}
+
+.recent-remove {
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quick-row:not(:hover, :focus-within, [aria-selected='true']) .recent-remove {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .modal--quick-open .modal-x {
+    top: 12px;
+    right: 5px;
+  }
+
+  .quick-keys,
+  .modal--quick-open .modal-footer:has(.quick-keys:only-child) {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .modal-card.modal--quick-open {
+    --quick-gutter: 10px;
+  }
+
+  .quick-meta .recent-item__time {
+    display: none;
+  }
+}

@@ -8,6 +8,12 @@ import type {
 } from '../../src/bridge.ts';
 
 type EmptyArgs = Record<string, never>;
+interface VersionEntry {
+  id: string;
+  savedMs: number;
+  size: number;
+}
+
 export interface CommandArgs {
   get_startup_file: EmptyArgs;
   read_markdown_file: { path: string };
@@ -19,6 +25,9 @@ export interface CommandArgs {
   save_recovery_snapshot: { snapshot: RecoverySnapshot };
   list_recovery_snapshots: EmptyArgs;
   delete_recovery_snapshot: { id: string };
+  list_versions: { path: string };
+  read_version: { path: string; id: string };
+  clear_versions: { path: string | null };
   write_markdown_file_checked: CheckedWriteArgs;
   count_text_stats: { text: string };
   list_folder_markdown_files: { documentPath: string };
@@ -39,7 +48,7 @@ type Command = keyof CommandArgs;
 export type NativeRequest = { [K in Command]: [cmd: K, args: CommandArgs[K]] }[Command];
 type NativeCall = { [K in Command]: { cmd: K; args: CommandArgs[K] } }[Command];
 export type NativeResponse = string | number | boolean | null | MarkdownFile | FileStamp | CheckedWriteResult
-  | RecoverySnapshot[] | FolderListing | NativeSourceAnalysis | NativeTextStats;
+  | RecoverySnapshot[] | VersionEntry[] | FolderListing | NativeSourceAnalysis | NativeTextStats;
 
 export function nativeDeferred<T = void>() {
   return { ...Promise.withResolvers<T>(), claimed: false };
@@ -84,6 +93,7 @@ export class NativeDesktop {
   readonly context: BrowserContext;
   readonly files = new Map<string, string>();
   readonly recovery = new Map<string, RecoverySnapshot>();
+  readonly versions = new Map<string, Map<string, string>>();
   readonly mtimes = new Map<string, number>();
   readonly eventHandlers = new Map<string, { handler: number; id: number }>();
   clock = 1000;
@@ -147,6 +157,12 @@ export class NativeDesktop {
       ? args.overwrite || (expected !== null && expected === current.fingerprint)
       : expected === null;
     if (!mayWrite) return { status: 'conflict', current };
+    const previous = this.files.get(args.path);
+    if (previous !== undefined && previous !== args.content) {
+      const versions = this.versions.get(args.path) ?? new Map<string, string>();
+      versions.set(String(this.clock), previous);
+      this.versions.set(args.path, versions);
+    }
     this.setFile(args.path, args.content);
     return { status: 'written', path: args.path, fingerprint: this.fp(args.content) };
   }
@@ -216,6 +232,19 @@ export class NativeDesktop {
       }
       case 'delete_recovery_snapshot':
         this.recovery.delete(args.id);
+        return null;
+      case 'list_versions':
+        return Array.from(this.versions.get(args.path) ?? [], ([id, text]) => ({
+          id, savedMs: Number(id), size: Buffer.byteLength(text),
+        })).reverse();
+      case 'read_version': {
+        const text = this.versions.get(args.path)?.get(args.id);
+        if (text === undefined) throw new Error('版本不存在');
+        return text;
+      }
+      case 'clear_versions':
+        if (args.path === null) this.versions.clear();
+        else this.versions.delete(args.path);
         return null;
       case 'write_markdown_file_checked':
         return this.checkedWrite(args);
@@ -297,7 +326,7 @@ export class NativeDesktop {
   }
 
   async waitReady() {
-    await this.page.waitForSelector('.tiptap');
+    await this.page.waitForSelector('.tiptap', { state: 'attached' });
     await this.page.waitForFunction(() => window.__lullquill?.getWorkspaceState().ready === true, null, { timeout: 8000 });
     await this.sleep(160);
   }

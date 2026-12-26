@@ -99,7 +99,10 @@ export class ModalHost {
   /** Last focus outside transient menubar popups; fallback when a menu item was removed. */
   private lastStableFocus: HTMLElement | null = null;
 
-  constructor(container: HTMLElement) {
+  constructor(
+    container: HTMLElement,
+    private readonly restoreFocus: (target: HTMLElement) => void = target => target.focus({ preventScroll: true }),
+  ) {
     this.container = container;
     document.addEventListener('focusin', this.trackFocus, true);
     const attached = this.attachRenderer();
@@ -330,7 +333,7 @@ export class ModalHost {
     if (shouldRestoreFocus) {
       const target = entry.restoreTarget;
       if (target && target.isConnected) {
-        target.focus({ preventScroll: true });
+        this.restoreFocus(target);
       }
     }
   }

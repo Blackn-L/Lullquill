@@ -1,0 +1,17 @@
+button.word-stats {
+  min-width: 0;
+  height: 24px;
+  border-radius: var(--lq-radius-sm);
+  text-align: left;
+  white-space: nowrap;
+}
+
+button.word-stats:hover,
+button.word-stats:focus-visible {
+  background: var(--lq-surface-hover);
+  color: var(--lq-text);
+}
+
+button.word-stats:focus-visible {
+  outline-offset: 0;
+}

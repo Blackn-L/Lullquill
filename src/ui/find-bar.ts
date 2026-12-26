@@ -1,11 +1,14 @@
 import type { Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
+import { expandAllReplacements, expandReplacement, startRegexSearch } from '../editor/find-regex';
 import {
   clearSearchHighlights,
   findRichMatches,
   findSourceMatches,
   isUsableEditor,
+  richSearchRuns,
   setSearchHighlights,
   type FindMatch,
   type FindOptions,
@@ -27,6 +30,7 @@ type FindAction =
   | 'next'
   | 'toggle-case'
   | 'toggle-whole-word'
+  | 'toggle-regex'
   | 'toggle-replace'
   | 'close'
   | 'replace-one'
@@ -113,9 +117,8 @@ function isAppLevelShortcut(event: KeyboardEvent): boolean {
     }
   }
 
-  // Outline and focus mode are view commands even while editing a query.
-  if (shift && (code === 'KeyL' || key === 'l' || code === 'KeyF' || key === 'f')) return true;
-  return false;
+  // Outline, focus mode, quick open and reopen closed tab.
+  return shift && (['KeyL', 'KeyF', 'KeyO', 'KeyT'].includes(code) || ['l', 'f', 'o', 't'].includes(key));
 }
 
 /**
@@ -163,6 +166,7 @@ const ICON_CHEVRON_RIGHT = ['m9 5.5 6.5 6.5L9 18.5'] as const;
 const ICON_CHEVRON_UP = ['m5.5 14.5 6.5-6.5 6.5 6.5'] as const;
 const ICON_CHEVRON_DOWN = ['m5.5 9.5 6.5 6.5 6.5-6.5'] as const;
 const ICON_CLOSE = ['m6 6 12 12M18 6 6 18'] as const;
+const REPLACEMENT_TOO_LONG = '替换结果过长，请缩短替换内容或减少匹配数量';
 
 function createButton(action: FindAction, className: string): HTMLButtonElement {
   const button = document.createElement('button');
@@ -214,6 +218,15 @@ function chooseActiveIndex(matches: readonly FindMatch[], anchor: number): numbe
   return index >= 0 ? index : 0;
 }
 
+function previewValue(text: string): HTMLSpanElement {
+  const span = document.createElement('span');
+  span.className = 'find-bar__sample';
+  span.dir = 'auto';
+  const excerpt = text.length > 160 ? text.slice(0, 160) + '…' : text;
+  span.textContent = excerpt.replace(/\n/g, '↵').replace(/\t/g, '⇥');
+  return span;
+}
+
 /**
  * Replace one rich-text match while preserving marks, following the same
  * inheritance rules as ProseMirror's own `insertText`/typing:
@@ -233,6 +246,8 @@ function replaceRichMatch(
   match: FindMatch,
   replacement: string,
 ): Transaction {
+  // A regex identity replacement such as $& must preserve mixed inline marks.
+  if (match.captures?.[0] === replacement) return tr;
   if (replacement.length === 0) return tr.delete(match.from, match.to);
   const $from = tr.doc.resolve(match.from);
   const $to = tr.doc.resolve(match.to);
@@ -247,7 +262,7 @@ export interface RevealScrollMetrics {
   readonly viewportHeight: number;
   readonly currentScrollTop: number;
   readonly maxScrollTop: number;
-  /** Match box relative to the textarea's visible content viewport. */
+  /** Match box relative to the editor's visible content viewport. */
   readonly top: number;
   readonly bottom: number;
 }
@@ -293,6 +308,8 @@ export class FindReplaceController implements FindBarWindowParticipant {
   private readonly nextBtn: HTMLButtonElement;
   private readonly caseBtn: HTMLButtonElement;
   private readonly wholeWordBtn: HTMLButtonElement;
+  private readonly regexBtn: HTMLButtonElement;
+  private readonly feedback: HTMLDivElement;
   private readonly closeBtn: HTMLButtonElement;
   private readonly replaceOneBtn: HTMLButtonElement;
   private readonly replaceAllBtn: HTMLButtonElement;
@@ -302,12 +319,15 @@ export class FindReplaceController implements FindBarWindowParticipant {
   private replaceVisible = false;
   private caseSensitive = false;
   private wholeWord = false;
+  private regex = false;
+  private cancelSearch: (() => void) | null = null;
+  private searchError = '';
 
   private matches: FindMatch[] = [];
   private activeIndex = -1;
   private activeMode: FindMode | null = null;
   /** Identity of the ProseMirror doc the current matches were computed for. */
-  private richDoc: object | null = null;
+  private richDoc: ProseMirrorNode | null = null;
   /** Raw textarea value the current source matches were computed for. */
   private sourceSnapshot: string | null = null;
   /** True while the textarea selection is the active-match highlight we set. */
@@ -377,6 +397,12 @@ export class FindReplaceController implements FindBarWindowParticipant {
     this.wholeWordBtn.setAttribute('title', '全词匹配');
     this.wholeWordBtn.setAttribute('aria-pressed', 'false');
 
+    this.regexBtn = createButton('toggle-regex', 'find-bar__toggle find-bar__toggle--regex');
+    this.regexBtn.textContent = '.*';
+    this.regexBtn.setAttribute('aria-label', '正则表达式');
+    this.regexBtn.setAttribute('aria-keyshortcuts', 'Alt+R');
+    this.regexBtn.title = `正则表达式 (${formatShortcut('Alt+R')})`;
+
     this.closeBtn = createButton('close', 'find-bar__icon-btn');
     this.closeBtn.setAttribute('aria-label', '关闭查找');
     this.closeBtn.setAttribute('title', '关闭 (Esc)');
@@ -390,6 +416,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
       this.nextBtn,
       this.caseBtn,
       this.wholeWordBtn,
+      this.regexBtn,
       this.closeBtn,
     );
 
@@ -412,7 +439,13 @@ export class FindReplaceController implements FindBarWindowParticipant {
 
     this.replaceRow.append(this.replaceInput, this.replaceOneBtn, this.replaceAllBtn);
 
-    this.root.append(queryRow, this.replaceRow);
+    this.feedback = document.createElement('div');
+    this.feedback.id = 'find-feedback';
+    this.feedback.className = 'find-bar__feedback';
+    this.feedback.setAttribute('role', 'status');
+    this.queryInput.setAttribute('aria-describedby', this.feedback.id);
+    this.replaceInput.setAttribute('aria-describedby', this.feedback.id);
+    this.root.append(queryRow, this.replaceRow, this.feedback);
 
     const host = options.mount ?? (typeof document !== 'undefined' ? document.body : null);
     if (host) host.appendChild(this.root);
@@ -421,6 +454,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     this.root.addEventListener('click', this.handleRootClick);
     this.root.addEventListener('mousedown', this.handleRootMouseDown);
     this.queryInput.addEventListener('input', this.handleQueryInput);
+    this.replaceInput.addEventListener('input', this.updatePreview);
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', this.handleViewportResize);
     }
@@ -485,6 +519,8 @@ export class FindReplaceController implements FindBarWindowParticipant {
 
     const selected = this.captureSelectionText();
     if (selected !== null) {
+      // A selection is verbatim text, even if the previous search used regex.
+      this.regex = false;
       this.queryInput.value = selected;
     }
 
@@ -500,6 +536,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     if (!this.openState) return;
 
     this.openState = false;
+    this.resetSearch();
     this.matches = [];
     this.activeIndex = -1;
     this.activeMode = null;
@@ -517,7 +554,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const previous = this.previousFocus;
     this.previousFocus = null;
     if (restoreFocus) {
-      this.restoreFocusTo(previous);
+      this.restoreFocusTo(previous, editor);
     }
   }
 
@@ -567,6 +604,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
 
     const textarea = this.resolveTextarea();
     if (!textarea) {
+      this.resetSearch();
       this.matches = [];
       this.activeIndex = -1;
       this.sourceSnapshot = null;
@@ -664,7 +702,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
   }
 
   /**
-   * Replace the active match with the literal replacement string. Returns true
+   * Replace the active match using the previewed replacement. Returns true
    * when an edit was made. After replacement the active match follows the next
    * remaining occurrence at/after the edit end (wrapping when necessary).
    */
@@ -674,14 +712,14 @@ export class FindReplaceController implements FindBarWindowParticipant {
 
     const mode = this.activeMode ?? this.resolveMode();
     if (!mode) return false;
-    const replacement = this.replaceInput.value;
-
     if (mode === 'wysiwyg') {
       const editor = this.resolveEditor();
       if (!editor) return false;
       this.ensureRichFresh(editor);
       const match = this.matches[this.activeIndex];
       if (!match) return false;
+      const replacement = expandReplacement(match, this.replaceInput.value);
+      if (replacement === null) return false;
 
       try {
         let tr = editor.state.tr;
@@ -706,6 +744,8 @@ export class FindReplaceController implements FindBarWindowParticipant {
     this.ensureSourceFresh(textarea);
     const match = this.matches[this.activeIndex];
     if (!match) return false;
+    const replacement = expandReplacement(match, this.replaceInput.value);
+    if (replacement === null) return false;
 
     // Native editing pipeline (execCommand insertText on a focused textarea)
     // keeps this replacement as its own undo step and preserves earlier typing
@@ -747,12 +787,13 @@ export class FindReplaceController implements FindBarWindowParticipant {
 
     const mode = this.activeMode ?? this.resolveMode();
     if (!mode) return 0;
-    const replacement = this.replaceInput.value;
+    if (this.cancelSearch || this.searchError) return 0;
 
     if (mode === 'wysiwyg') {
       const editor = this.resolveEditor();
       if (!editor) return 0;
       this.ensureRichFresh(editor);
+      if (this.cancelSearch) return 0;
       const targets = this.matches.slice();
       const count = targets.length;
       if (count === 0) {
@@ -760,12 +801,17 @@ export class FindReplaceController implements FindBarWindowParticipant {
         return 0;
       }
 
+      const replacements = expandAllReplacements(targets, this.replaceInput.value);
+      if (!replacements) {
+        this.emitToast(REPLACEMENT_TOO_LONG);
+        return 0;
+      }
       try {
         let tr = editor.state.tr;
         // Right-to-left: each replacement changes length only after earlier
         // positions, so the remaining (left) ranges stay valid.
         for (let index = count - 1; index >= 0; index -= 1) {
-          tr = replaceRichMatch(tr, editor, targets[index], replacement);
+          tr = replaceRichMatch(tr, editor, targets[index], replacements[index]);
         }
         tr = closeHistory(tr);
         this.internalEditorUpdate = true;
@@ -786,6 +832,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const textarea = this.resolveTextarea();
     if (!textarea) return 0;
     this.ensureSourceFresh(textarea);
+    if (this.cancelSearch) return 0;
     const targets = this.matches.slice();
     const count = targets.length;
     if (count === 0) {
@@ -793,11 +840,16 @@ export class FindReplaceController implements FindBarWindowParticipant {
       return 0;
     }
 
+    const replacements = expandAllReplacements(targets, this.replaceInput.value);
+    if (!replacements) {
+      this.emitToast(REPLACEMENT_TOO_LONG);
+      return 0;
+    }
     const oldValue = textarea.value;
     let nextValue = '';
     let cursor = 0;
-    for (const match of targets) {
-      nextValue += oldValue.slice(cursor, match.from) + replacement;
+    for (const [index, match] of targets.entries()) {
+      nextValue += oldValue.slice(cursor, match.from) + replacements[index];
       cursor = match.to;
     }
     nextValue += oldValue.slice(cursor);
@@ -836,6 +888,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     this.root.removeEventListener('click', this.handleRootClick);
     this.root.removeEventListener('mousedown', this.handleRootMouseDown);
     this.queryInput.removeEventListener('input', this.handleQueryInput);
+    this.replaceInput.removeEventListener('input', this.updatePreview);
     if (typeof window !== 'undefined') {
       window.removeEventListener('resize', this.handleViewportResize);
     }
@@ -911,6 +964,15 @@ export class FindReplaceController implements FindBarWindowParticipant {
     // handlers. The window-level guard above stops capture listeners.
     event.stopPropagation();
 
+    if (
+      event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      (event.code === 'KeyR' || event.key.toLowerCase() === 'r')
+    ) {
+      event.preventDefault();
+      if (!event.repeat) this.toggleRegex();
+      return;
+    }
+
     if (event.key === 'Escape') {
       event.preventDefault();
       this.close(true);
@@ -978,6 +1040,9 @@ export class FindReplaceController implements FindBarWindowParticipant {
       case 'toggle-whole-word':
         this.toggleWholeWord();
         break;
+      case 'toggle-regex':
+        this.toggleRegex();
+        break;
       case 'toggle-replace':
         this.setReplaceVisible(!this.replaceVisible, !this.replaceVisible);
         break;
@@ -1040,6 +1105,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const changed = this.replaceVisible !== visible;
     this.replaceVisible = visible;
     this.syncReplaceUi();
+    this.updatePreview();
     if (!changed) {
       if (visible && focusField) this.focusReplace();
       return;
@@ -1061,8 +1127,8 @@ export class FindReplaceController implements FindBarWindowParticipant {
     }
   }
 
-  private restoreFocusTo(previous: HTMLElement | null): void {
-    if (previous && previous.isConnected) {
+  private restoreFocusTo(previous: HTMLElement | null, editor: Editor | null): void {
+    if (previous?.isConnected && previous !== editor?.view.dom) {
       try {
         previous.focus({ preventScroll: true });
         if (document.activeElement === previous) return;
@@ -1088,21 +1154,12 @@ export class FindReplaceController implements FindBarWindowParticipant {
       return;
     }
 
-    if (mode === 'wysiwyg') {
-      const editor = this.resolveEditor();
-      if (editor) {
-        try {
-          editor.commands.focus();
-        } catch {
-          // Fall through to focusing the contenteditable element directly.
-        }
-        try {
-          if (document.activeElement !== editor.view.dom) {
-            editor.view.dom.focus({ preventScroll: true });
-          }
-        } catch {
-          // No focusable target; closing still succeeds.
-        }
+    if (mode === 'wysiwyg' && editor) {
+      try {
+        // Let ProseMirror restore its selection without revealing a distant caret.
+        editor.view.focus();
+      } catch {
+        // No focusable target; closing still succeeds.
       }
     }
   }
@@ -1212,102 +1269,87 @@ export class FindReplaceController implements FindBarWindowParticipant {
   // Search + rendering
   // -------------------------------------------------------------------------
 
+  private resetSearch(): void {
+    this.cancelSearch?.();
+    this.cancelSearch = null;
+    this.searchError = '';
+  }
+
   private recompute(
     anchor: number,
     options: { scroll?: boolean; selectSource?: boolean } = {},
   ): void {
-    const previousMode = this.activeMode;
-    const previousOwned = this.sourceSelectionSynced;
-    const previousActive =
-      previousMode === 'source' && this.activeIndex >= 0
-        ? (this.matches[this.activeIndex] ?? null)
-        : null;
-
+    this.resetSearch();
+    const previous = this.sourceSelectionSynced ? this.matches[this.activeIndex] : null;
     const mode = this.resolveMode();
     const query = this.queryInput.value;
+    const editor = mode === 'wysiwyg' ? this.resolveEditor() : null;
+    const doc = editor?.state.doc;
+    const textarea = mode === 'source' ? this.resolveTextarea() : null;
+    const source = textarea?.value;
+
     this.activeMode = mode;
+    this.richDoc = doc ?? null;
+    this.sourceSnapshot = source ?? null;
+    this.sourceSelectionSynced = false;
 
-    if (!mode || query.length === 0) {
-      this.matches = [];
-      this.activeIndex = -1;
-      this.richDoc = null;
-      this.sourceSnapshot = null;
-      this.sourceSelectionSynced = false;
-
-      const editor = this.resolveEditor();
-      if (editor) clearSearchHighlights(editor);
-
-      if (mode === 'source' && options.selectSource !== false && previousOwned && previousActive) {
-        const textarea = this.resolveTextarea();
-        if (textarea) this.collapseOwnedSourceSelection(textarea, previousActive);
-      }
-
-      this.hideSourceOverlay();
+    const render = (found: FindMatch[], selectSource = options.selectSource !== false): void => {
+      this.matches = found;
+      this.activeIndex = chooseActiveIndex(found, anchor);
       this.updateUi();
+      if (editor) {
+        this.hideSourceOverlay();
+        setSearchHighlights(editor, found, this.activeIndex);
+        if (options.scroll && found.length) this.scrollRichMatchIntoView(editor);
+      } else if (textarea) {
+        if (selectSource) {
+          if (found.length) this.applySourceSelection(textarea, this.activeIndex);
+          else if (previous) this.collapseOwnedSourceSelection(textarea, previous);
+        }
+        // Paint first so scrolling measures the wrapped line in the mirror.
+        this.renderSourceOverlay(textarea);
+        if (selectSource && options.scroll && found.length) this.scrollSourceMatchIntoView(textarea, this.activeIndex);
+      } else {
+        this.hideSourceOverlay();
+      }
+    };
+
+    if (!mode || !query || (!doc && source === undefined)) {
+      render([]);
+      return;
+    }
+    if (!this.regex) {
+      render(doc
+        ? findRichMatches(doc, query, this.findOptions())
+        : findSourceMatches(source ?? '', query, this.findOptions()));
       return;
     }
 
-    if (mode === 'wysiwyg') {
-      this.sourceSelectionSynced = false;
-      this.hideSourceOverlay();
-      const editor = this.resolveEditor();
-      if (!editor) {
-        this.matches = [];
-        this.activeIndex = -1;
-        this.richDoc = null;
-        this.sourceSnapshot = null;
+    const runs = doc ? richSearchRuns(doc) : [{ from: 0, text: source ?? '' }];
+    this.cancelSearch = startRegexSearch({ runs, query, ...this.findOptions() }, result => {
+      this.cancelSearch = null;
+      // A remount or a programmatic edit can precede its input notification.
+      if (
+        mode !== this.resolveMode() || query !== this.queryInput.value ||
+        (editor && (editor !== this.resolveEditor() || doc !== editor.state.doc)) ||
+        (textarea && (textarea !== this.resolveTextarea() || source !== textarea.value))
+      ) {
+        this.recompute(this.currentAnchor(this.resolveMode()), { selectSource: false });
+        return;
+      }
+      if ('error' in result) {
+        this.searchError = result.error;
         this.updateUi();
         return;
       }
-
-      const found = findRichMatches(editor.state.doc, query, this.findOptions());
-      this.matches = found;
-      this.activeIndex = chooseActiveIndex(found, anchor);
-      this.richDoc = editor.state.doc;
-      this.sourceSnapshot = null;
-
-      setSearchHighlights(editor, found, this.activeIndex);
-      if (options.scroll === true && this.activeIndex >= 0) {
-        this.scrollRichMatchIntoView(editor);
-      }
-      this.updateUi();
-      return;
-    }
-
-    // Source mode: indices refer to the raw textarea value, untouched.
-    this.richDoc = null;
-    const textarea = this.resolveTextarea();
-    if (!textarea) {
-      this.matches = [];
-      this.activeIndex = -1;
-      this.sourceSnapshot = null;
-      this.sourceSelectionSynced = false;
-      this.hideSourceOverlay();
-      this.updateUi();
-      return;
-    }
-
-    const found = findSourceMatches(textarea.value, query, this.findOptions());
-    this.matches = found;
-    this.activeIndex = chooseActiveIndex(found, anchor);
-    this.sourceSnapshot = textarea.value;
-    this.sourceSelectionSynced = false;
-
-    if (found.length > 0 && this.activeIndex >= 0) {
-      if (options.selectSource !== false) {
-        this.applySourceSelection(textarea, this.activeIndex);
-      }
-    } else if (options.selectSource !== false && previousOwned && previousActive) {
-      this.collapseOwnedSourceSelection(textarea, previousActive);
-    }
-
-    // Paint first so the reveal-scroll can measure the active highlight's real
-    // wrapped line box in the mirror rather than guessing from newline count.
-    this.renderSourceOverlay(textarea);
-    if (options.scroll === true && found.length > 0 && this.activeIndex >= 0) {
-      this.scrollSourceMatchIntoView(textarea, this.activeIndex);
-    }
-    this.updateUi();
+      // Respect a caret the user moved while waiting for the worker.
+      const caretMoved = textarea && (textarea.selectionStart !== start || textarea.selectionEnd !== end);
+      render(result.matches, options.selectSource !== false && !caretMoved);
+    });
+    // Disable replacement and remove stale decorations for the entire job.
+    render([]);
+    const start = textarea?.selectionStart;
+    const end = textarea?.selectionEnd;
   }
 
   private ensureRichFresh(editor: Editor): void {
@@ -1333,8 +1375,18 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const hasActive = total > 0 && this.activeIndex >= 0 && this.activeIndex < total;
     this.caseBtn.setAttribute('aria-pressed', String(this.caseSensitive));
     this.wholeWordBtn.setAttribute('aria-pressed', String(this.wholeWord));
+    this.regexBtn.setAttribute('aria-pressed', String(this.regex));
+    this.queryInput.placeholder = this.regex ? '正则表达式' : '查找';
+    this.replaceInput.placeholder = this.regex ? '替换为（$1、$2…）' : '替换为';
+    this.queryInput.setAttribute('aria-invalid', String(Boolean(this.searchError)));
 
-    if (hasActive) {
+    if (this.cancelSearch || this.searchError) {
+      const label = this.searchError || '正在查找';
+      this.countEl.textContent = this.searchError ? '—' : '…';
+      this.countEl.dataset.state = this.searchError ? 'error' : 'pending';
+      this.countEl.title = label;
+      this.countEl.setAttribute('aria-label', label);
+    } else if (hasActive) {
       this.countEl.textContent = `${this.activeIndex + 1}/${total}`;
       this.countEl.dataset.state = 'results';
       this.countEl.removeAttribute('title');
@@ -1355,8 +1407,32 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const noMatches = !hasActive;
     this.previousBtn.disabled = noMatches;
     this.nextBtn.disabled = noMatches;
-    this.replaceOneBtn.disabled = noMatches;
-    this.replaceAllBtn.disabled = noMatches;
+    this.updatePreview();
+  }
+
+  private updatePreview = (): void => {
+    const match = this.matches[this.activeIndex];
+    const preview = Boolean(match && this.replaceVisible);
+    const replacement = preview ? expandReplacement(match, this.replaceInput.value) : '';
+    const error = this.searchError || (replacement === null ? REPLACEMENT_TOO_LONG : '');
+    this.replaceOneBtn.disabled = this.replaceAllBtn.disabled = !match || Boolean(error);
+    this.feedback.hidden = !error && !preview;
+    this.feedback.dataset.state = error ? 'error' : 'preview';
+    if (error || !preview || replacement === null) {
+      this.feedback.textContent = error;
+      return;
+    }
+    const original = match.captures?.[0] ??
+      this.sourceSnapshot?.slice(match.from, match.to) ??
+      this.richDoc?.textBetween(match.from, match.to) ?? '';
+    this.feedback.replaceChildren(
+      '替换预览', previewValue(original), '→', replacement ? previewValue(replacement) : '删除',
+    );
+  };
+
+  private toggleRegex(): void {
+    this.regex = !this.regex;
+    this.recompute(this.optionAnchor(), { scroll: true, selectSource: true });
   }
 
   private toggleCase(): void {
@@ -1395,7 +1471,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     if (textarea.selectionStart !== previous.from || textarea.selectionEnd !== previous.to) {
       return;
     }
-    this.collapseSourceCaret(textarea, previous.to);
+    this.collapseSourceCaret(textarea, this.cancelSearch ? previous.from : previous.to);
   }
 
   private collapseSourceCaret(textarea: HTMLTextAreaElement, offset: number): void {
@@ -1674,9 +1750,22 @@ export class FindReplaceController implements FindBarWindowParticipant {
   private scrollRichMatchIntoView(editor: Editor): void {
     try {
       const active = editor.view.dom.querySelector<HTMLElement>('.find-match--active');
-      if (active && typeof active.scrollIntoView === 'function') {
-        active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (!active) return;
+      const pane = active.closest<HTMLElement>('.editor-pane');
+      if (pane) {
+        const rect = active.getBoundingClientRect();
+        const origin = pane.getBoundingClientRect().top;
+        const next = computeRevealScrollTop({
+          viewportHeight: pane.clientHeight,
+          currentScrollTop: pane.scrollTop,
+          maxScrollTop: pane.scrollHeight - pane.clientHeight,
+          top: rect.top - origin,
+          bottom: rect.bottom - origin,
+        });
+        if (next !== pane.scrollTop) pane.scrollTop = next;
       }
+      // Tables and code blocks can also scroll horizontally inside the pane.
+      active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     } catch {
       // Layout measurements are unavailable in some headless environments.
     }

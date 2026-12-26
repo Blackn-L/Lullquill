@@ -14,7 +14,6 @@ await section('focus-mode', async () => {
     editor.commands.setTextSelection({ from: 1, to: 5 });
   });
   await page.locator('#outline-toggle').click();
-  // The outline command focuses TipTap and reveals the caret on the next frame.
   await page.waitForSelector('.tiptap:focus');
   const before = await pane.evaluate(el => {
     el.scrollTop = el.scrollHeight;

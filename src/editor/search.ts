@@ -12,7 +12,7 @@ export interface FindOptions {
   readonly caseSensitive?: boolean;
   /**
    * Match boundaries must not be adjacent to a Unicode letter, digit or `_`
-   * (`[\p{L}\p{N}_]`). Literal queries only — never a regular expression.
+   * (`[\p{L}\p{N}_]`).
    */
   readonly wholeWord?: boolean;
 }
@@ -22,6 +22,14 @@ export interface FindMatch {
   readonly from: number;
   /** Exclusive end offset. */
   readonly to: number;
+  /** Regex-only snapshot. Index 0 holds the full match. */
+  readonly captures?: readonly (string | undefined)[];
+  readonly groups?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface SearchRun {
+  readonly from: number;
+  readonly text: string;
 }
 
 const UNICODE_WORD_CHAR = /^[\p{L}\p{N}_]$/u;
@@ -122,7 +130,7 @@ export function findSourceMatches(
 }
 
 /**
- * Find literal matches in the visible text of a ProseMirror document.
+ * Collect the searchable text of a ProseMirror document for either scanner.
  *
  * Each textblock (paragraph, heading, list item paragraph, code block, table
  * cell paragraph, …) is scanned independently. Adjacent inline text nodes are
@@ -133,15 +141,8 @@ export function findSourceMatches(
  * Returned positions are ProseMirror document positions suitable for
  * `Decoration.inline(from, to, …)` and `Transaction.replaceWith(from, to, …)`.
  */
-export function findRichMatches(
-  doc: ProseMirrorNode,
-  query: string,
-  options: FindOptions = {},
-): FindMatch[] {
-  if (!doc || !query) return [];
-
-  const matches: FindMatch[] = [];
-
+export function richSearchRuns(doc: ProseMirrorNode): SearchRun[] {
+  const runs: SearchRun[] = [];
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true;
 
@@ -150,10 +151,7 @@ export function findRichMatches(
 
     const flush = (): void => {
       if (runStart >= 0 && runText.length > 0) {
-        const local = findLiteralMatches(runText, query, options);
-        for (const match of local) {
-          matches.push({ from: runStart + match.from, to: runStart + match.to });
-        }
+        runs.push({ from: runStart, text: runText });
       }
       runStart = -1;
       runText = '';
@@ -177,6 +175,21 @@ export function findRichMatches(
     return false;
   });
 
+  return runs;
+}
+
+export function findRichMatches(
+  doc: ProseMirrorNode,
+  query: string,
+  options: FindOptions = {},
+): FindMatch[] {
+  if (!doc || !query) return [];
+  const matches: FindMatch[] = [];
+  for (const run of richSearchRuns(doc)) {
+    for (const match of findLiteralMatches(run.text, query, options)) {
+      matches.push({ from: run.from + match.from, to: run.from + match.to });
+    }
+  }
   return matches;
 }
 

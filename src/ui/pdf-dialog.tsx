@@ -16,14 +16,16 @@ import '@/styles/pdf-dialog.css';
 function PdfDialog({
   api,
   browserPreview,
+  initialToc,
   finish,
 }: {
   api: ModalApi;
   browserPreview: boolean;
+  initialToc?: boolean;
   finish: (options: PdfOptions | null) => void;
 }) {
   const systemHeader = !browserPreview && PLATFORM === 'macos';
-  const [options, setOptions] = useState<PdfOptions>(DEFAULT_PDF_OPTIONS);
+  const [options, setOptions] = useState<PdfOptions>({ ...DEFAULT_PDF_OPTIONS, toc: initialToc });
 
   function choiceRow<K extends keyof PdfOptions>(name: K, label: string, choices: [PdfOptions[K], string][]) {
     const labelId = `pdf-${name}-label`;
@@ -50,7 +52,7 @@ function PdfDialog({
     );
   }
 
-  function checkbox(name: 'pageNumbers' | 'highlight' | 'images', label: string, descriptionId?: string) {
+  function checkbox(name: 'pageNumbers' | 'highlight' | 'images' | 'toc', label: string, descriptionId?: string) {
     return (
       <label>
         <input
@@ -96,6 +98,7 @@ function PdfDialog({
                 : checkbox('pageNumbers', '显示页码')}
               {checkbox('highlight', '代码高亮')}
               {checkbox('images', '包含图片')}
+              {options.toc !== undefined && checkbox('toc', '包含目录')}
               {systemHeader && (
                 <p id="pdf-header-hint" className="field-hint">系统页眉包含应用名 Lullquill 和系统时间。</p>
               )}
@@ -115,7 +118,7 @@ function PdfDialog({
   );
 }
 
-export function openPdfDialog(host: ModalHost, browserPreview: boolean): Promise<PdfOptions | null> {
+export function openPdfDialog(host: ModalHost, browserPreview: boolean, initialToc?: boolean): Promise<PdfOptions | null> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (options: PdfOptions | null) => {
@@ -125,7 +128,7 @@ export function openPdfDialog(host: ModalHost, browserPreview: boolean): Promise
       resolve(options);
     };
 
-    host.present(api => <PdfDialog api={api} browserPreview={browserPreview} finish={finish} />, {
+    host.present(api => <PdfDialog api={api} browserPreview={browserPreview} initialToc={initialToc} finish={finish} />, {
       onDismiss: () => finish(null),
       onRuntimeError: reject,
     });
