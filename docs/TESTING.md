@@ -6,12 +6,12 @@
 
 | 层次 | 工具 / 位置 | 验证内容 | 环境 | CI 阻塞 |
 | --- | --- | --- | --- | --- |
-| 静态检查与生产构建 | `tsc --noEmit`（TypeScript 7.1.2）、Vite 8.4.5 | 严格类型、未使用变量/参数、React/Tailwind/Rust 桥类型、可打包性 | Node ≥22.12 | 是 |
-| 前端单元测试 | Vitest 5.1.2 + happy-dom 21.0.4，`tests/*.test.ts` | Markdown 规范化/粘贴/源码标题、TipTap 往返、字数、URL、修订号指纹、主题契约、平台检测/快捷键、打包配置；新增标签会话、恢复存储、磁盘冲突、桥接契约、查找替换（含真实 TipTap 高亮/替换）、图片资源与资源管理（fake gateway）、同目录选择视图模型与路径语义、关于页 GitHub 入口源码契约、NSIS 注册表写入与卸载清理断言；共 **20 文件 400 项**（标签会话、自动保存周期调度、恢复存储、磁盘冲突、桥接契约、查找替换/marks/源码撤销、图片解析/引用计划/剪贴板去重/管理器、同目录选择 `folder`、关于页 `about-github`、无障碍真实对比度与焦点/ARIA/目标契约及标签外阴影、入口 React-free 预算与懒浮层预加载断言、主题 hook、懒 Modal 错误恢复、打包配置）。 | Node ≥22.12 | 是（四平台） |
+| 静态检查与生产构建 | `tsc --noEmit` + `tsc -p tsconfig.tools.json`（TypeScript 7.1.2）、Vite 8.4.5 | 应用严格类型与工具脚本独立类型检查、React/Tailwind/Rust 桥类型、theme-init 编译、可打包性 | Node ≥22.18 | 是 |
+| 前端单元测试 | Vitest、happy-dom，`tests/*.test.ts` | 编辑器往返与输入、工作区与恢复、查找替换、图片、主题、无障碍、包体预算和打包契约 | Node.js，版本见第 2 节 | 是（四平台） |
 | Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **235 项**（新增只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
-| 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.12 | `Documentation` 工作流 |
-| 浏览器端到端 E2E | `scripts/e2e-check.mjs` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
+| 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.18 | `Documentation` 工作流 |
+| 浏览器端到端 E2E | `scripts/e2e-check.ts` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
 | 平台 Chrome / 懒加载探针 | 仓库外 Playwright 脚本，模拟 MacIntel / Linux platform 与延迟 chunk | Windows/macOS/Linux 布局、平台快捷键、原生按钮可见性、懒加载失败重试、严格 CSP | Chromium（Edge/Chrome） | 本地发布前 |
 | 多平台构建与发布 | `.github/workflows/release.yml` | NSIS+便携 zip、deb+AppImage、双架构 DMG、校验和、GitHub Release | GitHub 四个原生 runner | 标签/手动触发 |
 | 原生实机验收 | release exe、NSIS、便携 zip；macOS/Linux 物理机 | 原生对话框、启动参数、真实写盘、相对图片、安装/启动/卸载、DLL 依赖、系统 WebView | 桌面 | 发布前/实机跟进 |
@@ -21,8 +21,8 @@ happy-dom 无真实排版与原生 IPC；浏览器预览没有 Tauri 命令。Ru
 ## 2. 环境准备
 
 - Windows 10/11 x64（本机开发/实机冒烟）；CI 与发布同时覆盖 `ubuntu-22.04`、`macos-15`（arm64）与 `macos-15-intel`（x64）。
-- Node.js `^22.12.0` 或 `>=24.0.0` 与 npm（本机验证 Node 24，CI Node 22）。
-- Rust stable（本机 `rustc 1.100.1`、`x86_64-pc-windows-gnu`；CI 对应 runner 使用原生稳定工具链）。
+- Node.js `^22.18.0` 或 `>=24.0.0` 与 npm。工具脚本通过 Node 原生类型剥离运行。`npm run build` 依次执行应用和工具的严格类型检查，再运行 Vite。`scripts/test-globals.d.ts` 声明测试页面与原生桥的接口。
+- Rust stable，CI 使用各平台的原生工具链。
 - Windows 需 Microsoft Edge WebView2 Runtime；Linux 构建需 WebKitGTK 4.1、GTK3、libsoup3、librsvg、patchelf 等（见 CI apt 步骤）；macOS 使用系统 WebKit/WKWebView。
 - 浏览器测试需本机 Microsoft Edge；`playwright-core` 不下载浏览器。
 - 先构建 `dist/` 再运行 `cargo test`/`cargo run`：Tauri `generate_context!` 在编译期需要 `frontendDist`。
@@ -31,7 +31,7 @@ happy-dom 无真实排版与原生 IPC；浏览器预览没有 Tauri 命令。Ru
 
 ```powershell
 npm ci                 # 按锁文件安装根前端依赖
-npm run build          # tsc --noEmit + vite build → dist/
+npm run build          # 应用与工具类型检查，Vite 生成 dist/
 npm test               # Vitest 单次
 npm run test:watch     # Vitest 监听
 
@@ -40,14 +40,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
 npm run dev            # 终端 1：http://127.0.0.1:1420/
-node scripts/e2e-check.mjs   # 终端 2：全量 E2E
+node scripts/e2e-check.ts   # 终端 2：全量 E2E
 
 npm ci --prefix docs && npm run build --prefix docs   # 文档站点
 npm run preview --prefix docs -- --port 4174          # 本地检查构建结果
 npm run tauri build -- --bundles nsis                 # Windows release + NSIS
 ```
 
-Rust 测试使用系统临时目录唯一子目录并在 Drop 时清理，不依赖固定盘符或网络。`node scripts/e2e-check.mjs` 可用 `LULLQUILL_URL`、`EDGE_PATH` 覆盖默认值。
+Rust 测试使用临时目录并在 `Drop` 时清理。`LULLQUILL_URL` 和 `EDGE_PATH` 可覆盖测试地址和 Edge 路径。并行运行时可通过 `LULLQUILL_SCREENSHOTS` 指定独立输出目录。
 
 ## 4. 前端单元测试
 
@@ -95,11 +95,25 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `tests/about-github.test.ts`：关于页 GitHub 仓库链接常量与 `package.json` homepage 一致、安全 `rel`/可访问名称/Star 文案、仅桌面经 `openExternal` 且无 `window.open`/新窗口回退、≥40px 语义令牌目标与 `focus-visible` 轮廓。
 - `tests/theme.test.ts`、`tests/accessibility.test.ts`、`tests/bundle-budget.test.ts`、`tests/bridge-contract.test.ts` 的 v0.1.3 扩展：三主题 `--lq-shadow-tab` 令牌值；静止活动标签只带外阴影无 accent 内阴影、焦点为画布隔层 + 实色焦点环、视口 3px 出血与 38px 栏高；`folder-menu.tsx` 保持在懒加载模块清单；`list_folder_markdown_files` 参数/结果与拒绝错误透传。
 
+### 编辑器与工作区回归
+
+- `tests/editor-clean-baseline.test.ts`（7 项）：真实 TipTap 与 TrailingNode 下，末尾为非段落块的文档加载时先稳定尾随空段落且不产生更新事务，聚焦与仅选区事务保持干净；以段落结尾的文档不受影响。真实键入立即变脏，撤销回到加载基线且不会撤销规范化，真实 Enter 仍保持脏；保存后以已编辑内容重建基线，后续编辑再变脏并可撤销回已保存状态。解析基线与源码模式重挂载都和实际编辑器对齐，尾随段落稳定处理幂等且不掩盖对前文块的真实修改。
+- `tests/task-marker.test.ts`（8 项）：经共享辅助通过 TipTap 真实 `handleTextInput` 与 Enter keymap 驱动，普通列表退出后输入 `- [ ] ` 只转换新项、旧项仍为无复选框的普通列表，Enter 继续任务列表；已有普通列表中间项转换只改当前项并保留两侧同级与嵌套子项；有序列表拆分两侧保留原编号与自定义起始编号；任务项内嵌普通列表只改当前项、普通列表内嵌任务只切换该任务而不重写外层列表。既有从空段用 `- [ ] `、`[x] `、`1. [x] ` 创建任务，以及在已完成任务项内输入 `[ ] ` 只切换当前项的行为保持。
+- `tests/task-marker-roundtrip.test.ts`（16 项）：真实 TipTap 中把转换后的实时文档序列化，在全新编辑器重新解析并比对完整节点树、类型、属性、文本与 marks，确认再次序列化字节稳定，且实时保存基线与解析 Markdown 基线两套 `RevisionTracker` 都认为往返干净。覆盖：嵌套十进制有序列表（含 `start=3`、首项/中间项/末项转换）与 bullet/task/自定义起点及更深父级下的拆分往返；字母列表尾部转换后保持字母类型并续到下一个字母编号，不会把属性误写成罗马数字 100，歧义单后缀（`c./d.`、`C./D.`、`L./M.`）与双字母字母表仍正确，同时既有数字/字母/真正的罗马列表保持稳定；把普通项转为任务后与前后相邻任务列表规范合并为可往返形态，保留所有勾选组合、顺序与光标；转换后的光标停留在真正匹配标记的段落（非首段、项内引用段落、嵌套普通项、首段为空时的第二段，以及同时与相邻任务列表合并的情况）；一次转换吸收前后及两侧任意多个连续相邻任务列表（含可达的段落 + 两个后续任务列表流程，以及嵌套在任务项/普通列表项内的情况），保持顺序、完成状态与光标位置。
+- `tests/ordered-list-markdown-regression.test.ts` 对照 TipTap 默认解析，验证独立罗马数字续写、任务拆分前后的字母与罗马序号、嵌套列表、空行、围栏和手写缩进。
+- `tests/markdown-parser-performance.test.ts` 通过完整的 Markdown 解析入口检查段落、标题和表格是否反复切分剩余全文，并核对嵌套任务项与含管道符的表格。
+- `tests/close-active.test.ts`（8 项）：`pickActiveTabAfterClose`（3 项）——原活动标签仍存在时返回它；原活动标签已消失时回退到剩余标签中的第一个；空工作区返回 `null` 而不抛错。`normalizeSourceViewRange`（3 项）——合法光标、选区方向与滚动保持不变；文本规范化或放弃后被截短时把选区两端夹取到有效范围；对反向、负数、小数、非有限偏移做安全归一化并把无效滚动归零。`clampSourceScrollTop`（2 项）——按真实排版最大滚动值夹取；布局不可用或无效时不把真实偏移清成 0，同时将负数与非有限值归零。完整的退出询问、持久化、重启及源码视图/原始草稿恢复由下方 E2E 覆盖。
+- `tests/menubar.test.ts`（6 项）：菜单栏指针与键盘交互——从“文件”悬停切到“编辑”后点击“编辑”保持打开且焦点在菜单内；点击自己按钮打开的菜单可在第二次点击收起；来回悬停会提升当前菜单并在键盘聚焦时跳过禁用项；仅悬停仍会切换菜单且 Esc 可关闭；键盘激活与方向键切换正常；悬停切换后的菜单在外部 pointerdown、窗口失焦与 resize 时关闭。
+- `tests/tab-wheel.test.ts`（17 项）：`normalizeTabWheelDelta` 对像素增量原样返回，行/页增量按合理行高或可见视口宽度换算，零值、非有限值、不支持或溢出输入返回正零；`installTabWheelScroll` 以非 passive 监听器接管标签上的纵向滚轮并转换为 `scrollLeft`，支持非零起点与像素/行/页模式，在两端夹取且不写入 `NaN`/无穷大，非溢出时不拦截；横向主导或斜向意图留给浏览器，纵向主导且带少量 `deltaX` 抖动的触控板滚动仍映射；不劫持 Shift+滚轮与 Ctrl/Meta/Alt 组合键，不处理已被其他处理器 `preventDefault` 的事件；销毁时精确移除监听、可幂等重复销毁并重新安装，多个并发安装不重复滚动。
+- `tests/recovery-preview.test.ts`（25 项）：针对纯模块 `src/lib/recovery-preview.ts` 的 `formatRecoveryPreview`。Markdown 内嵌图片：短 PNG `data:image` 保持 alt 并变为 `![alt](内嵌图片)`；SVG、JPEG 及带参数/任意大小写的 `data:image`、尖括号目标、可选 Markdown 标题均正确折叠；空 alt 使用回退标签 `图片`；巨大 base64 不进入预览且保留上下文，先清洗再截断以免后续正文被 base64 挤出；同一草稿多个内嵌图片各自处理。原始 HTML：`<img>` 的 `data:image` 改写为可读占位，覆盖单引号、乱序/无引号/自闭合/大写属性，引号内 `>` 不提前截断；普通远程 HTML 图片保持原样；Markdown 图片语法之外的残留 data-image URI 走兜底占位。普通草稿：保留普通正文与 Markdown 格式，连续空格/Tab/换行折叠为单空格并去首尾，空/仅空白/null/undefined 返回空字符串，不修改也不存储原草稿；恰为 160 字符不加省略号，超长才追加 `…`，中文按单字符计数，按 Unicode 码点截断不拆 emoji 代理对，切点暴露的尾随空白被去除，长普通草稿截为 160 字符加省略号。硬化回归（4 项）：解码 HTML 十进制/十六进制数字字符引用与常用命名实体后再判断 `<img>` 的 `src` 是否内嵌 `data:image`（覆盖 `&#100;`、`&#x64;`、`&colon;` 等），远程图片与非图片普通文本即使含 `&` 实体也保持不变；对恶意未闭合 Markdown/HTML 片段做线性时间格式化，不抛错、不泄漏也不陷入平方级重扫；连续大量完整内嵌图片同样线性处理。实现改为线性扫描后，25 项测试合计耗时约 406 ms，其中 3 组恶意输入性能断言上限为 1500 ms、实测合计约 24 ms（旧实现最大恶意样例曾为秒级）；这些数字仅为本次回归观察，不构成性能承诺。
+- `tests/welcome-tab.test.ts`（8 项）：针对纯模块 `src/lib/welcome-tab.ts` 的 `isPristineWelcomeTab`。接受仍与基线一致的填充欢迎占位、也接受等待启动文件检查的空白桌面占位；首次真实编辑即使草稿快照尚未刷新也立即拒绝，实时草稿与记录草稿不同、输入后再撤销导致占位不再 ephemeral、脏或强制脏、基线/草稿不一致均拒绝；普通非欢迎的空白未命名标签、被重命名或绑定文件的标签一律拒绝，确保只有真正未改动的首次欢迎占位可被原地复用。
+- `tests/helpers/tiptap-input.ts`（辅助，不是测试文件，不计入文件数）：提供 `typeText`（逐字符经 TipTap `handleTextInput` 让输入规则按优先级真实执行）、`pressEnter`（走真实 Enter keymap）与 `placeCaretInParagraph`（按段落文本定位光标），供 `task-marker`、`task-marker-roundtrip`、`ordered-list-markdown-regression` 等回归测试驱动真实输入规则与光标位置。
+
 这些测试在 happy-dom 或真实 TipTap（仍在 DOM 仿真）中运行；不启动真实 Tauri 窗口或原生文件对话框。
 
 ## 5. Rust 单元测试
 
-当前 Windows **235 passed**（`cargo test --locked --offline`；v0.1.3 在本机复验）：
+下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
 
 | 模块 | 数量 | 覆盖点 |
 | --- | --- | --- |
@@ -125,21 +139,29 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 
 ## 6. 浏览器 E2E
 
-`scripts/e2e-check.mjs` 驱动本机 Edge 真实键鼠，当前 **39 个场景组、2027 项通过、0 失败、无控制台错误（`NO_CONSOLE_ERRORS`）、exit 0**（v0.1.3 同一提交全量复验，不沿用旧版 38 组 1830 项）：
+运行 `node scripts/e2e-check.ts` 启动本机 Edge。入口按顺序加载 `scripts/e2e/` 下的场景，保留共享浏览器会话。传入场景名子串可单独复现问题。
 
-- 原 16 组：`initial-layout`、`outline`、`source-mode`、`menus-and-dialogs`、`dirty-and-confirm`、`input-rules`、`paste-markdown`、`task-marker-in-existing-task`、`task-checkbox`、`links-and-images`、`formatting-and-table-toolbar`、`nested-list-styles`、`shortcuts-commands-and-source-outline`、`shortcuts-misc`、`responsive-screens`、`themes-and-narrow`。
-- 工作区/可靠性：`tabs-and-session`、`recent-files-dialog`、`recovery-drafts`、`autosave-max-interval`、`desktop-startup-race`、`desktop-saveas-conflict-bind`、`desktop-overwrite-recreate-race`、`desktop-modal-cancel-settle`。
-- 查找/图片：`find-replace-rich`、`find-replace-source`、`find-replace-tabs-recovery`、`find-replace-rich-marks`、`find-replace-source-undo`、`find-replace-source-soft-wrap-scroll`、`find-replace-shortcuts`、`image-manager-smoke`。
-- 无障碍/响应式/性能回归：`find-link-hit-contrast`（链接内普通命中显式 ink，light/dark/paper 12.13/11.65/10.51:1；active 8.37/8.23/7.31:1，链接外正文保持链接色）、`accessibility-regressions`（三主题真实 Ctrl+K/Tab 按钮实心 focus 轮廓、主题 Radix menu 仅聚焦行有轮廓且 ArrowDown 焦点移动、active/inactive tab、原生菜单/任务 checkbox、查找普通/active/muted 对比度、未激活关闭图标与 dirty 点、源码按下态、语法注释）、`narrow-reflow-and-targets`（三主题 × 390/383/382/381/360/320，多主题/源码/查找各控件与正文 rect 均在屏内、目标 ≥24、无重叠；含 381/382 紧凑边界与 320 折叠查找）、`outline-composited-animation`（滑入/滑出、inert、点击定位、无宽度布局动画）、`tab-new-button-native`（真实鼠标/键盘 `+` 对脏/已打开/空标签行为）、`tab-overflow-reveal-native`（7 标签溢出右端首次变脏、close 命中与 resize 自动 reveal）。v0.1.3 在 `accessibility-regressions` 中扩展三主题静止活动标签外阴影（非 inset）、两层实色键盘焦点环、脏点对比度断言；新增单元文件 `tests/accessibility.test.ts`（对比度/焦点规则/ARIA/响应式契约）、`bundle-budget.test.ts`（静态入口无 React，主题菜单/同目录菜单等懒模块清单）、`theme-hook.test.ts`、`modal-runtime-lazy.test.ts`、`folder.test.ts`、`about-github.test.ts`。
-- 同目录快速选择（`folder-menu`，v0.1.3 新增）：通过 `createNativeDesktop` 替身验证未保存欢迎页只显示保存后启用指引且不调用 `list_folder_markdown_files`；保存后入口按当前文件夹命名并带 `aria-label`；头部显示文件夹名/完整路径/“N 篇”（含 `0 篇` 空目录说明）；只列活动文档同文件夹的 `md/MD/markdown/txt` 普通文件并过滤其他目录与非 Markdown；当前活动/干净未激活/已打开未保存（含非活动脏标签）的中性高亮、✓ 与琥珀色圆点及其对比度；鼠标点击已打开条目只聚焦原标签不重复、点击关闭条目新建干净标签、点击当前行无副作用；键盘 Enter/Space/方向键打开、方向键移动实色焦点环、Esc 归还焦点；390/320px 图标触发为 28×28、无横向溢出、菜单在视口内；加载状态、重开重新取数、陈旧响应不覆盖新请求、原生错误内联 `role="alert"` 且保留标题、错误后重开恢复、空目录状态。
+```powershell
+node scripts/e2e-check.ts session-race-
+node scripts/e2e-check.ts desktop-close
+node scripts/e2e-check.ts folder-menu
+```
 
-覆盖重点：在原有主题/菜单/焦点/任务/表格/源码/响应式验证上，新增真实键入后源码替换逐次 Ctrl+Z/Ctrl+Y 与更早键入历史、replace-all 一步撤销、富文本粗体/链接/行内代码 marks 保留、长无换行段落的视觉滚动、查找栏快捷键隔离；标签切换/关闭/重启与恢复草稿合并、持续输入最大间隔快照；另存为竞态中只覆盖/重载目标 B、强制覆盖遇外部删除重新询问；系统关闭取消挂起模态后 Promise/保存任务清理、再次保存和恢复继续；原生图片管理未保存提示等。
+| 入口或场景 | 检查重点 |
+| --- | --- |
+| `browser.ts`、`harness.ts` | 浏览器配置、页面辅助函数、平台快捷键、场景过滤、断言和报告 |
+| `native-desktop.ts` | 模拟 Tauri 命令、文件系统、时间戳、恢复队列和窗口事件。通过挂起指定命令控制异步返回顺序 |
+| `session-races.ts` | 启动与延后恢复、路径占用、正文与指纹一致性、重载期间编辑、覆盖与重建时的二次变更、连续保存与另存为、退出期间输入、源码草稿和选区、同目录慢读时的查找框焦点 |
+| `desktop-startup.ts`、`desktop-save.ts`、`desktop-tabs.ts` | 启动合并、空会话、另存为冲突、覆盖与重建、取消模态、标签切换和溢出 |
+| `desktop-close*.ts` | 后台脏标签、保存失败、取消与原生拒绝关闭，核对磁盘、快照、活动标签、源码选区和滚动位置 |
+| `desktop-editor.ts`、`welcome-recovery.ts`、`tab-mouse.ts` | 尾随段落基线、任务转换、冷启动与欢迎占位、内嵌图片预览、中键和滚轮 |
+| `folder-*.ts`、`workspace.ts` | 同目录菜单、键盘焦点、过期读取、最近文件、自动恢复和连续输入的最大保存间隔 |
+| `find-*.ts`、`image-manager.ts` | 富文本和源码查找替换、撤销、换行定位、命中对比度、图片管理 |
+| 布局、菜单、快捷键、输入规则、主题与无障碍模块 | 编辑、粘贴、菜单和对话框、窄屏重排、颜色对比、键盘焦点、滚动及大纲动画 |
 
-桌面竞态组通过 `page.addInitScript` 注入 Tauri internals 替身，浏览器自动化不替代真实桌面进程；原生 Rust 命令另有临时目录单测。图片保存/改名/回收的慢网关回滚由 `tests/images.test.ts` fake gateway 验证。截图与报告写入忽略的 `scripts/screenshots/`。原生窗口验收见 7.3。
+默认报告为 `scripts/screenshots/e2e-report.json`。浏览器测试使用真实页面和键鼠事件，桌面命令通过测试桥返回。原生窗口、安装器及输入法另按第 7 节验收。
 
 ## 7. 主题、性能与原生验收
-
-> 7.1–7.2 主要为 v0.1.0 基线的主题视觉与微基准方法；7.3 记录 v0.1.1/v0.1.2 的真实 Windows Tauri 窗口历史验收与 v0.1.3 的验收边界。未在物理 macOS/Linux 设备或真实触屏上验收；当前最终计数见第 1、4–6 节。
 
 ### 7.1 主题视觉检查
 
@@ -149,29 +171,22 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 
 在相同大文档（约 3.9 万字符 / 640 顶层块）上：挂载真实编辑器，记录 `getMarkdown` 调用次数；同步循环调用 `editor.commands.insertContentAt` 多次测 WYSIWYG 派发；源码模式设置大文本后连续 `setRangeText + dispatchEvent(input)` 测派发；等待去抖结束后核对最终字数、字符数、大纲数与 Markdown。实测结果见 README 与 ARCHITECTURE 第 9 节。基准不含绘制与 Tauri IPC；桌面原生 Rust 成本另以 release 实机体验评估。
 
+长文档解析可使用 1,000、2,000、4,000、8,000 个以空行分隔的普通段落，在同一浏览器内交替调用两个版本的 `editor.markdown.parse`。每组至少三次，比较中位耗时，同时核对返回的顶层段落数。
+
 ### 7.3 发布包实机检查
 
-**历史真实 Tauri/WebView2 debug 窗口验收（v0.1.1/v0.1.2 基线，最终源码，cua 驱动）**：
+#### Windows 历史验收
 
-- `npm run build` + `cargo build --manifest-path src-tauri/Cargo.toml --locked --offline` 启动 `src-tauri/target/debug/lullquill.exe <临时样例.md>`；原生窗口真实加载样例并显示格式、代码高亮、任务与字数。
-- 原生 `Ctrl+F` 高亮 7 处，Enter 切到已完成任务中的 active 命中可读；`Ctrl+H` 全部替换 7 处为 omega，粗体 `bold omega` 与超链接 `link omega` 保留，Toast“已替换 7 处”、标题脏点与状态“未保存”。`Ctrl+S` 真实落盘并出现“已保存”，检查磁盘内容/相对资产链接正确。
-- 外部 PowerShell 修改临时文件后，干净标签自动重载外部新段落；本地输入后外部再次改写，真实弹出冲突对话框。实际 Tab 从“取消”到“另存为…”再到“覆盖磁盘文件”，每次键盘焦点都有清晰实色轮廓；Enter 覆盖后 Toast“已覆盖磁盘文件”，磁盘仅保留本地内容、外部冲突段未覆盖写入。
-- 源码模式 `Ctrl+H` 替换当前一处后 `Esc` + `Ctrl+Z` 恢复旧文本且因回到基线显示“已保存”，验证 WebView2 原生撤销与控制器清理输入历史。
-- Ctrl+N/Ctrl+Tab/Ctrl+W 与鼠标 `+` 新建验证：脏的已打开文件上点击 `+` 创建并激活干净空标签，原脏标签仍保留。UIA 树显示 tablist 只拥有 tab、关闭按钮独立、tabpanel 有可访问名称。退出时取消/不保存确认及键盘焦点正常。
-- 主题菜单：点击打开时所有静止行无边框，仅选中 ✓；Esc 回焦状态主题胶囊有蓝环，重新 Enter 打开后仅当前键盘焦点行有实心蓝轮廓。
-- 真实系统剪贴板 `System.Windows.Forms.Clipboard.SetImage` 设置的 96×64 蓝色“LQ”位图：旧版一次 Ctrl+V 落盘 2 个相同 PNG、插入 2 张。修复后最终 exe 单次粘贴只保存/插入 1 张；紧接着第二次有意粘贴保留 2 张、2 个资产。Ctrl+S 后 Markdown 为 `![image](assets/image-….png)` 相对路径，无绝对路径、无临时残留。
-- 恢复：新建未命名标签输入文字，等待 >1.2s，检查 `%APPDATA%\com.lullquill.desktop\recovery\<tabId>.json` 真实出现且 UTF-8 JSON 含草稿；`Stop-Process -Force` 后重启，欢迎标签先重读磁盘，弹出“发现未保存的草稿”，Enter“恢复草稿”后内容忠实还原为未保存；Ctrl+W 选择“不保存”后恢复目录为空。
+下列结果仅对应当时的本地构建。对新提交的验证请记录实际运行的命令、平台和产物。
 
-本轮验收发现并修复的回归：Radix 菜单误在静止时给所有行画边框；ARIA 重构后静态 `+` 按钮漏绑定；系统剪贴板位图被 `items`/`.files` 以不同 `lastModified` 暴露两次。最终重新构建并重测通过。**未执行**：运行时拖入真实 Explorer 文件、原生另存为路径选择、Windows 安装包升级、物理 macOS/Linux 原生验收。验收截图保存在本机临时目录 `%TEMP%\lq-native-accept-20261224\evidence`，不入库。
+- v0.1.0 便携版检查过启动参数、UTF-8 编辑、原子保存与外部修改。v0.1.1 和 v0.1.2 在真实 WebView2 窗口检查过查找替换、源码撤销、冲突提示、标签操作、主题菜单、系统剪贴板图片和崩溃恢复。
+- v0.1.3 编译了调试版 NSIS 并核对生成的文件关联脚本。该轮前端 400 项、浏览器 2,027 项、Windows Rust 235 项通过。
+- 2026-12-25 的 v0.1.4 候选版在 Windows 上完成构建，Vitest 505 项和 Edge 53 组共 2,548 项通过，浏览器控制台无错误。
+- 2026-12-26 的 v0.1.4 本地未签名安装包完成静默安装旧版、运行中从 0.1.3 升级、同版本重装和卸载。检查过快捷方式、Markdown 打开方式、默认应用保留、首次启动、Microsoft Pinyin 输入和用户数据恢复。
+- 当时的 release 安装包 SHA-256 为 `87B582AFE5EEE65E032F6FA2B0CBE1D0883C95E89EA1408DE582747868B363F7`。正式下载文件以对应版本的 `SHA256SUMS.txt` 为准。
+- 尚待实机复核的场景包括交互安装向导、Restart Manager 关闭确认、缺失或损坏的卸载程序、其他输入法和物理 macOS / Linux 设备。
 
-历史 v0.1.0 Windows 便携包已实机冒烟通过：启动参数加载 UTF-8 样例（初始 5 词/27 字符）→ 键盘键入后脏标记即时出现、去抖后原生 Rust 统计变为 7 词/37 字符 → `Ctrl+S` 经异步原子写盘为 47 字节 UTF-8 无 BOM、目录无临时残留 → 源码模式键入 Markdown 标题后 Rust 源码分析更新为 10 词/43 字符。NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载并清理快捷方式/注册表通过；卸载不会删除安装目录中用户自行放入的文件。
-
-**v0.1.3 验收结果与边界（2026-12-25）**：
-
-- 前端：Vitest **20 个文件 400 passed / 0 failed**（原 8 套 + 12 套模块，新增 `folder.test.ts`、`about-github.test.ts`，扩展 `theme`、`accessibility`、`bundle-budget`、`bridge-contract`、`packaging-config`）。Rust：Windows **235 passed / 0 failed**（新增 `folder.rs` 20 项）；`cargo fmt --check` 与 `cargo clippy --locked --all-targets -- -D warnings` 通过。Vite 构建通过（2,663 个模块；入口 JS 889.69 kB raw / 274.61 kB gzip；`folder-menu` 懒加载 chunk 7.94 kB raw / 3.22 kB gzip）。
-- 浏览器：完整 Edge headless E2E **39 个场景组、2027 passed / 0 failed、`NO_CONSOLE_ERRORS`、exit 0**。桌面能力（目录列举、外部打开等）由注入的桌面桥替身验证契约，不等同真实 Tauri 进程或系统壳层实测。
-- Windows 安装器：使用真实 Tauri CLI 的 debug NSIS 构建退出码 **0**；`src-tauri/nsis/file-associations.nsh` 经 `bundle.windows.nsis.installerHooks` 编译进本地 debug 安装包，并核对了真实生成的安装器模板中的注册写入与卸载清理。**未执行**：在干净 Windows 机器上实际安装/升级/卸载 v0.1.3，在资源管理器右键“打开方式”或系统默认应用设置中实际选择 Lullquill，桌面端关于页实际拉起默认浏览器，以及在真实 Tauri 窗口人工验收同目录菜单与哑光标签。v0.1.1/v0.1.2 的原生窗口记录不覆盖上述新内容；v0.1.3 也未更新 `docs/screenshots/` 或重做人工三主题截图签收。
-- 跨平台：Windows、Ubuntu 22.04、macOS arm64 与 Intel 的 CI/Release 由 GitHub 原生 runner 构建与测试，发布资产由 CI 产出；物理 macOS/Linux 上 WKWebView/WebKitGTK 的新原生流程仍待实机反馈。
+#### 候选版本检查
 
 macOS / Linux 包由 `.github/workflows/release.yml` 在对应 runner 原生构建；发布前仍需在物理设备补充窗口拖动、系统交通灯/原生装饰、原生文件对话框、输入法与安装体验验收。完整复验清单：
 
@@ -179,6 +194,6 @@ macOS / Linux 包由 `.github/workflows/release.yml` 在对应 runner 原生构�
 2. 启动参数打开 UTF-8 示例文件；切换 GitHub 深色/暖纸并重启确认偏好保留；在大纲中点击定位；源码模式往返；插入相对路径图片并确认显示；编辑后 `Ctrl+S` 写盘，关闭重开内容保留且无残留临时文件。
 3. 未保存时新建/打开/退出触发保存/不保存/取消；另存为取消或写盘失败保持原文档；无扩展名自动 `.md`；只读/被占用等失败提示中文且原文件未截断。
 4. NSIS 安装包静默/交互安装到测试位置，检查快捷方式、启动、卸载清理；不要影响真实用户文档或未确认的本地数据。
-5. 核对两个分发文件与 `SHA256SUMS.txt`；上传后从 GitHub Release 重新下载验证摘要与产物名。
+5. 下载各平台发布附件和 `SHA256SUMS.txt`，逐项核对文件名与摘要。
 
 详细发布步骤见 [`RELEASE.md`](RELEASE.md)。

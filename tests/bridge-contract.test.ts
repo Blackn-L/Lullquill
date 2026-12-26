@@ -115,14 +115,13 @@ describe('desktop bridge contract', () => {
     });
   });
 
-  it('keeps legacy read/write commands available and unchanged', async () => {
+  it('returns the read fingerprint and timestamp alongside decoded Markdown', async () => {
+    const file = { path: 'C:\\A.md', name: 'A.md', content: 'text', fingerprint: 'read-fp', modifiedMs: 1000 };
     const calls = installInvoke(call => {
-      if (call.cmd === 'read_markdown_file') {
-        return { path: 'C:\\A.md', name: 'A.md', content: 'text' };
-      }
+      if (call.cmd === 'read_markdown_file') return file;
       return 'C:\\A.md';
     });
-    expect(await desktop.readMarkdownFile('C:\\A.md')).toEqual({ path: 'C:\\A.md', name: 'A.md', content: 'text' });
+    expect(await desktop.readMarkdownFile('C:\\A.md')).toEqual(file);
     expect(await desktop.writeMarkdownFile('C:\\A.md', 'text')).toBe('C:\\A.md');
     expect(calls.map(call => call.cmd)).toEqual(['read_markdown_file', 'write_markdown_file']);
   });

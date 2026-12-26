@@ -16,10 +16,10 @@
 
 | 工具 | 要求 |
 | --- | --- |
-| 操作系统 | Windows 10/11 x64（PowerShell）。当前仅支持 Windows 桌面外壳与打包 |
-| Node.js | 20.19+ 或 22.12+（推荐 22 LTS 或更新版本），附 npm；CI 使用 Node 22 |
+| 操作系统 | Windows 10/11 x64、macOS 或 Linux。本文命令以 PowerShell 为例 |
+| Node.js | `^22.18.0` 或 `>=24.0.0`（工具脚本使用 Node 原生 TypeScript 执行），附 npm；CI 使用 Node 22 |
 | Rust | stable 工具链，`rustc` 与 `cargo` 在 `PATH` 中；Tauri 2 要求的最低 Rust 版本以 `src-tauri/Cargo.toml` 为准 |
-| WebView2 | Microsoft Edge WebView2 Runtime |
+| WebView | Windows 需要 WebView2，macOS 使用系统 WebKit，Linux 需要 WebKitGTK 4.1 |
 | 浏览器 E2E（可选） | 本机安装的 Microsoft Edge；`playwright-core` 不下载额外浏览器 |
 
 **GNU 与 MSVC 工具链**：开发机使用 `rustc 1.100.1`、`x86_64-pc-windows-gnu`；CI 在 `windows-latest` 使用默认 MSVC 工具链。两者都应通过测试。MSVC 通常需要 Visual Studio 的“使用 C++ 的桌面开发”组件；GNU 工具链的 release 链接可能输出 `.rsrc merge failure: multiple non-default manifests` 警告，这是已知无害提示，但便携分发必须带同目录的 `WebView2Loader.dll`。若你的改动涉及平台相关代码，请在 PR 中注明实际使用的工具链。
@@ -63,7 +63,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 
 ## 代码风格
 
-- **TypeScript**：遵循 `tsconfig.json` 的严格设置（`strict`、`noUnusedLocals`、`noUnusedParameters` 等），不使用 `any` 逃避类型；不引入 React、Vue 或其他前端框架，界面由原生 TypeScript 与 DOM API 构建。优先把可测试的纯逻辑放入 `src/lib/` 或独立模块。
+- **TypeScript** 遵循应用与工具脚本的严格类型检查。界面主体使用原生 DOM，按需加载的 React 组件沿用项目现有模式。优先把可测试的纯逻辑放入 `src/lib/` 或对应的独立模块。
 - **Rust**：保持模块边界清晰，把可单测的纯逻辑从 Tauri 命令包装中分离（参考 `fs_ops.rs`、`url_policy.rs`、`startup.rs`）。提交前请运行：
   ```powershell
   cargo fmt --manifest-path src-tauri/Cargo.toml
@@ -73,7 +73,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
   仓库已全量 rustfmt，CI 会把 `cargo fmt --check` 与 clippy `-D warnings` 作为阻塞检查；请保持改动格式化且不引入警告。不要混入无关的全仓重排。
 - **CSS / 界面**：遵循现有 `src/styles/` 的变量与分层（`base` / `shell` / `editor` / `highlight` / `overlays`），保持 GitHub 浅色主题与克制的交互。界面文案当前为中文；新增菜单项或对话框时同步处理键盘、焦点、Esc、`aria-*` 与 reduced-motion。
 - **安全**：不要放宽 CSP、capability 权限或外部链接白名单来“方便实现”。新增任何把 Markdown 内容交给 WebView、文件系统或操作系统的路径，都需要在 PR 中说明信任边界并补充测试。
-- **范围**：当前只提供 GitHub 浅色主题，不包含查找替换、导出、自动保存、插件等能力。请不要在未讨论的情况下顺带引入这些功能或其半成品入口。
+- **范围** 请将改动集中在当前问题上。新增产品能力请先讨论使用场景。
 
 ## 必须通过的检查
 
@@ -87,10 +87,10 @@ cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 ```
 
-- `npm run build` 同时执行 `tsc --noEmit` 与 Vite 生产构建；`dist/` 必须先存在，Rust 测试才能通过 Tauri 的上下文宏。
-- `npm test` 运行 4 个 Vitest 文件（Markdown 规范化与往返、文本统计、URL 规则）。
+- `npm run build` 会依次检查应用与工具的 TypeScript 类型并执行 Vite 生产构建。Rust 测试使用 Tauri 上下文宏，需要先生成 `dist/`。
+- `npm test` 运行 `tests/` 下的 Vitest 测试。
 - `cargo test --manifest-path src-tauri/Cargo.toml --locked` 运行 Rust 单元测试（文件读写、编码、路径、链接白名单、关闭状态机、启动参数）；`cargo fmt --check` 与 `cargo clippy ... -D warnings` 检查格式与静态质量。以上步骤均在 CI 中阻塞执行。
-- 新增行为应有对应测试：纯函数放 `tests/` 或 Rust 模块内 `#[cfg(test)]`；编辑器行为补充到 `tests/roundtrip.test.ts` 或 `scripts/e2e-check.mjs`。详见 [`docs/TESTING.md`](docs/TESTING.md)。
+- 新增行为应有对应测试。纯函数测试放在 `tests/` 或 Rust 模块的 `#[cfg(test)]` 中。编辑器往返测试使用真实 TipTap，交互场景加入 `scripts/e2e/` 对应模块。新增模块需在 `scripts/e2e-check.ts` 中注册。详见[测试指南](docs/TESTING.md)。
 
 ### 本地浏览器 E2E
 
@@ -101,23 +101,24 @@ E2E 使用本机 Edge 的 headless 模式与真实键盘/鼠标事件，直接�
 npm run dev
 
 # 终端 2：默认访问 http://127.0.0.1:1420/
-node scripts/e2e-check.mjs
+node scripts/e2e-check.ts
 
 # 只跑名称包含指定子串的场景组（大小写不敏感）
-node scripts/e2e-check.mjs task-marker-in-existing-task
+node scripts/e2e-check.ts task-marker-in-existing-task
 ```
 
-脚本读取的环境变量（定义在 `scripts/e2e-check.mjs` 顶部）：
+浏览器路径、测试地址和输出目录在 `scripts/e2e/browser.ts` 中配置。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `EDGE_PATH` | `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe` | 本机 Microsoft Edge 可执行文件路径 |
+| `EDGE_PATH` | Windows 和 macOS 的 Edge 默认安装路径 | 其他位置可指定 Edge 可执行文件 |
 | `LULLQUILL_URL` | `http://127.0.0.1:1420/` | 被测试的 Vite 开发服务器地址 |
+| `LULLQUILL_SCREENSHOTS` | `scripts/screenshots/` | 截图和测试报告目录 |
 
 ```powershell
 $env:EDGE_PATH = 'D:\Apps\Edge\Application\msedge.exe'
 $env:LULLQUILL_URL = 'http://127.0.0.1:1420/'
-node scripts/e2e-check.mjs
+node scripts/e2e-check.ts
 ```
 
 E2E 截图、失败截图与 `e2e-report.json` 写入 `scripts/screenshots/`，该目录已被忽略，不要提交。浏览器预览不具备原生文件对话框、窗口控制、asset protocol 本地图片或真实关闭拦截能力；涉及 Rust 外壳、打包配置或原生交互的改动，请先 `npm run build` 再运行 `cargo run --manifest-path src-tauri/Cargo.toml`，并按 [`docs/TESTING.md`](docs/TESTING.md) 的手工清单在真实程序中验证。发布前由维护者用 release 构建复核。

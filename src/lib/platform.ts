@@ -68,7 +68,7 @@ export function detectPlatform(navLike: NavigatorLike | null | undefined = defau
 /** Platform of the frontend currently running. */
 export const PLATFORM: DesktopPlatform = detectPlatform();
 
-type MacModifier = 'alt' | 'shift' | 'command';
+type MacModifier = 'control' | 'alt' | 'shift' | 'command';
 
 /**
  * Format a shortcut from the raw, canonical menu data for display.
@@ -99,6 +99,8 @@ export function formatShortcut(keys: string, platform: DesktopPlatform = PLATFOR
     switch (token.toLowerCase()) {
       case 'ctrl':
       case 'control':
+        modifiers.add('control');
+        break;
       case 'cmd':
       case 'command':
       case 'meta':
@@ -122,8 +124,19 @@ export function formatShortcut(keys: string, platform: DesktopPlatform = PLATFOR
     return keys;
   }
   // Standalone Tab / Shift+Tab are documentation, not an accelerator chord.
-  if (!modifiers.has('command') && !modifiers.has('alt')) {
+  if (!modifiers.has('control') && !modifiers.has('command') && !modifiers.has('alt')) {
     return keys;
+  }
+
+  if (modifiers.has('control')) {
+    // macOS reserves the Command variants for app switching, hiding and signing out.
+    const name = key.toLowerCase();
+    const shifted = modifiers.has('shift');
+    const reserved = name === 'tab' || (name === 'h' && !shifted) || (name === 'q' && shifted);
+    if (!reserved || modifiers.has('alt') || modifiers.has('command')) {
+      modifiers.delete('control');
+      modifiers.add('command');
+    }
   }
 
   let displayKey = key;
@@ -133,7 +146,7 @@ export function formatShortcut(keys: string, platform: DesktopPlatform = PLATFOR
     displayKey = 'Z';
   }
 
-  let symbols = '';
+  let symbols = modifiers.has('control') ? '⌃' : '';
   if (modifiers.has('alt')) {
     symbols += '⌥';
   }

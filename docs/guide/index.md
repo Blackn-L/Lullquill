@@ -10,7 +10,7 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 
 | 文件 | 说明 |
 | --- | --- |
-| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。安装或升级到 v0.1.3 后，会为当前用户附加登记 `md`、`markdown`、`mdown`、`mkd` 的“打开方式”候选与应用条目，不修改默认应用；卸载只清理自有键值。 |
+| `Lullquill_<版本>_x64-setup.exe` | NSIS 安装包。按当前用户安装，通常无需管理员权限，创建开始菜单与桌面快捷方式并带卸载程序。安装或升级到新版本时会自动静默移除已注册的旧版本再安装当前版本，只保留一个已安装版本，并保留文档、恢复草稿、设置与快捷方式。安装 0.1.3 及之后的版本时，会为当前用户附加登记 `md`、`markdown`、`mdown`、`mkd` 的“打开方式”候选与应用条目，不修改默认应用；卸载只清理自有键值。 |
 | `Lullquill_<版本>_windows-x64-portable.zip` | Windows 便携版。完整解压即用，包含 `Lullquill.exe`、`使用说明.txt` 与 `示例文档.md`；官方 MSVC 构建已静态链接 WebView2 加载器，GNU 构建还会附带需与 exe 同目录的 `WebView2Loader.dll`。**便携版不注册文件关联，也不会加入 Windows“打开方式”**，可用“打开”对话框、最近文件或启动参数打开文档。 |
 | `Lullquill_<版本>_macos-aarch64.dmg` | macOS Apple Silicon 安装镜像（ad-hoc 签名、未公证）。 |
 | `Lullquill_<版本>_macos-x64.dmg` | macOS Intel 安装镜像（ad-hoc 签名、未公证）。 |
@@ -23,13 +23,13 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 **未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_x64-setup.exe
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.3_windows-x64-portable.zip
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.4_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.4_windows-x64-portable.zip
 ```
 
 ### 从源码运行
 
-需要 Node.js `^22.12.0` 或 `>=24.0.0`、Rust stable（`cargo` / `rustc` 在 `PATH` 中）与对应平台的 Tauri WebView 运行时。
+需要 Node.js `^22.18.0` 或 `>=24.0.0`（工具脚本直接运行 TypeScript）、Rust stable（`cargo` / `rustc` 在 `PATH` 中）与对应平台的 Tauri WebView 运行时。
 
 ```powershell
 npm ci
@@ -54,12 +54,12 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-使用文档描述当前 v0.1.3 实现（2026-12-25 发布）。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`；也可从当前源码构建体验最新改动。
+本指南适用于 v0.1.4。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
 :::
 
 ## 常用快捷键速览
 
-Windows / Linux 桌面使用 `Ctrl`，macOS 习惯使用 `Cmd`；界面目前统一显示 `Ctrl` 文案。应用内“帮助 → 快捷键速查”列出完整列表。
+下表使用 Windows 和 Linux 键位。macOS 上大多数命令使用 `⌘`（Command），切换标签、替换和引用使用 `⌃`（Control）。在“帮助 → 快捷键速查”中查看当前系统的按键。
 
 | 场景 | 快捷键 |
 | --- | --- |

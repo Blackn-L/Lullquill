@@ -3,7 +3,10 @@
 /* -------------------------------------------------------------------------- */
 
 .tiptap {
-  min-height: 55vh;
+  /* Grow into the space left after the column's top/overscroll padding. A
+     fixed 55vh minimum forced short and empty documents to overflow the pane. */
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 0;
   outline: none;
@@ -118,19 +121,15 @@
 .tiptap a {
   color: var(--lq-link);
   font-weight: 400;
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: var(--lq-link-underline);
   text-underline-offset: 0.18em;
   text-decoration-thickness: 1px;
   cursor: text;
 }
 
 .tiptap a:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--lq-link-underline);
-}
-
-.tiptap a:focus-visible {
-  outline: none;
+  text-decoration-color: currentColor;
 }
 
 .tiptap :not(pre) > code {
@@ -298,7 +297,7 @@
   flex: 0 0 auto;
   width: 24px;
   height: 24px;
-  margin: 0.8px 5px 0 -2px;
+  margin: 0.8px 7px 0 -4px;
   user-select: none;
   -webkit-user-select: none;
   cursor: pointer;
@@ -680,6 +679,6 @@
   .tiptap ul[data-type='taskList'] > li > label {
     width: 32px;
     height: 32px;
-    margin: -3.2px 1px 0 -6px;
+    margin: -3.2px 3px 0 -8px;
   }
 }

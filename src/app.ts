@@ -1,14 +1,11 @@
-import { Editor, type JSONContent } from '@tiptap/core';
+import type { Editor, JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import {
   desktop,
   toErrorMessage,
-  type CheckedWriteResult,
-  type FileStamp,
   type RecoverySnapshot,
-  type WrittenFileResult,
 } from './bridge';
-import { createEditorExtensions } from './editor/extensions';
+import { EditorSession, type DocumentState } from './editor/editor-session';
 import { insertMarkdownFromClipboard } from './editor/paste';
 import { replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { ImageAssetController } from './images/image-asset-controller';
@@ -17,13 +14,10 @@ import {
   replaceImageReferencesInMarkdown,
   type ImageReferenceMatchOptions,
 } from './images/image-assets';
+import { CloseController } from './lib/close-controller';
 import { icon, logoSvg } from './lib/icons';
-import {
-  classifyDiskStamp,
-  conflictKey,
-  expectedFingerprintForChosenTarget,
-  shouldPromptDirtyConflict,
-} from './lib/file-conflict';
+import { FileSessionController } from './lib/file-session-controller';
+import { SaveController } from './lib/save-controller';
 import {
   extractSourceHeadings,
   looksLikeMarkdown,
@@ -38,69 +32,40 @@ import {
   createBrowserRecoveryStore,
   createSerializedRecoveryStore,
   listBrowserRecoveriesSync,
-  mergeRecoverySnapshots,
   type SerializedRecoveryStore,
 } from './lib/recovery';
 import { countTextStats, formatStats, type TextStats } from './lib/text';
-import { RevisionTracker } from './lib/revision';
 import {
-  defaultSaveFileName,
-  dirNameFromPath,
   fileNameFromPath,
   isExternalOpenableUrl,
   isSafeEditorHref,
 } from './lib/url';
 import { PLATFORM, formatShortcut } from './lib/platform';
+import { installTabWheelScroll } from './lib/tab-wheel';
 import { WELCOME_MARKDOWN } from './lib/welcome';
+import { WorkspaceController } from './lib/workspace-controller';
+import { isPristineWelcomeTab } from './lib/welcome-tab';
 import {
   UNTITLED_TITLE,
-  addRecentFile,
-  buildPersistedWorkspace,
   createTab,
-  createTabId,
   isUntitledEmptyClean,
-  mergeStartupTabs,
-  pathsEqual,
-  readRecentFiles,
-  readWorkspace,
-  removeRecentFile,
-  removeWorkspace,
-  writeRecentFiles,
-  writeWorkspace,
-  type PersistedWorkspace,
   type RecentFile,
   type TabEditorMode,
   type TabSelection,
   type WorkspaceTab,
 } from './lib/workspace';
 import { FindReplaceController } from './ui/find-bar';
+import type { FolderOpenResult } from './ui/folder-menu';
 import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar } from './ui/menubar';
 import { ModalHost } from './ui/modal';
+import { measureSourceHeadings } from './ui/source-layout';
 import { mountToaster, notify, type NoticeKind } from './ui/toaster';
 
 type EditorMode = TabEditorMode;
 type ToastKind = NoticeKind;
 type DialogModule = typeof import('./ui/dialogs');
-type ConflictChoice = import('./ui/dialogs').ConflictChoice;
 type FolderMenuModule = typeof import('./ui/folder-menu');
-
-interface DocumentState {
-  path: string | null;
-  title: string;
-  baselineMarkdown: string;
-  isDirty: boolean;
-  mode: EditorMode;
-  outlineOpen: boolean;
-  isMaximized: boolean;
-  stats: TextStats;
-  /** Monotonic content revision; also invalidates stale debounced analysis. */
-  revision: number;
-  savedRevision: number;
-  tabId: string | null;
-  diskFingerprint: string | null;
-  diskModifiedMs: number | null;
-}
 
 interface ActiveLinkInfo {
   from: number;
@@ -147,36 +112,12 @@ const OUTLINE_STORAGE_KEY = 'lullquill.outline.open';
 /** Derived statistics may lag a pause in typing; the dirty dot never waits for them. */
 const RICH_ANALYSIS_DEBOUNCE_MS = 120;
 const SOURCE_ANALYSIS_DEBOUNCE_MS = 140;
+const SOURCE_READING_POSITION = 0.3;
 /** Autosave cadence: trailing idle delay plus a hard max wait for continuous typing. */
 const AUTOSAVE_DEBOUNCE_MS = DEFAULT_AUTOSAVE_TRAILING_MS;
 const AUTOSAVE_MAX_INTERVAL_MS = DEFAULT_AUTOSAVE_MAX_INTERVAL_MS;
-/** Cursor/scroll metadata is cheap but still coalesced. */
-const WORKSPACE_PERSIST_DEBOUNCE_MS = 180;
 /** Lightweight poll for changes made by other programs to the active saved file. */
 const EXTERNAL_CHECK_INTERVAL_MS = 3000;
-
-interface PendingForcedWrite {
-  /** Exact file the user chose to overwrite/recreate (may differ from tab.path during Save As). */
-  path: string;
-  /** Disk state shown in the confirmation the user explicitly answered. */
-  stamp: FileStamp;
-  mode: 'overwrite' | 'recreate';
-}
-
-interface SaveCapture {
-  tab: WorkspaceTab;
-  tabId: string;
-  generation: number;
-  wasActive: boolean;
-  mode: EditorMode;
-  markdown: string;
-  /** Immutable rich doc snapshot when captured from a live WYSIWYG editor. */
-  richDoc: ProseMirrorNode | null;
-  /** Raw source text when captured from the source textarea. */
-  sourceRaw: string | null;
-  capturedRevision: number;
-  savedTitle: string;
-}
 
 function prefersReducedMotion(): boolean {
   try {
@@ -242,67 +183,79 @@ export class LullquillApp {
   private readonly sourceToggleIcon: HTMLElement;
   private readonly sourceToggleLabel: HTMLElement;
   private readonly tableToolbar: HTMLElement;
-  /** Floating find/replace bar; its keyboard shield is installed at import time. */
+  /** Find/replace row; its keyboard shield is installed at import time. */
   private readonly findReplace: FindReplaceController;
   /** Local image asset paste/drop pipeline bound to the live document. */
   private readonly imageAssets: ImageAssetController;
 
-  private editor: Editor | null = null;
-  private state: DocumentState = {
-    path: null,
-    title: '未命名',
-    baselineMarkdown: '',
-    isDirty: false,
-    mode: 'wysiwyg',
-    outlineOpen: false,
-    isMaximized: false,
-    stats: { words: 0, chars: 0 },
-    revision: 0,
-    savedRevision: 0,
-    tabId: null,
-    diskFingerprint: null,
-    diskModifiedMs: null,
-  };
-  private sourceText = '';
-  /** Raw source snapshot accepted as the saved baseline (used for instant undo checks). */
-  private sourceBaselineRaw: string | null = null;
-  private readonly revisions = new RevisionTracker();
+  private readonly session: EditorSession;
+  private readonly close: CloseController;
+
+  private get editor(): Editor | null {
+    return this.session.editor;
+  }
+
+  private get state(): DocumentState {
+    return this.session.state;
+  }
+
+  private get mode(): EditorMode {
+    return this.session.mode;
+  }
+
+  private get sourceText(): string {
+    return this.session.sourceText;
+  }
+
   private analysisTimer: number | null = null;
   private analysisGeneration = 0;
   private headings: OutlineHeading[] = [];
   private sourceHeadings: SourceHeading[] = [];
-  private outlineSignature = '';
+  private sourceLayout?: { headings: SourceHeading[]; width: number; height: number; theme?: string; tops: number[] };
+  private sourceTabExit = false;
+  private renderedHeadings: readonly OutlineHeading[] | null = null;
   private activeOutlineIndex = -1;
-  private cursorHeadingPos: number | null = null;
+  private cursorHeadingIndex = -1;
   private outlineLockUntil = 0;
-  private closeRequestActive = false;
   private toolbarRaf = 0;
   private unlisteners: Array<() => void> = [];
   private disposers: Array<() => void> = [];
 
-  // Workspace state: one mounted TipTap editor, many lightweight tab snapshots.
-  private tabs: WorkspaceTab[] = [];
-  private activeTabId: string | null = null;
-  private recentFiles: RecentFile[] = readRecentFiles();
+  private readonly workspace = new WorkspaceController(() => this.recordActiveUi());
   private readonly recoveryStore: SerializedRecoveryStore;
-  private savedWorkspaceAtStart: PersistedWorkspace | null = null;
-  private workspaceReady = false;
-  private workspacePersistTimer: number | null = null;
+
+  private get tabs(): readonly WorkspaceTab[] {
+    return this.workspace.tabs;
+  }
+
+  private get activeTabId(): string | null {
+    return this.workspace.activeTabId;
+  }
+
+  /**
+   * The auto-created placeholder of a genuinely fresh launch while it is still
+   * pristine. Browser preview fills it with the welcome document immediately;
+   * desktop starts with a blank placeholder and only fills it after startup has
+   * ruled out a saved workspace and a startup file. Only this tab may be turned
+   * into an ordinary blank tab by Ctrl+N / "+" (see newDocument).
+   */
+  private freshWelcomePlaceholder: WorkspaceTab | null = null;
+  /**
+   * True for a desktop launch with no saved workspace until get_startup_file has
+   * answered. Any earlier user edit or Ctrl+N abandons the welcome copy.
+   */
+  private welcomeDecisionPending = false;
   private readonly autosaveScheduler = new AutosaveScheduler({
     trailingMs: AUTOSAVE_DEBOUNCE_MS,
     maxIntervalMs: AUTOSAVE_MAX_INTERVAL_MS,
   });
-  private readonly saveOps = new Map<string, Promise<boolean>>();
-  private readonly closingTabIds = new Set<string>();
+  private readonly files: FileSessionController;
+  private readonly saves: SaveController;
   private externalMonitorTimer: number | null = null;
-  private readonly externalCheckInFlight = new Set<string>();
-  private conflictPromptActive = false;
   private recoveryPromptActive = false;
-  private closeCommitted = false;
-  private readonly closeSettleWaiters: Array<() => void> = [];
+  private folderOpenSeq = 0;
 
   constructor(private readonly root: HTMLElement) {
-    this.savedWorkspaceAtStart = readWorkspace();
     this.recoveryStore = createSerializedRecoveryStore(
       desktop.isTauri
         ? {
@@ -347,10 +300,81 @@ export class LullquillApp {
     this.sourceToggleLabel = this.must('#source-toggle-label');
     this.tableToolbar = this.must('#table-toolbar');
 
+    this.session = new EditorSession(this.editorMount, this.sourceEditor, {
+      onUpdate: () => this.handleEditorUpdate(),
+      onSelection: () => {
+        this.updateOutlineActiveByCursor();
+        this.scheduleToolbarUpdate();
+        this.recordSelection();
+      },
+    });
+    this.files = new FileSessionController(this.workspace, {
+      closing: () => this.close.active,
+      monitorBlocked: tab => this.close.active || this.modalHost.isOpen ||
+        this.recoveryPromptActive || this.saves.blocksMonitor(tab),
+      activate: (id, focus) => this.switchTab(id, focus),
+      flush: () => this.flushActiveTabBeforeDetach(),
+      releasePlaceholder: tab => {
+        this.forgetAutosave(tab.id);
+        this.abandonFreshWelcome(tab);
+      },
+      mount: (tab, restoreUi, focus) => {
+        if (restoreUi) this.recordActiveUi();
+        this.mountTab(tab, { restoreUi, focus });
+      },
+      renderTabs: () => this.renderTabs(),
+      forgetAutosave: id => this.forgetAutosave(id),
+      deleteRecovery: id => this.deleteRecoverySnapshot(id),
+      deleted: tab => this.markTabDeletedOnDisk(tab),
+      conflict: (tab, stamp) => this.saves.externalConflict(tab, stamp),
+      toast: (message, kind) => this.toast(message, kind),
+    });
+    this.saves = new SaveController(this.workspace, this.session, this.files, {
+      confirm: async options => {
+        const dialogs = await this.dialogsOrNotify();
+        return dialogs ? dialogs.confirmFileConflict(this.modalHost, options) : 'cancel';
+      },
+      refresh: tab => {
+        if (tab === this.workspace.active) {
+          if (tab.isDirty && this.mode === 'source') this.scheduleSourceAnalysis(0);
+          this.renderTitle();
+          this.renderStatus();
+        }
+        this.renderTabs();
+      },
+      scheduleAutosave: id => this.scheduleAutosave(id),
+      clearRecovery: id => {
+        this.cancelPendingAutosave(id);
+        return this.deleteRecoverySnapshot(id);
+      },
+      toast: (message, kind) => this.toast(message, kind),
+    });
+    this.close = new CloseController(this.workspace, this.session, this.saves.pending, {
+      dismissDialogs: () => {
+        if (this.modalHost.isOpen) this.modalHost.cancel(false);
+        this.menuBar.close(false);
+      },
+      flush: () => this.flushActiveTabBeforeDetach(),
+      activate: id => this.switchTab(id),
+      confirm: async tab => {
+        const dialogs = await this.dialogsOrNotify();
+        if (!dialogs || this.workspace.active !== tab) return 'cancel';
+        return dialogs.confirmUnsaved(this.modalHost, tab.title);
+      },
+      save: id => this.saves.save(id),
+      discard: tab => this.discardTabLocalChanges(tab),
+      remove: id => this.removeTab(id),
+      restoreView: (tab, view) => {
+        this.session.restoreSourceView(tab, view);
+        this.updateOutlineActiveByCaret();
+      },
+      forceClose: () => this.forceCloseApp(),
+    });
+
     // Find/replace reads the live editor, mode and source textarea through
     // getters so it survives editor remounts, tab switches and mode switches.
     this.findReplace = new FindReplaceController({
-      mount: document.body,
+      mount: this.must('#find-host'),
       getEditor: () => this.editor,
       getMode: () => this.mode,
       getSourceTextarea: () => this.sourceEditor,
@@ -359,11 +383,11 @@ export class LullquillApp {
     // Image paste/drop saves next to the active document's path and inserts
     // through the real editor (WYSIWYG) or textarea input pipeline (source).
     this.imageAssets = new ImageAssetController({
-      getDocumentPath: () => this.activeTab()?.path ?? null,
+      getDocumentPath: () => this.workspace.active?.path ?? null,
       getDocumentId: () => this.activeTabId,
       // modalHost is assigned later in the constructor; these callbacks are
       // only consulted from paste/drop/import work that cannot run before then.
-      isInteractionBlocked: () => this.modalHost.isOpen || this.closeRequestActive,
+      isInteractionBlocked: () => this.modalHost.isOpen || this.close.active,
       getMode: () => this.mode,
       getEditor: () => this.editor,
       getSourceTextarea: () => this.sourceEditor,
@@ -395,11 +419,20 @@ export class LullquillApp {
     this.restoreOutlinePreference();
     this.applyModeUi();
     if (desktop.isTauri) {
-      // The desktop shell restores the session asynchronously (it re-reads saved
-      // files from disk). Until then the welcome placeholder is interactive.
-      this.createWelcomePlaceholder();
+      // Desktop restores saved tabs and resolves the startup file
+      // asynchronously. Always begin with an empty editable placeholder, never
+      // onboarding copy: a launch that is about to open a startup file must not
+      // flash the welcome document first. For a genuinely fresh launch (no
+      // saved workspace metadata) the placeholder is remembered so the welcome
+      // copy can be filled in later only if startup finds no file to open and
+      // the user has not already started writing.
+      const placeholder = this.createWelcomePlaceholder(false);
+      if (this.workspace.startup === null) {
+        this.freshWelcomePlaceholder = placeholder;
+        this.welcomeDecisionPending = true;
+      }
     } else {
-      this.hydratePreviewWorkspace(this.savedWorkspaceAtStart);
+      this.hydratePreviewWorkspace();
     }
     this.exposeDevApi();
     void this.initializeDesktop();
@@ -438,8 +471,33 @@ export class LullquillApp {
   /** Stable props handed to the lazy island; its fetch effect keys on the document path only. */
   private readonly requestFolderListing = (documentPath: string) => desktop.listFolderMarkdownFiles(documentPath);
 
-  private readonly openFolderEntry = (path: string): void => {
-    void this.openPathInTab(path);
+  private readonly openFolderEntry = (path: string): FolderOpenResult => {
+    const requestId = (this.folderOpenSeq += 1);
+    const originActiveTabId = this.activeTabId;
+    const originEpoch = this.workspace.activeEpoch;
+    const alreadyOpen = this.workspace.findByPath(path) !== null;
+    // A newer folder pick, or the user moving to another tab/document while a
+    // slow read is pending, supersedes this pick; its late read must not steal
+    // focus back or replace what the user chose afterwards. The epoch makes a
+    // departure permanent for this pick even if the user later returns to the
+    // original tab id (alpha -> epsilon -> alpha must not revive eta).
+    const isStillCurrent = (): boolean =>
+      requestId === this.folderOpenSeq &&
+      this.workspace.activeEpoch === originEpoch &&
+      this.activeTabId === originActiveTabId;
+    const completion = this.files.open(path, {
+      shouldCommit: isStillCurrent,
+      focus: () => {
+        // A slow folder read must not pull focus back from the search field.
+        const active = document.activeElement;
+        if (!active || active === document.body || active.id === 'folder-menu-trigger' ||
+            active.closest('.folder-menu') || this.editorPane.contains(active)) return 'editor';
+        return 'preserve';
+      },
+    });
+    // An already-open row switches and mounts synchronously before the first
+    // await inside open; a closed row stays pending on the disk read.
+    return alreadyOpen ? { status: 'opened' } : { status: 'pending', completion };
   };
 
   /**
@@ -464,7 +522,7 @@ export class LullquillApp {
         forceDirty: tab.forceDirty,
       };
     });
-    const documentPath = this.activeTab()?.path ?? null;
+    const documentPath = this.workspace.active?.path ?? null;
     const signature = JSON.stringify([documentPath, activeTabId, tabs]);
     if (signature === this.folderMenuSignature) {
       return;
@@ -476,6 +534,7 @@ export class LullquillApp {
       tabs,
       listFolder: this.requestFolderListing,
       onOpenFile: this.openFolderEntry,
+      onFocusEditor: () => this.focusEditor(),
     });
   }
 
@@ -553,7 +612,8 @@ export class LullquillApp {
     <div class="folder-menu-root" id="folder-menu-root"></div>
   </div>
 
-  <div class="workspace">
+  <div id="find-host"></div>
+  <main class="workspace">
     <aside class="outline" id="outline" aria-label="大纲" aria-hidden="true" inert>
       <div class="outline__inner">
         <div class="outline__header">
@@ -567,17 +627,18 @@ export class LullquillApp {
       </div>
     </aside>
 
-    <main class="editor-pane" id="editor-pane" role="tabpanel">
+    <div class="editor-pane" id="editor-pane" role="tabpanel">
       <div class="editor-column">
         <div class="editor-surface" id="editor-mount"></div>
-        <textarea class="source-editor" id="source-editor" aria-label="Markdown 源码" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" placeholder="开始写作，或直接粘贴 Markdown…" hidden></textarea>
+        <textarea class="source-editor" id="source-editor" aria-label="Markdown 源码" aria-describedby="source-keyboard-help" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" placeholder="开始写作，或直接粘贴 Markdown…" hidden></textarea>
+        <span id="source-keyboard-help" hidden>Tab 缩进，Shift+Tab 取消缩进。按 Esc 后再按 Tab 或 Shift+Tab 可移出编辑区。</span>
       </div>
-    </main>
-  </div>
+    </div>
+  </main>
 
   <footer class="statusbar" role="contentinfo">
     <div class="statusbar__left">
-      <span class="save-state" id="save-state" data-state="saved" role="status" aria-live="polite">
+      <span class="save-state" id="save-state" data-state="saved" role="status" aria-live="polite" aria-label="保存状态：已保存">
         <span class="save-state__dot" aria-hidden="true"></span><span id="save-state-text">已保存</span>
       </span>
       <span class="statusbar__sep" aria-hidden="true"></span>
@@ -655,7 +716,7 @@ export class LullquillApp {
     }
     try {
       const offClose = await desktop.onCloseRequested(() => {
-        void this.requestClose();
+        void this.close.request();
       });
       this.unlisteners.push(offClose);
     } catch (error) {
@@ -674,273 +735,167 @@ export class LullquillApp {
     await this.restoreDesktopWorkspace();
   }
 
-  private async safeFileStamp(path: string): Promise<FileStamp | null> {
-    if (!desktop.isTauri) {
-      return null;
-    }
-    try {
-      return await desktop.fileStamp(path);
-    } catch (error) {
-      console.warn('[Lullquill] Unable to stamp file', error);
-      return null;
-    }
-  }
-
-  /**
-   * Desktop startup: re-read clean tabs from disk, keep only meaningful empty
-   * untitled tabs, focus the startup file, then offer recovery drafts one by
-   * one. The placeholder welcome tab is reused for the first recovered draft.
-   */
   private async restoreDesktopWorkspace(): Promise<void> {
-    const saved = this.savedWorkspaceAtStart;
-    this.savedWorkspaceAtStart = null;
-    let snapshots: RecoverySnapshot[] = [];
-    try {
-      snapshots = await this.recoveryStore.list();
-    } catch (error) {
-      console.warn('[Lullquill] Unable to list recovery snapshots', error);
+    const { snapshots, mount } = await this.workspace.restoreDesktop(
+      this.recoveryStore,
+      async (meta, path) => createTab({ ...meta, ...await this.files.read(path) }),
+      () => { void this.flushActiveTabBeforeDetach(); },
+    );
+    if (mount) {
+      this.mountTab(mount, { restoreUi: true });
+    } else {
+      this.renderTitle();
+      this.renderStatus();
     }
-    const recoveryIds = new Set(snapshots.map(snapshot => snapshot.id));
-    const restored: WorkspaceTab[] = [];
+    this.renderTabs();
+    this.workspace.ready = true;
+    this.workspace.persist();
 
-    if (saved) {
-      for (const meta of saved.tabs) {
-        if (meta.path) {
-          try {
-            const file = await desktop.readMarkdownFile(meta.path);
-            const path = file.path || meta.path;
-            const title = file.name || fileNameFromPath(path) || meta.title || UNTITLED_TITLE;
-            const normalized = normalizeMarkdown(file.content);
-            const stamp = await this.safeFileStamp(path);
-            restored.push(
-              createTab({
-                id: meta.id,
-                path,
-                title,
-                baselineMarkdown: normalized,
-                draftMarkdown: normalized,
-                isDirty: false,
-                diskFingerprint: stamp && stamp.exists ? stamp.fingerprint : null,
-                diskModifiedMs: stamp && stamp.exists ? stamp.modifiedMs : null,
-                selection: meta.selection ?? null,
-                scrollTop: meta.scrollTop ?? 0,
-              }),
-            );
-          } catch {
-            // Clean missing files are skipped; a matching recovery snapshot is
-            // still offered below as an untitled recovered draft.
-          }
-          continue;
-        }
-        if (recoveryIds.has(meta.id)) {
-          // Its content lives in the recovery store; do not mount an empty
-          // placeholder that would compete with the restored draft.
-          continue;
-        }
-        // Untitled clean tabs carry no content. Keep only the active one (or
-        // the sole tab); inactive empty scratch tabs are not worth restoring.
-        if (meta.id === saved.activeTabId || saved.tabs.length === 1) {
-          restored.push(
-            createTab({
-              id: meta.id,
-              path: null,
-              title: meta.title || UNTITLED_TITLE,
-              baselineMarkdown: '',
-              draftMarkdown: '',
-              isDirty: false,
-              selection: meta.selection ?? null,
-              scrollTop: meta.scrollTop ?? 0,
-            }),
-          );
-        }
-      }
-    }
-
-    const snapshotsForProcessing = await this.reconcileStartupRestore(restored, saved, snapshots);
-
+    // Only a confirmed "no startup file" on a genuinely fresh launch may turn
+    // the still-pristine blank placeholder into the welcome document. A failed
+    // check, an opened startup file, a saved workspace, or any user edit keeps
+    // the placeholder as it is: the welcome copy is never flashed and then
+    // cleared, and it never overwrites live input.
+    let startupCheck: 'none' | 'file' | 'failed' = 'failed';
     try {
       const startupFile = await desktop.getStartupFile();
       if (startupFile) {
-        await this.openStartupFile(startupFile);
+        startupCheck = 'file';
+        await this.files.open(startupFile, { reusePlaceholder: true });
+      } else {
+        startupCheck = 'none';
       }
     } catch (error) {
       this.toast(`读取启动文件失败：${toErrorMessage(error)}`, 'error');
     }
+    if (startupCheck === 'none' && this.welcomeDecisionPending) {
+      this.showDeferredWelcome();
+    }
+    this.welcomeDecisionPending = false;
 
-    await this.processPendingRecoveries(snapshotsForProcessing);
+    await this.processPendingRecoveries(snapshots);
     this.startExternalMonitor();
   }
 
-  /**
-   * Data-safe merge of the asynchronously restored session with whatever the
-   * user did while list/read/stamp were in flight: typed in the welcome tab,
-   * created tabs, opened files or closed tabs. Live dirty tabs are captured
-   * and enqueued to the recovery store before any restored tab replaces the
-   * mounted editor; the recovery list is then refreshed so those snapshots are
-   * never orphaned from this launch's prompts. Returns the snapshot list to
-   * process (live tabs are already mounted and must not prompt over themselves).
-   */
-  private async reconcileStartupRestore(
-    restored: WorkspaceTab[],
-    saved: PersistedWorkspace | null,
-    initialSnapshots: RecoverySnapshot[],
-  ): Promise<RecoverySnapshot[]> {
-    const preferredRestoredId =
-      saved?.activeTabId && restored.some(tab => tab.id === saved.activeTabId)
-        ? saved.activeTabId
-        : restored[0]?.id ?? null;
-    const liveBefore = this.tabs.slice();
-    const mountedActiveId = this.activeTabId;
-    const merge = mergeStartupTabs(restored, liveBefore, mountedActiveId, preferredRestoredId);
-    if (merge.promotedPlaceholder) {
-      merge.promotedPlaceholder.ephemeral = false;
-    }
-    const liveKeep = merge.liveTabs;
-    const liveKeepIds = new Set(liveKeep.map(tab => tab.id));
-    const recoveryWork: Promise<void>[] = [];
-
-    const mountedActive = this.activeTab();
-    if (mountedActive && liveKeepIds.has(mountedActive.id)) {
-      const capture = this.flushActiveTabBeforeDetach();
-      if (capture) {
-        recoveryWork.push(capture);
-      }
-    }
-    for (const tab of liveKeep) {
-      if (tab.id === mountedActiveId) {
-        continue;
-      }
-      this.cancelPendingAutosave(tab.id);
-      if (tab.isDirty || tab.forceDirty) {
-        recoveryWork.push(this.enqueueRecoverySnapshot(tab));
-      } else {
-        recoveryWork.push(this.deleteRecoverySnapshot(tab.id));
-      }
-    }
-    if (recoveryWork.length > 0) {
-      await Promise.all(recoveryWork.map(work => work.catch(() => undefined)));
-    }
-
-    // Build the fallback list before re-listing, then prefer the store's
-    // authoritative (FIFO-awaited) view so snapshots created/deleted during
-    // startup are reflected. Live tabs are already mounted; never prompt to
-    // restore/discard them over themselves.
-    const liveSnapshots: RecoverySnapshot[] = liveKeep
-      .filter(tab => tab.isDirty || tab.forceDirty)
-      .map(tab => ({
-        id: tab.id,
-        path: tab.path,
-        title: tab.title,
-        content: tab.draftMarkdown,
-        updatedAt: Date.now(),
-      }));
-    let snapshotsForProcessing: RecoverySnapshot[];
-    try {
-      const refreshed = await this.recoveryStore.list();
-      snapshotsForProcessing = refreshed.filter(snapshot => !liveKeepIds.has(snapshot.id));
-    } catch (error) {
-      console.warn('[Lullquill] Unable to refresh recovery snapshots after startup merge', error);
-      snapshotsForProcessing = mergeRecoverySnapshots(initialSnapshots, liveSnapshots).filter(
-        snapshot => !liveKeepIds.has(snapshot.id),
-      );
-    }
-
-    const nextActive = merge.activeTabId
-      ? merge.tabs.find(tab => tab.id === merge.activeTabId) ?? null
-      : null;
-    const keepMounted =
-      nextActive !== null && nextActive.id === mountedActiveId && liveKeepIds.has(nextActive.id);
-    this.tabs = merge.tabs;
-    this.activeTabId = nextActive?.id ?? null;
-    if (nextActive) {
-      if (keepMounted) {
-        // The user's live document is already in the single editor; just add
-        // restored tabs around it without remounting or losing undo/draft state.
-        this.renderTitle();
-        this.renderStatus();
-      } else {
-        this.mountTab(nextActive, { restoreUi: true });
-      }
-    }
-    this.renderTabs();
-    this.workspaceReady = true;
-    this.persistWorkspaceNow();
-    return snapshotsForProcessing;
-  }
-
-  private async openStartupFile(path: string): Promise<void> {
-    await this.openPathInTab(path, { reusePlaceholder: true });
-  }
-
-  /** Browser preview: metadata restores synchronously; dirty bodies come from the fallback store. */
-  private hydratePreviewWorkspace(saved: PersistedWorkspace | null): void {
+  private hydratePreviewWorkspace(): void {
     const snapshots = listBrowserRecoveriesSync();
-    const recoveryIds = new Set(snapshots.map(snapshot => snapshot.id));
-    const restored: WorkspaceTab[] = [];
-
-    if (saved) {
-      for (const meta of saved.tabs) {
-        if (meta.path === null) {
-          if (recoveryIds.has(meta.id)) {
-            continue;
-          }
-          if (meta.id === saved.activeTabId || saved.tabs.length === 1) {
-            restored.push(
-              createTab({
-                id: meta.id,
-                path: null,
-                title: meta.title || UNTITLED_TITLE,
-                baselineMarkdown: '',
-                draftMarkdown: '',
-                isDirty: false,
-                selection: meta.selection ?? null,
-                scrollTop: meta.scrollTop ?? 0,
-              }),
-            );
-          }
-        }
-        // Clean native paths cannot be re-read in browser preview. Dirty saved
-        // paths are offered through the fallback recovery store as untitled drafts.
-      }
-    }
-
-    if (restored.length > 0) {
-      this.tabs = restored;
-      const preferred =
-        saved?.activeTabId && restored.some(tab => tab.id === saved.activeTabId)
-          ? saved.activeTabId
-          : restored[0].id;
-      this.activeTabId = preferred;
-      const active = restored.find(tab => tab.id === preferred);
-      if (active) {
-        this.mountTab(active, { restoreUi: true });
-      }
+    this.workspace.restorePreview(snapshots);
+    const active = this.workspace.active;
+    if (active) {
+      this.mountTab(active, { restoreUi: true });
       this.renderTabs();
-      this.workspaceReady = true;
-      this.persistWorkspaceNow();
     } else {
-      this.createWelcomePlaceholder();
-      this.workspaceReady = true;
-      this.persistWorkspaceNow();
+      this.freshWelcomePlaceholder = this.createWelcomePlaceholder();
     }
-    this.savedWorkspaceAtStart = null;
+    this.workspace.ready = true;
+    this.workspace.persist();
     void this.processPendingRecoveries(snapshots);
   }
 
-  private createWelcomePlaceholder(): void {
+  private createWelcomePlaceholder(welcome = true): WorkspaceTab {
+    const content = welcome ? WELCOME_MARKDOWN : '';
     const tab = createTab({
       title: UNTITLED_TITLE,
-      baselineMarkdown: WELCOME_MARKDOWN,
-      draftMarkdown: WELCOME_MARKDOWN,
+      baselineMarkdown: content,
+      draftMarkdown: content,
       ephemeral: true,
     });
-    this.tabs = [tab];
-    this.activeTabId = tab.id;
+    this.workspace.add(tab);
     this.mountTab(tab, { restoreUi: false });
     this.renderTabs();
+    return tab;
   }
 
-  private recoveredMissingTitle(title: string): string {
+  /**
+   * True only while `tab` is still the untouched placeholder of a genuinely
+   * fresh launch: the sole active tab, clean, ephemeral and with its live
+   * draft exactly equal to the baseline recorded at mount time.
+   */
+  private isPristineFreshWelcome(tab: WorkspaceTab, currentDraft: string): boolean {
+    return (
+      tab === this.freshWelcomePlaceholder &&
+      this.tabs.length === 1 &&
+      this.tabs[0] === tab &&
+      this.activeTabId === tab.id &&
+      !this.state.isDirty &&
+      isPristineWelcomeTab(tab, currentDraft)
+    );
+  }
+
+  /** The placeholder stopped being the fresh first-run placeholder; never fill or reuse it as one. */
+  private abandonFreshWelcome(tab: WorkspaceTab): void {
+    if (this.freshWelcomePlaceholder === tab) {
+      this.freshWelcomePlaceholder = null;
+      this.welcomeDecisionPending = false;
+    }
+  }
+
+  /**
+   * Desktop only: startup has confirmed there is no saved workspace and no
+   * startup file. Fill the still-pristine blank placeholder with the welcome
+   * document in place (same tab id, clean baseline). If the user already typed,
+   * switched to source mode or opened another tab during the check, nothing is
+   * overwritten: a still-untouched blank placeholder is settled as an ordinary
+   * blank untitled tab instead.
+   */
+  private showDeferredWelcome(): void {
+    const tab = this.freshWelcomePlaceholder;
+    if (!tab || !this.tabs.includes(tab)) {
+      return;
+    }
+    const currentDraft = this.session.getCurrentMarkdown();
+    if (!isPristineWelcomeTab(tab, currentDraft) || this.state.isDirty) {
+      this.freshWelcomePlaceholder = null;
+      return;
+    }
+    if (this.mode !== 'wysiwyg' || this.tabs.length !== 1 || this.activeTabId !== tab.id) {
+      tab.ephemeral = false;
+      this.freshWelcomePlaceholder = null;
+      this.workspace.persist();
+      return;
+    }
+    this.cancelPendingAutosave(tab.id);
+    tab.baselineMarkdown = WELCOME_MARKDOWN;
+    tab.draftMarkdown = WELCOME_MARKDOWN;
+    tab.isDirty = false;
+    tab.forceDirty = false;
+    tab.selection = null;
+    tab.scrollTop = 0;
+    tab.generation += 1;
+    tab.ephemeral = true;
+    this.mountTab(tab, { restoreUi: false });
+    this.renderTabs();
+    this.workspace.persist();
+  }
+
+  /**
+   * Ctrl+N / "+" on the untouched first-run welcome placeholder converts that
+   * same tab into an ordinary clean blank untitled document instead of adding
+   * a second tab that would also be named 未命名. It is no longer ephemeral, so
+   * the workspace manifest persists it as an explicit clean tab and typing
+   * afterwards behaves exactly like any other new document.
+   */
+  private convertFreshWelcomeToBlank(tab: WorkspaceTab): void {
+    this.freshWelcomePlaceholder = null;
+    this.welcomeDecisionPending = false;
+    this.cancelPendingAutosave(tab.id);
+    tab.baselineMarkdown = '';
+    tab.draftMarkdown = '';
+    tab.isDirty = false;
+    tab.forceDirty = false;
+    tab.diskFingerprint = null;
+    tab.diskModifiedMs = null;
+    tab.selection = null;
+    tab.scrollTop = 0;
+    tab.generation += 1;
+    tab.ephemeral = false;
+    tab.lastConflictKey = null;
+    this.mountTab(tab, { restoreUi: false });
+    this.renderTabs();
+    this.workspace.persist();
+  }
+
+  private recoveredCopyTitle(title: string): string {
     return title.endsWith('（恢复）') ? title : `${title}（恢复）`;
   }
 
@@ -954,18 +909,30 @@ export class LullquillApp {
       diskModifiedMs: number | null;
     },
   ): Promise<void> {
-    const draft = normalizeMarkdown(snapshot.content);
-    const forceDirty = draft === options.baseline;
-    let tab = this.tabs.find(candidate => candidate.id === snapshot.id) ?? null;
+    const draft = snapshot.content;
+    let tab = this.workspace.find(snapshot.id);
+    // Deferred recovery can outlive its original tab. Never let an older
+    // snapshot acquire the newer document's writable path.
+    if (options.path && this.workspace.pathTaken(options.path, tab)) {
+      options = {
+        path: null,
+        title: this.recoveredCopyTitle(options.title),
+        baseline: '',
+        diskFingerprint: null,
+        diskModifiedMs: null,
+      };
+    }
+    const forceDirty = normalizeMarkdown(draft) === options.baseline;
 
     if (!tab && this.tabs.length === 1 && this.tabs[0].ephemeral && this.activeTabId === this.tabs[0].id) {
       const placeholder = this.tabs[0];
       const placeholderId = placeholder.id;
       this.forgetAutosave(placeholderId);
+      this.abandonFreshWelcome(placeholder);
       placeholder.id = snapshot.id;
       placeholder.ephemeral = false;
       if (this.activeTabId === placeholderId) {
-        this.activeTabId = snapshot.id;
+        this.workspace.activate(placeholder);
       }
       tab = placeholder;
     }
@@ -989,6 +956,7 @@ export class LullquillApp {
       tab.generation += 1;
       tab.ephemeral = false;
       tab.lastConflictKey = null;
+      this.workspace.activate(tab);
     } else {
       tab = createTab({
         id: snapshot.id,
@@ -1001,13 +969,12 @@ export class LullquillApp {
         diskFingerprint: options.diskFingerprint,
         diskModifiedMs: options.diskModifiedMs,
       });
-      this.tabs.push(tab);
+      this.workspace.add(tab);
     }
 
-    this.activeTabId = tab.id;
     this.mountTab(tab, { restoreUi: false });
     this.renderTabs();
-    this.persistWorkspaceNow();
+    this.workspace.persist();
     if (recoveryWork) {
       await recoveryWork.catch(() => undefined);
     }
@@ -1044,21 +1011,19 @@ export class LullquillApp {
         if (targetPath) {
           if (desktop.isTauri) {
             try {
-              const file = await desktop.readMarkdownFile(targetPath);
-              targetPath = file.path || targetPath;
-              const onDisk = normalizeMarkdown(file.content);
+              const file = await this.files.read(targetPath);
+              targetPath = file.path;
+              const onDisk = file.baselineMarkdown;
               if (onDisk === normalizeMarkdown(snapshot.content)) {
                 // The draft already reached disk; this snapshot is stale.
+                this.workspace.resolveRecovery(snapshot.id);
                 await this.deleteRecoverySnapshot(snapshot.id);
                 continue;
               }
               baseline = onDisk;
               title = snapshot.title || fileNameFromPath(targetPath) || UNTITLED_TITLE;
-              const stamp = await this.safeFileStamp(targetPath);
-              if (stamp && stamp.exists) {
-                diskFingerprint = stamp.fingerprint;
-                diskModifiedMs = stamp.modifiedMs;
-              }
+              diskFingerprint = file.diskFingerprint;
+              diskModifiedMs = file.diskModifiedMs;
             } catch {
               missing = true;
             }
@@ -1071,7 +1036,7 @@ export class LullquillApp {
         if (isMissing) {
           targetPath = null;
           baseline = '';
-          title = this.recoveredMissingTitle(
+          title = this.recoveredCopyTitle(
             snapshot.title || (snapshot.path ? fileNameFromPath(snapshot.path) : '') || UNTITLED_TITLE,
           );
           diskFingerprint = null;
@@ -1090,19 +1055,16 @@ export class LullquillApp {
           preview: snapshot.content,
         });
         if (choice === 'dismiss') {
-          if (this.closeRequestActive) {
-            // System close force-cancels the pending dialog. Let that close
-            // attempt either commit or be cancelled by the user before showing
-            // another recovery prompt.
-            await new Promise<void>(resolve => this.closeSettleWaiters.push(resolve));
-          }
-          if (this.closeCommitted || this.closeRequestActive) {
+          // A system close can dismiss the modal. Resume prompting only if it aborts.
+          if (this.close.active) await this.close.whenSettled();
+          if (this.close.committed || this.close.active) {
             return;
           }
           // The close attempt was aborted (or nothing was closed): this
           // snapshot stays for a later launch and the remaining drafts continue.
           continue;
         }
+        this.workspace.resolveRecovery(snapshot.id);
         if (choice === 'discard') {
           await this.deleteRecoverySnapshot(snapshot.id);
           continue;
@@ -1125,10 +1087,10 @@ export class LullquillApp {
       return;
     }
     this.on(window, 'focus', () => {
-      void this.checkActiveExternalChange();
+      void this.files.checkActive();
     });
     this.externalMonitorTimer = window.setInterval(() => {
-      void this.checkActiveExternalChange();
+      void this.files.checkActive();
     }, EXTERNAL_CHECK_INTERVAL_MS);
   }
 
@@ -1152,6 +1114,7 @@ export class LullquillApp {
   private bindEvents(): void {
     this.on(window, 'keydown', this.onGlobalKeyDown, true);
     this.on(window, 'resize', () => {
+      if (this.findReplace.isOpen) this.dismissOverlayOutline();
       this.scheduleToolbarUpdate();
       this.layoutTabClosers();
       this.revealActiveTab();
@@ -1163,6 +1126,7 @@ export class LullquillApp {
     this.on(this.tabNew, 'click', () => {
       void this.newDocument();
     });
+    this.disposers.push(installTabWheelScroll(this.tabViewport));
 
     // Custom caption dragging/maximizing belongs to the borderless Windows
     // shell only. macOS overlays its native titlebar controls (dragging is
@@ -1193,6 +1157,15 @@ export class LullquillApp {
 
     this.on(this.outlineToggle, 'click', () => this.setOutlineOpen(!this.state.outlineOpen, true));
     this.on(this.outlineClose, 'click', () => this.setOutlineOpen(false, true));
+    const findHost = this.must('#find-host');
+    this.on(findHost, 'focusin', () => this.dismissOverlayOutline());
+    // Docking or wrapping the find bar moves the pane without a window resize.
+    // Re-anchor fixed table tools before paint so they cannot cover Replace.
+    if (typeof ResizeObserver !== 'undefined') {
+      const findLayout = new ResizeObserver(() => this.updateTableToolbar());
+      findLayout.observe(findHost);
+      this.disposers.push(() => findLayout.disconnect());
+    }
     if (this.winMin) {
       this.on(this.winMin, 'click', () => void this.minimizeWindow());
     }
@@ -1200,7 +1173,7 @@ export class LullquillApp {
       this.on(this.winMax, 'click', () => void this.toggleMaximize());
     }
     if (this.winClose) {
-      this.on(this.winClose, 'click', () => void this.requestClose());
+      this.on(this.winClose, 'click', () => void this.close.request());
     }
     this.on(this.sourceToggle, 'click', () => this.toggleSourceMode());
 
@@ -1214,15 +1187,17 @@ export class LullquillApp {
 
     this.on(this.sourceEditor, 'input', () => this.handleSourceInput());
     this.on(this.sourceEditor, 'keydown', event => this.onSourceKeyDown(event));
+    this.on(this.sourceEditor, 'blur', () => { this.sourceTabExit = false; });
     this.on(this.sourceEditor, 'keyup', () => {
       this.updateOutlineActiveByCaret();
-      this.recordSourceSelection();
+      this.recordSelection();
     });
     this.on(this.sourceEditor, 'click', () => {
+      this.sourceTabExit = false;
       this.updateOutlineActiveByCaret();
-      this.recordSourceSelection();
+      this.recordSelection();
     });
-    this.on(this.sourceEditor, 'select', () => this.recordSourceSelection());
+    this.on(this.sourceEditor, 'select', () => this.recordSelection());
     this.on(this.sourceEditor, 'scroll', () => {
       this.onSourceScroll();
       this.updateOutlineActiveBySourceScroll();
@@ -1238,7 +1213,7 @@ export class LullquillApp {
       get editor() {
         return app.editor;
       },
-      getMarkdown: () => app.getCurrentMarkdown(),
+      getMarkdown: () => app.session.getCurrentMarkdown(),
       getState: () => ({
         ...app.state,
         stats: { ...app.state.stats },
@@ -1255,14 +1230,14 @@ export class LullquillApp {
 
   private workspaceStateSnapshot(): WorkspaceStateSnapshot {
     return {
-      ready: this.workspaceReady,
+      ready: this.workspace.ready,
       activeTabId: this.activeTabId,
       tabs: this.tabs.map(tab => {
         const isActive = tab.id === this.activeTabId;
         // The live editor keeps canonical Markdown lazy (no serialization on
         // keystrokes); the dev inspection snapshot materializes the active
         // draft on demand so it always reflects the current content.
-        const draftMarkdown = isActive ? this.getCurrentMarkdown() : tab.draftMarkdown;
+        const draftMarkdown = isActive ? this.session.getDraftMarkdown() : tab.draftMarkdown;
         return {
           id: tab.id,
           path: tab.path,
@@ -1278,8 +1253,8 @@ export class LullquillApp {
           generation: tab.generation,
         };
       }),
-      recentFiles: this.recentFiles.map(file => ({ ...file })),
-      savingTabIds: Array.from(this.saveOps.keys()),
+      recentFiles: this.workspace.recentFiles.map(file => ({ ...file })),
+      savingTabIds: Array.from(this.saves.pending.keys(), tab => tab.id),
     };
   }
 
@@ -1287,282 +1262,38 @@ export class LullquillApp {
   // Document lifecycle
   // ---------------------------------------------------------------------------
 
-  private mountEditor(markdown: string, baseDir: string | null): void {
-    if (this.editor) {
-      this.editor.destroy();
-      this.editor = null;
-    }
-    this.editorMount.innerHTML = '';
-
-    const extensions = createEditorExtensions({ baseDir });
-    const editor: Editor = new Editor({
-      element: this.editorMount,
-      extensions,
-      content: markdown,
-      contentType: 'markdown',
-      autofocus: false,
-      editorProps: {
-        attributes: {
-          spellcheck: 'false',
-          autocapitalize: 'off',
-          autocomplete: 'off',
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': '文档正文',
-        },
-        handlePaste: (_view, event): boolean => {
-          if (this.mode !== 'wysiwyg' || this.editor !== editor) {
-            return false;
-          }
-          const clipboard = event.clipboardData;
-          if (!clipboard) {
-            return false;
-          }
-          // Rich HTML from web pages keeps its structure and goes through the
-          // default ProseMirror paste pipeline untouched.
-          const html = clipboard.getData('text/html');
-          if (html && html.trim()) {
-            return false;
-          }
-          const text = clipboard.getData('text/plain');
-          if (!text) {
-            return false;
-          }
-          return insertMarkdownFromClipboard(editor, text);
-        },
-      },
-      onUpdate: ({ editor: updated }) => {
-        if (this.editor === updated && this.mode === 'wysiwyg') {
-          this.handleEditorUpdate(updated);
-        }
-      },
-      onSelectionUpdate: ({ editor: updated }) => {
-        if (this.editor === updated && this.mode === 'wysiwyg') {
-          this.updateOutlineActiveByCursor();
-          this.scheduleToolbarUpdate();
-          this.recordRichSelection();
-          this.scheduleWorkspacePersist();
-        }
-      },
-    });
-    this.editor = editor;
-  }
-
-  private activeTab(): WorkspaceTab | null {
-    return this.activeTabId ? this.tabs.find(tab => tab.id === this.activeTabId) ?? null : null;
-  }
-
-  private findTab(tabId: string | null | undefined): WorkspaceTab | null {
-    return tabId ? this.tabs.find(tab => tab.id === tabId) ?? null : null;
-  }
-
-  private findTabByPath(path: string): WorkspaceTab | null {
-    return this.tabs.find(tab => tab.path !== null && pathsEqual(tab.path, path)) ?? null;
-  }
-
-  /**
-   * Mount one tab's canonical draft into the single TipTap editor. A dirty
-   * tab's revision tracker is keyed to its saved baseline (disk/empty), never
-   * to the draft, so restored recovery drafts stay dirty until saved.
-   */
-  private mountTab(tab: WorkspaceTab, options: { restoreUi: boolean; focus?: 'editor' | 'tab' }): void {
+  private mountTab(tab: WorkspaceTab, options: { restoreUi: boolean; focus?: 'editor' | 'tab' | 'preserve' }): void {
     this.cancelPendingAnalysis();
     this.menuBar.close(false);
-    this.mode = 'wysiwyg';
-    this.sourceText = '';
-    this.sourceBaselineRaw = null;
+    const sourceView = this.session.mount(tab, this.close.sourceViewFor(tab));
     this.applyModeUi();
-
-    const normalizedDraft = normalizeMarkdown(tab.draftMarkdown);
-    const baseDir = tab.path ? dirNameFromPath(tab.path) || null : null;
-    this.mountEditor(normalizedDraft, baseDir);
-
-    this.state.tabId = tab.id;
-    this.state.path = tab.path;
-    this.state.title = tab.title || UNTITLED_TITLE;
-    this.state.revision = 0;
-    this.state.savedRevision = 0;
-    this.state.diskFingerprint = tab.diskFingerprint;
-    this.state.diskModifiedMs = tab.diskModifiedMs;
-
-    if (tab.isDirty || tab.forceDirty) {
-      const normalizedBaseline = normalizeMarkdown(tab.baselineMarkdown);
-      tab.baselineMarkdown = normalizedBaseline;
-      this.state.baselineMarkdown = normalizedBaseline;
-      const baselineDoc = this.docFromMarkdown(normalizedBaseline);
-      if (baselineDoc) {
-        this.revisions.markSaved(baselineDoc);
-      }
-      tab.isDirty = true;
-      tab.draftMarkdown = this.getRichMarkdown();
-    } else {
-      // Existing clean loads canonicalize the baseline from what the rich
-      // parser produced; preserve that exactly for round-trip stability.
-      const canonical = this.getRichMarkdown();
-      tab.baselineMarkdown = canonical;
-      tab.draftMarkdown = canonical;
-      this.state.baselineMarkdown = canonical;
-      if (this.editor) {
-        this.revisions.markSaved(this.editor.state.doc);
-      }
-      tab.isDirty = false;
-    }
-
-    this.sourceEditor.value = '';
     this.editorPane.scrollTop = 0;
-    this.syncFromEditor();
-    // Arrow-key tab navigation keeps focus in the tab strip; mouse clicks,
-    // Ctrl+Tab and new/open flows still land focus in the editor.
-    if ((options.focus ?? 'editor') === 'editor') {
-      this.focusEditor();
-    }
-    if (options.restoreUi) {
-      this.restoreTabSelection(tab);
-      this.editorPane.scrollTop = Number.isFinite(tab.scrollTop) ? Math.max(0, tab.scrollTop) : 0;
-    }
-    this.syncActiveTabItem();
-  }
-
-  private restoreTabSelection(tab: WorkspaceTab): void {
-    const editor = this.editor;
-    const saved = tab.selection;
-    if (!editor || !saved || saved.mode !== 'wysiwyg') {
-      return;
-    }
-    const size = editor.state.doc.content.size;
-    const max = Math.max(1, size - 1);
-    const clamp = (value: number) => Math.min(max, Math.max(1, Math.trunc(value)));
-    const from = clamp(Math.min(saved.from, saved.to));
-    const to = clamp(Math.max(saved.from, saved.to));
-    try {
-      editor.commands.setTextSelection({ from, to });
-    } catch {
-      try {
-        editor.commands.setTextSelection(from);
-      } catch {
-        // Positions changed beyond recognition; leave the caret at the start.
+    if (sourceView) {
+      this.syncFromSource();
+      this.session.restoreSourceView(tab, sourceView, (options.focus ?? 'editor') === 'editor');
+      this.updateOutlineActiveByCaret();
+    } else {
+      this.syncFromEditor();
+      if ((options.focus ?? 'editor') === 'editor') this.focusEditor();
+      if (options.restoreUi) {
+        this.session.restoreRichSelection(tab);
+        this.editorPane.scrollTop = Math.max(0, tab.scrollTop);
       }
     }
   }
 
-  private recordRichSelection(): void {
-    const tab = this.activeTab();
-    const editor = this.editor;
-    if (!tab || !editor || this.mode !== 'wysiwyg' || !this.tabs.includes(tab)) {
-      return;
-    }
-    tab.selection = {
-      from: editor.state.selection.from,
-      to: editor.state.selection.to,
-      mode: 'wysiwyg',
-    };
-  }
-
-  private recordSourceSelection(): void {
-    const tab = this.activeTab();
-    if (!tab || this.mode !== 'source') {
-      return;
-    }
-    tab.selection = {
-      from: this.sourceEditor.selectionStart,
-      to: this.sourceEditor.selectionEnd,
-      mode: 'source',
-    };
-    this.scheduleWorkspacePersist();
+  private recordSelection(): void {
+    const tab = this.workspace.active;
+    if (!tab) return;
+    this.session.recordSelection(tab);
+    this.workspace.schedulePersist();
   }
 
   private recordActiveUi(): void {
-    const tab = this.activeTab();
-    if (!tab) {
-      return;
-    }
-    if (this.mode === 'source') {
-      tab.selection = {
-        from: this.sourceEditor.selectionStart,
-        to: this.sourceEditor.selectionEnd,
-        mode: 'source',
-      };
-      tab.scrollTop = this.sourceEditor.scrollTop;
-    } else if (this.editor) {
-      tab.selection = {
-        from: this.editor.state.selection.from,
-        to: this.editor.state.selection.to,
-        mode: 'wysiwyg',
-      };
-      tab.scrollTop = this.editorPane.scrollTop;
-    }
-  }
-
-  private get mode(): EditorMode {
-    return this.state.mode;
-  }
-
-  private set mode(next: EditorMode) {
-    this.state.mode = next;
-  }
-
-  private getRichMarkdown(): string {
-    if (!this.editor) {
-      return '';
-    }
-    return normalizeMarkdown(this.editor.getMarkdown());
-  }
-
-  private getCurrentMarkdown(): string {
-    if (this.mode === 'source') {
-      return normalizeMarkdown(this.sourceText);
-    }
-    return this.getRichMarkdown();
-  }
-
-  private plainTextOf(doc: ProseMirrorNode): string {
-    return doc.textBetween(0, doc.content.size, '\n', ' ');
-  }
-
-  private editorPlainText(): string {
-    if (!this.editor) {
-      return '';
-    }
-    return this.plainTextOf(this.editor.state.doc);
-  }
-
-  private sourcePlainText(source: string): string {
-    if (!source.trim() || !this.editor) {
-      return '';
-    }
-    try {
-      const json = this.editor.markdown?.parse(source);
-      if (!json) {
-        return source;
-      }
-      const doc = this.editor.schema.nodeFromJSON(json);
-      return this.plainTextOf(doc);
-    } catch {
-      return source;
-    }
-  }
-
-  /** Rebuild a ProseMirror node from Markdown without replacing the current editor. */
-  private docFromMarkdown(markdown: string): ProseMirrorNode | null {
-    if (!this.editor?.markdown) {
-      return null;
-    }
-    try {
-      const json = this.editor.markdown.parse(markdown);
-      if (!json) {
-        return null;
-      }
-      // marked parses an empty string to a doc with no block children, which
-      // is not a valid ProseMirror doc. TipTap's real empty doc is one empty
-      // paragraph; build that explicitly so baseline '' can be compared.
-      const content = (json as { content?: unknown[] }).content;
-      if ((!Array.isArray(content) || content.length === 0) && normalizeMarkdown(markdown) === '') {
-        return this.editor.schema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph' }] });
-      }
-      return this.editor.schema.nodeFromJSON(json);
-    } catch {
-      return null;
-    }
+    const tab = this.workspace.active;
+    if (!tab) return;
+    this.session.recordSelection(tab);
+    tab.scrollTop = this.mode === 'source' ? this.sourceEditor.scrollTop : this.editorPane.scrollTop;
   }
 
   private cancelPendingAnalysis(): void {
@@ -1596,12 +1327,13 @@ export class LullquillApp {
    * ProseMirror tree walk happens here; only the immutable-node fingerprint
    * and the title/save indicator are updated synchronously.
    */
-  private handleEditorUpdate(editor: Editor): void {
-    this.state.revision += 1;
-    const tab = this.activeTab();
-    const dirty = this.revisions.isDirty(editor.state.doc) || Boolean(tab?.forceDirty);
+  private handleEditorUpdate(): void {
+    const tab = this.workspace.active;
+    if (!tab) return;
+    this.session.recordEdit(tab);
+    const dirty = this.session.isDirty() || tab.forceDirty;
     this.applyActiveDirty(dirty);
-    if (dirty && tab) {
+    if (dirty) {
       this.scheduleAutosave(tab.id);
     }
     this.renderTitle();
@@ -1617,7 +1349,7 @@ export class LullquillApp {
     }
     const revision = this.state.revision;
     const doc = editor.state.doc;
-    const plain = this.plainTextOf(doc);
+    const plain = this.session.plainTextOf(doc);
     const headings = this.extractHeadings(doc);
 
     let stats: TextStats;
@@ -1653,17 +1385,13 @@ export class LullquillApp {
     if (!editor) {
       return;
     }
-    const tab = this.activeTab();
-    const dirty = this.revisions.isDirty(editor.state.doc) || Boolean(tab?.forceDirty);
+    const tab = this.workspace.active;
+    const dirty = this.session.isDirty() || Boolean(tab?.forceDirty);
     this.applyActiveDirty(dirty);
-    if (tab) {
-      tab.isDirty = dirty;
-      tab.draftMarkdown = this.getRichMarkdown();
-    }
     if (dirty && tab) {
       this.scheduleAutosave(tab.id);
     }
-    this.state.stats = countTextStats(this.editorPlainText());
+    this.state.stats = countTextStats(this.session.plainTextOf(editor.state.doc));
     this.headings = this.extractHeadings(editor.state.doc);
     this.refreshOutline();
     this.updateOutlineActiveByCursor();
@@ -1695,73 +1423,11 @@ export class LullquillApp {
   }
 
   // ---------------------------------------------------------------------------
-  // Save / open / new / close
-  // ---------------------------------------------------------------------------
-
-  // ---------------------------------------------------------------------------
   // Workspace session / tabs / recent files
   // ---------------------------------------------------------------------------
 
-  /**
-   * Persist the tiny session manifest. Bodies are never written to
-   * localStorage here; dirty content belongs to the recovery store.
-   */
-  private persistWorkspaceNow(): void {
-    if (!this.workspaceReady) {
-      return;
-    }
-    if (this.workspacePersistTimer !== null) {
-      window.clearTimeout(this.workspacePersistTimer);
-      this.workspacePersistTimer = null;
-    }
-    const active = this.activeTab();
-    if (active) {
-      this.recordActiveUi();
-    }
-    if (
-      this.tabs.length === 1 &&
-      this.tabs[0].ephemeral &&
-      !this.tabs[0].isDirty &&
-      !this.tabs[0].forceDirty
-    ) {
-      // An untouched welcome placeholder is recreated afresh on next launch.
-      removeWorkspace();
-      return;
-    }
-    const manifest = buildPersistedWorkspace(this.tabs, this.activeTabId, Date.now());
-    writeWorkspace(undefined, manifest);
-  }
-
-  private scheduleWorkspacePersist(delay = WORKSPACE_PERSIST_DEBOUNCE_MS): void {
-    if (!this.workspaceReady) {
-      return;
-    }
-    if (this.workspacePersistTimer !== null) {
-      window.clearTimeout(this.workspacePersistTimer);
-    }
-    this.workspacePersistTimer = window.setTimeout(() => {
-      this.workspacePersistTimer = null;
-      this.persistWorkspaceNow();
-    }, delay);
-  }
-
-  private recordRecentFile(path: string, title: string): void {
-    this.recentFiles = addRecentFile(this.recentFiles, { path, title });
-    writeRecentFiles(this.recentFiles);
-  }
-
-  private forgetRecentFile(path: string): void {
-    this.recentFiles = removeRecentFile(this.recentFiles, path);
-    writeRecentFiles(this.recentFiles);
-  }
-
-  private clearRecentFiles(): void {
-    this.recentFiles = [];
-    writeRecentFiles(this.recentFiles);
-  }
-
   private async openRecentFilesDialog(): Promise<void> {
-    if (this.closeRequestActive) {
+    if (this.close.active) {
       return;
     }
     const dialogs = await this.dialogsOrNotify();
@@ -1769,11 +1435,11 @@ export class LullquillApp {
       return;
     }
     dialogs.openRecentDialog(this.modalHost, {
-      entries: this.recentFiles.map(file => ({ ...file })),
+      entries: this.workspace.recentFiles.map(file => ({ ...file })),
       onOpen: entry => {
-        void this.openPathInTab(entry.path);
+        void this.files.open(entry.path);
       },
-      onClear: () => this.clearRecentFiles(),
+      onClear: () => this.workspace.clearRecentFiles(),
     });
   }
 
@@ -1786,6 +1452,7 @@ export class LullquillApp {
 
     for (const tab of this.tabs) {
       const active = tab.id === this.activeTabId;
+      const titleText = active ? this.state.title : tab.title;
       const dirty = active ? this.state.isDirty || tab.forceDirty : tab.isDirty || tab.forceDirty;
       // The tab is the only interactive element owned by role=tablist: a
       // native button with role=tab and presentational spans as its only
@@ -1799,8 +1466,8 @@ export class LullquillApp {
       item.setAttribute('aria-selected', active ? 'true' : 'false');
       item.setAttribute('aria-controls', 'editor-pane');
       item.tabIndex = active ? 0 : -1;
-      item.title = `${tab.title}${dirty ? ' · 未保存' : ''}`;
-      item.setAttribute('aria-label', `${tab.title}${dirty ? '，未保存' : ''}`);
+      item.title = `${titleText}${dirty ? ' · 未保存' : ''}`;
+      item.setAttribute('aria-label', `${titleText}${dirty ? '，未保存' : ''}`);
 
       const dirtyDot = document.createElement('span');
       dirtyDot.className = 'tab-dirty';
@@ -1809,7 +1476,7 @@ export class LullquillApp {
 
       const title = document.createElement('span');
       title.className = 'tab-title';
-      title.textContent = tab.title;
+      title.textContent = titleText;
       item.appendChild(title);
 
       // The close button is an independent native button in the sibling
@@ -1820,15 +1487,42 @@ export class LullquillApp {
       close.className = `tab-close${active ? ' is-active' : ''}`;
       close.dataset.tabId = tab.id;
       close.dataset.active = active ? 'true' : 'false';
-      close.setAttribute('aria-label', `关闭 ${tab.title}`);
+      close.setAttribute('aria-label', `关闭 ${titleText}`);
       close.title = `关闭标签页 (${formatShortcut('Ctrl+W')})`;
       close.innerHTML = icon('close', 12);
-      close.addEventListener('click', () => {
-        void this.closeTab(tab.id);
+      // Middle click closes a tab like its close button. Suppressing the
+      // middle button's mousedown default prevents Windows autoscroll and
+      // focus theft; suppressing auxclick prevents paste/navigation defaults.
+      // Clean inactive tabs therefore close without switching; dirty tabs go
+      // through closeTab's existing save/discard/cancel confirmation.
+      const suppressMiddleButton = (event: MouseEvent): void => {
+        if (event.button === 1) {
+          event.preventDefault();
+        }
+      };
+      const closeOnMiddleClick = (event: MouseEvent): void => {
+        if (event.button !== 1) {
+          return;
+        }
+        event.preventDefault();
+        void this.close.closeTab(tab.id);
+      };
+      close.addEventListener('mousedown', suppressMiddleButton);
+      close.addEventListener('auxclick', closeOnMiddleClick);
+      close.addEventListener('click', event => {
+        if (event.button !== 0) {
+          return;
+        }
+        void this.close.closeTab(tab.id);
       });
       this.tabClosers.appendChild(close);
 
-      item.addEventListener('click', () => {
+      item.addEventListener('mousedown', suppressMiddleButton);
+      item.addEventListener('auxclick', closeOnMiddleClick);
+      item.addEventListener('click', event => {
+        if (event.button !== 0) {
+          return;
+        }
         void this.switchTab(tab.id);
       });
       item.addEventListener('keydown', event => {
@@ -1924,16 +1618,16 @@ export class LullquillApp {
     // closer layer itself: the scroll viewport has a 3px padding/clip bleed for
     // the active pill's shadow, while absolute children originate at its edge.
     const layerLeft = this.tabClosers.getBoundingClientRect().left;
-    for (const tab of this.tabBar.querySelectorAll<HTMLElement>('.tab-item')) {
-      const tabId = tab.dataset.tabId;
-      if (!tabId) {
-        continue;
-      }
-      const close = Array.from(closes).find(candidate => candidate.dataset.tabId === tabId);
-      if (close) {
-        close.style.left = `${tab.getBoundingClientRect().right - layerLeft}px`;
-      }
-    }
+    // renderTabs creates the two lists in lockstep. Read all geometry before
+    // moving any buttons so a write cannot force layout for the next read.
+    const edges = Array.from(
+      this.tabBar.querySelectorAll('.tab-item'),
+      tab => tab.getBoundingClientRect().right - layerLeft,
+    );
+    closes.forEach((close, index) => {
+      const left = `${edges[index]}px`;
+      if (close.style.left !== left) close.style.left = left;
+    });
   }
 
   /** Track title/width changes (rename, fonts, breakpoints) and re-pin the closers. */
@@ -1955,43 +1649,25 @@ export class LullquillApp {
     }
   }
 
-  /** Patch live dirty/title/selection state into the existing tab strip without rebuilding it. */
+  /** Selection and membership changes go through renderTabs. Edits only affect the active pair. */
   private syncActiveTabItem(): void {
-    const items = Array.from(this.tabBar.querySelectorAll<HTMLElement>('.tab-item'));
-    const closes = Array.from(this.tabClosers.querySelectorAll<HTMLButtonElement>('.tab-close'));
-    for (const tab of this.tabs) {
-      const item = items.find(candidate => candidate.dataset.tabId === tab.id);
-      if (!item) {
-        continue;
-      }
-      const active = tab.id === this.activeTabId;
-      const titleText = active ? this.state.title : tab.title;
-      const dirty = active ? this.state.isDirty || tab.forceDirty : tab.isDirty || tab.forceDirty;
-      item.id = this.tabElementId(tab.id);
-      item.classList.toggle('is-active', active);
-      item.classList.toggle('is-dirty', dirty);
-      item.setAttribute('aria-selected', active ? 'true' : 'false');
-      item.setAttribute('aria-controls', 'editor-pane');
-      item.tabIndex = active ? 0 : -1;
-      item.title = `${titleText}${dirty ? ' · 未保存' : ''}`;
-      item.setAttribute('aria-label', `${titleText}${dirty ? '，未保存' : ''}`);
-      const titleEl = item.querySelector<HTMLElement>('.tab-title');
-      if (titleEl) {
-        titleEl.textContent = titleText;
-      }
-      const close = closes.find(candidate => candidate.dataset.tabId === tab.id);
-      if (close) {
-        close.id = this.tabCloseElementId(tab.id);
-        close.classList.toggle('is-active', active);
-        close.dataset.active = active ? 'true' : 'false';
-        close.setAttribute('aria-label', `关闭 ${titleText}`);
-      }
+    const tab = this.workspace.active;
+    const item = this.tabBar.querySelector<HTMLElement>('.tab-item.is-active');
+    if (!tab || !item || item.dataset.tabId !== tab.id) return;
+
+    const { title } = this.state;
+    const dirty = this.state.isDirty || tab.forceDirty;
+    item.classList.toggle('is-dirty', dirty);
+    item.title = `${title}${dirty ? ' · 未保存' : ''}`;
+    item.setAttribute('aria-label', `${title}${dirty ? '，未保存' : ''}`);
+    const label = item.querySelector('.tab-title');
+    if (label && label.textContent !== title) {
+      label.textContent = title;
+      this.tabClosers.querySelector('.tab-close.is-active')?.setAttribute('aria-label', `关闭 ${title}`);
     }
-    this.syncTabPanelLabel();
-    this.layoutTabClosers();
-    // Dirty-dot visibility and title changes happen here without a renderTabs
-    // rebuild; reveal after the width has changed so the active tab and its
-    // sibling close button stay inside the scroller.
+    // The observer repositions the close buttons before paint if the tab
+    // actually grew. Avoid an extra full-strip measurement on the first edit.
+    if (!this.tabLayoutObserver) this.layoutTabClosers();
     this.revealActiveTab();
     this.pushFolderMenu();
   }
@@ -2002,20 +1678,21 @@ export class LullquillApp {
   }
 
   /**
-   * Capture the active tab's canonical Markdown, selection, scroll and dirty
+   * Capture the active tab's current draft, selection, scroll and dirty
    * flag before any operation mounts another document over the single editor.
    * Dirty tabs enqueue a recovery snapshot immediately (FIFO with later deletes).
    */
   private flushActiveTabBeforeDetach(): Promise<void> | null {
-    const outgoing = this.activeTab();
+    const outgoing = this.workspace.active;
     if (!outgoing) {
       return null;
     }
     this.recordActiveUi();
-    const draft = this.getCurrentMarkdown();
+    this.close.beforeDetach(outgoing);
+    const draft = this.session.getDraftMarkdown();
     outgoing.draftMarkdown = draft;
     if (this.mode === 'source') {
-      outgoing.isDirty = outgoing.forceDirty || draft !== outgoing.baselineMarkdown;
+      outgoing.isDirty = outgoing.forceDirty || normalizeMarkdown(draft) !== outgoing.baselineMarkdown;
       this.state.isDirty = outgoing.isDirty;
     } else {
       outgoing.isDirty = outgoing.isDirty || outgoing.forceDirty || this.state.isDirty;
@@ -2026,8 +1703,11 @@ export class LullquillApp {
       : this.deleteRecoverySnapshot(outgoing.id);
   }
 
-  private async switchTab(tabId: string, focusTarget: 'editor' | 'tab' = 'editor'): Promise<boolean> {
-    const target = this.findTab(tabId);
+  private async switchTab(
+    tabId: string,
+    focusTarget: 'editor' | 'tab' | 'preserve' = 'editor',
+  ): Promise<boolean> {
+    const target = this.workspace.find(tabId);
     if (!target) {
       return false;
     }
@@ -2039,18 +1719,18 @@ export class LullquillApp {
     }
 
     const recoveryWork = this.flushActiveTabBeforeDetach();
-    this.activeTabId = target.id;
+    this.workspace.activate(target);
     this.mountTab(target, { restoreUi: true, focus: focusTarget });
     this.renderTabs();
     if (focusTarget === 'tab') {
       this.focusTabItem(target.id);
     }
-    this.persistWorkspaceNow();
+    this.workspace.persist();
     if (recoveryWork) {
       await recoveryWork.catch(() => undefined);
     }
     if (desktop.isTauri && this.tabs.includes(target)) {
-      void this.checkTabExternalChange(target);
+      void this.files.checkActive();
     }
     return true;
   }
@@ -2091,6 +1771,7 @@ export class LullquillApp {
   }
 
   private async deleteRecoverySnapshot(id: string): Promise<void> {
+    if (this.workspace.hasPendingRecovery(id)) return;
     try {
       await this.recoveryStore.delete(id);
     } catch (error) {
@@ -2121,42 +1802,19 @@ export class LullquillApp {
   }
 
   private async runAutosave(tabId: string): Promise<void> {
-    const tab = this.findTab(tabId);
+    const tab = this.workspace.find(tabId);
     if (!tab) {
       return;
     }
-    let content: string;
-    let dirty: boolean;
     if (this.activeTabId === tabId) {
-      content = this.getCurrentMarkdown();
-      dirty = this.state.isDirty || tab.forceDirty;
-      tab.draftMarkdown = content;
-      tab.isDirty = dirty;
-    } else {
-      content = tab.draftMarkdown;
-      dirty = tab.isDirty || tab.forceDirty;
+      tab.draftMarkdown = this.session.getDraftMarkdown();
+      tab.isDirty = this.state.isDirty || tab.forceDirty;
     }
-    if (!dirty) {
-      return;
-    }
-    // Queue immediately (no awaits before enqueue) so any later delete for
-    // this tab is ordered behind this snapshot and wins.
-    const snapshot: RecoverySnapshot = {
-      id: tab.id,
-      path: tab.path,
-      title: tab.title,
-      content,
-      updatedAt: Date.now(),
-    };
-    try {
-      await this.recoveryStore.save(snapshot);
-    } catch (error) {
-      this.handleRecoveryError(error);
-    }
+    if (tab.isDirty || tab.forceDirty) await this.enqueueRecoverySnapshot(tab);
   }
 
   private applyActiveDirty(next: boolean): void {
-    const tab = this.activeTab();
+    const tab = this.workspace.active;
     const prev = tab ? tab.isDirty : this.state.isDirty;
     this.state.isDirty = next;
     if (!tab) {
@@ -2164,7 +1822,17 @@ export class LullquillApp {
     }
     tab.isDirty = next;
     if (next) {
+      if (this.workspace.hasPendingRecovery(tab.id)) {
+        this.forgetAutosave(tab.id);
+        this.workspace.claimDraft(tab);
+        this.state.tabId = tab.id;
+        this.renderTabs();
+        this.workspace.persist();
+      }
       tab.ephemeral = false;
+      // Any real edit claims the fresh placeholder for the user: the deferred
+      // welcome copy must never replace what they typed.
+      this.abandonFreshWelcome(tab);
     } else if (prev) {
       this.cancelPendingAutosave(tab.id);
       void this.deleteRecoverySnapshot(tab.id);
@@ -2176,12 +1844,24 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private async newDocument(): Promise<void> {
-    if (this.closeRequestActive) {
+    if (this.close.active) {
       return;
     }
-    const current = this.activeTab();
+    const current = this.workspace.active;
     if (current) {
-      const draft = this.getCurrentMarkdown();
+      const draft = this.session.getCurrentMarkdown();
+      // The untouched first-run welcome placeholder (browser preview, or a
+      // desktop launch whose startup checks already finished) is converted in
+      // place into one ordinary blank untitled document. A desktop placeholder
+      // still waiting for the startup-file answer is included: Ctrl+N claims
+      // it, so the deferred welcome copy is cancelled rather than filled later.
+      // This check must precede the generic empty-untitled check below because
+      // the waiting desktop placeholder is also blank.
+      const pendingSession = !this.workspace.ready && isPristineWelcomeTab(current, draft);
+      if (pendingSession || this.isPristineFreshWelcome(current, draft)) {
+        this.convertFreshWelcomeToBlank(current);
+        return;
+      }
       if (isUntitledEmptyClean({ ...current, isDirty: this.state.isDirty || current.isDirty }, draft)) {
         // Ctrl+N / + on an already untouched empty scratch tab just focuses it.
         this.focusEditor();
@@ -2189,25 +1869,18 @@ export class LullquillApp {
       }
     }
     const recoveryWork = this.flushActiveTabBeforeDetach();
-    const tab = createTab({
-      title: UNTITLED_TITLE,
-      baselineMarkdown: '',
-      draftMarkdown: '',
-      isDirty: false,
-      ephemeral: false,
-    });
-    this.tabs.push(tab);
-    this.activeTabId = tab.id;
+    const tab = createTab();
+    this.workspace.add(tab);
     this.mountTab(tab, { restoreUi: false });
     this.renderTabs();
-    this.persistWorkspaceNow();
+    this.workspace.persist();
     if (recoveryWork) {
       await recoveryWork.catch(() => undefined);
     }
   }
 
   private async openDocument(): Promise<void> {
-    if (this.closeRequestActive) {
+    if (this.close.active) {
       return;
     }
     if (!desktop.isTauri) {
@@ -2224,188 +1897,33 @@ export class LullquillApp {
     if (!path) {
       return;
     }
-    await this.openPathInTab(path);
-  }
-
-  private async openPathInTab(path: string, options: { reusePlaceholder?: boolean } = {}): Promise<boolean> {
-    if (!desktop.isTauri) {
-      this.toast('浏览器预览模式不支持打开本地文件，请在 Lullquill 桌面应用中使用。', 'info');
-      return false;
-    }
-    const alreadyOpen = this.findTabByPath(path);
-    if (alreadyOpen) {
-      this.recordRecentFile(alreadyOpen.path || path, alreadyOpen.title);
-      await this.switchTab(alreadyOpen.id);
-      return true;
-    }
-
-    let file: { path: string; name: string; content: string };
-    try {
-      file = await desktop.readMarkdownFile(path);
-    } catch (error) {
-      // Missing/unreadable entries must not linger in the recent list.
-      this.forgetRecentFile(path);
-      this.toast(`打开失败：${toErrorMessage(error)}`, 'error');
-      return false;
-    }
-
-    const finalPath = file.path || path;
-    const racedExisting = this.findTabByPath(finalPath);
-    if (racedExisting) {
-      this.recordRecentFile(finalPath, racedExisting.title);
-      await this.switchTab(racedExisting.id);
-      return true;
-    }
-
-    const title = file.name || fileNameFromPath(finalPath) || UNTITLED_TITLE;
-    const normalized = normalizeMarkdown(file.content);
-    const stamp = await this.safeFileStamp(finalPath);
-    const diskFingerprint = stamp && stamp.exists ? stamp.fingerprint : null;
-    const diskModifiedMs = stamp && stamp.exists ? stamp.modifiedMs : null;
-
-    let tab: WorkspaceTab;
-    let recoveryWork: Promise<void> | null = null;
-    const placeholder =
-      options.reusePlaceholder &&
-      this.tabs.length === 1 &&
-      this.tabs[0].ephemeral &&
-      this.activeTabId === this.tabs[0].id
-        ? this.tabs[0]
-        : null;
-    if (placeholder) {
-      const oldId = placeholder.id;
-      this.forgetAutosave(oldId);
-      placeholder.id = createTabId();
-      placeholder.path = finalPath;
-      placeholder.title = title;
-      placeholder.baselineMarkdown = normalized;
-      placeholder.draftMarkdown = normalized;
-      placeholder.isDirty = false;
-      placeholder.forceDirty = false;
-      placeholder.diskFingerprint = diskFingerprint;
-      placeholder.diskModifiedMs = diskModifiedMs;
-      placeholder.selection = null;
-      placeholder.scrollTop = 0;
-      placeholder.generation += 1;
-      placeholder.ephemeral = false;
-      placeholder.lastConflictKey = null;
-      tab = placeholder;
-    } else {
-      recoveryWork = this.flushActiveTabBeforeDetach();
-      tab = createTab({
-        path: finalPath,
-        title,
-        baselineMarkdown: normalized,
-        draftMarkdown: normalized,
-        isDirty: false,
-        diskFingerprint,
-        diskModifiedMs,
-      });
-      this.tabs.push(tab);
-    }
-
-    this.activeTabId = tab.id;
-    this.mountTab(tab, { restoreUi: false });
-    this.renderTabs();
-    this.recordRecentFile(finalPath, title);
-    this.persistWorkspaceNow();
-    if (recoveryWork) {
-      await recoveryWork.catch(() => undefined);
-    }
-    return true;
-  }
-
-  private async closeTab(tabId: string): Promise<boolean> {
-    if (this.closeRequestActive || this.closingTabIds.has(tabId)) {
-      return false;
-    }
-    const tab = this.findTab(tabId);
-    if (!tab) {
-      return false;
-    }
-    this.closingTabIds.add(tabId);
-    try {
-      const activeDirty = this.activeTabId === tabId && (this.state.isDirty || tab.forceDirty);
-      if (tab.isDirty || tab.forceDirty || activeDirty) {
-        if (this.activeTabId !== tabId) {
-          const activated = await this.switchTab(tabId);
-          if (!activated) {
-            return false;
-          }
-        }
-        const current = this.findTab(tabId);
-        if (!current) {
-          return false;
-        }
-        const dialogs = await this.dialogsOrNotify();
-        if (!dialogs) {
-          return false;
-        }
-        const choice = await dialogs.confirmUnsaved(this.modalHost, current.title);
-        if (choice === 'cancel') {
-          return false;
-        }
-        if (choice === 'save') {
-          const saved = await this.saveDocument();
-          if (!saved) {
-            return false;
-          }
-          // Newer edits made while the write was in flight keep the tab open.
-          if (
-            current.isDirty ||
-            current.forceDirty ||
-            (this.activeTabId === tabId && this.state.isDirty)
-          ) {
-            return false;
-          }
-        }
-      }
-      return await this.removeTab(tabId);
-    } finally {
-      this.closingTabIds.delete(tabId);
-    }
+    await this.files.open(path);
   }
 
   private async removeTab(tabId: string): Promise<boolean> {
-    const tab = this.findTab(tabId);
+    const tab = this.workspace.find(tabId);
     if (!tab) {
       return false;
     }
-    const index = this.tabs.indexOf(tab);
     const wasActive = this.activeTabId === tabId;
     this.forgetAutosave(tabId);
     tab.generation += 1;
     // Enqueue deletion immediately after cancelling timers. FIFO ordering keeps
     // it behind any snapshot that was already in flight.
     const recoveryDeletion = this.deleteRecoverySnapshot(tabId);
-    this.tabs.splice(index, 1);
+    this.workspace.remove(tab);
 
-    if (wasActive) {
-      if (this.tabs.length === 0) {
-        const fresh = createTab({
-          title: UNTITLED_TITLE,
-          baselineMarkdown: '',
-          draftMarkdown: '',
-          isDirty: false,
-          ephemeral: false,
-        });
-        this.tabs.push(fresh);
-        this.activeTabId = fresh.id;
-        this.mountTab(fresh, { restoreUi: false });
-      } else {
-        const next = this.tabs[Math.min(index, this.tabs.length - 1)];
-        this.activeTabId = next.id;
-        this.mountTab(next, { restoreUi: true });
-      }
+    const activeNow = this.workspace.active;
+    if (wasActive && activeNow) {
+      this.mountTab(activeNow, { restoreUi: true });
       this.renderTabs();
-      this.persistWorkspaceNow();
-      const activeNow = this.activeTab();
-      if (desktop.isTauri && activeNow) {
-        void this.checkTabExternalChange(activeNow);
+      this.workspace.persist();
+      if (desktop.isTauri) {
+        void this.files.checkActive();
       }
     } else {
       this.renderTabs();
-      this.persistWorkspaceNow();
+      this.workspace.persist();
       // The clicked close button no longer exists; keep keyboard input in the
       // still-active document instead of dropping focus to <body>.
       this.focusEditor();
@@ -2428,696 +1946,9 @@ export class LullquillApp {
     if (this.activeTabId === tab.id) {
       this.mountTab(tab, { restoreUi: false });
       this.renderTabs();
-      this.persistWorkspaceNow();
+      this.workspace.persist();
     }
     await deletion;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Conflict-safe saves
-  // ---------------------------------------------------------------------------
-
-  private captureSaveState(tab: WorkspaceTab): SaveCapture | null {
-    if (this.activeTabId === tab.id) {
-      if (!this.editor) {
-        return null;
-      }
-      const savingInSource = this.mode === 'source';
-      return {
-        tab,
-        tabId: tab.id,
-        generation: tab.generation,
-        wasActive: true,
-        mode: this.mode,
-        markdown: savingInSource ? normalizeMarkdown(this.sourceText) : this.getRichMarkdown(),
-        richDoc: savingInSource ? null : this.editor.state.doc,
-        sourceRaw: savingInSource ? this.sourceText : null,
-        capturedRevision: this.state.revision,
-        savedTitle: this.state.title,
-      };
-    }
-    return {
-      tab,
-      tabId: tab.id,
-      generation: tab.generation,
-      wasActive: false,
-      mode: 'wysiwyg',
-      markdown: normalizeMarkdown(tab.draftMarkdown),
-      richDoc: null,
-      sourceRaw: null,
-      capturedRevision: 0,
-      savedTitle: tab.title,
-    };
-  }
-
-  private async saveDocument(forceDialog = false): Promise<boolean> {
-    if (!this.activeTabId) {
-      return false;
-    }
-    return this.saveTab(this.activeTabId, forceDialog);
-  }
-
-  /**
-   * Serialize saves per tab while allowing different tabs to save
-   * independently. `overwriteStamp` is only passed after an explicit user
-   * "overwrite"/"recreate" choice for a conflict; normal saves always send
-   * overwrite=false to the checked backend command.
-   */
-  private saveTab(tabId: string, forceDialog = false, overwriteStamp: FileStamp | null = null): Promise<boolean> {
-    const existing = this.saveOps.get(tabId);
-    if (existing) {
-      return existing;
-    }
-    const tab = this.findTab(tabId);
-    if (!tab) {
-      return Promise.resolve(false);
-    }
-    let op: Promise<boolean>;
-    const run = this.saveTabInternal(tab, { forceDialog, overwriteStamp });
-    op = run.finally(() => {
-      if (this.saveOps.get(tabId) === op) {
-        this.saveOps.delete(tabId);
-      }
-    });
-    this.saveOps.set(tabId, op);
-    return op;
-  }
-
-  private async promptConflictChoice(
-    tab: WorkspaceTab,
-    stamp: FileStamp,
-    path: string,
-  ): Promise<ConflictChoice> {
-    if (this.conflictPromptActive) {
-      return 'cancel';
-    }
-    this.conflictPromptActive = true;
-    try {
-      const dialogs = await this.dialogsOrNotify();
-      if (!dialogs) {
-        return 'cancel';
-      }
-      // During Save As the attempted target can differ from the tab's current
-      // file; show the target's name so the choice is clearly about that file.
-      const displayTitle =
-        tab.path !== null && pathsEqual(path, tab.path)
-          ? tab.title
-          : fileNameFromPath(path) || tab.title;
-      return await dialogs.confirmFileConflict(this.modalHost, {
-        title: displayTitle,
-        path: path || stamp.path,
-        exists: stamp.exists,
-      });
-    } finally {
-      this.conflictPromptActive = false;
-    }
-  }
-
-  private sameFileStamp(left: FileStamp, right: FileStamp): boolean {
-    if (left.exists !== right.exists) {
-      return false;
-    }
-    if (!left.exists) {
-      return true;
-    }
-    if (left.fingerprint !== null || right.fingerprint !== null) {
-      return left.fingerprint === right.fingerprint;
-    }
-    return left.size === right.size && left.modifiedMs === right.modifiedMs;
-  }
-
-  private async saveTabInternal(
-    tab: WorkspaceTab,
-    options: { forceDialog: boolean; overwriteStamp: FileStamp | null },
-  ): Promise<boolean> {
-    if (!desktop.isTauri) {
-      this.toast('浏览器预览模式暂不支持保存文件，请在 Lullquill 桌面应用中使用。', 'info');
-      return false;
-    }
-    let forceDialog = options.forceDialog;
-    let pendingForced: PendingForcedWrite | null = options.overwriteStamp
-      ? {
-          path: tab.path ?? options.overwriteStamp.path,
-          stamp: options.overwriteStamp,
-          mode: options.overwriteStamp.exists ? 'overwrite' : 'recreate',
-        }
-      : null;
-
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const capture = this.captureSaveState(tab);
-      if (!capture) {
-        return false;
-      }
-
-      let targetPath: string;
-      let expectedFingerprint: string | null = null;
-      let overwrite = false;
-      let forcedMode: PendingForcedWrite['mode'] | null = null;
-      let result: CheckedWriteResult | null = null;
-
-      if (pendingForced) {
-        // Retry an explicitly confirmed overwrite/recreate against the exact
-        // target the user saw (which may be a Save As destination, not tab.path).
-        const pending = pendingForced;
-        targetPath = pending.path;
-        forcedMode = pending.mode;
-        let latest: FileStamp;
-        try {
-          latest = await desktop.fileStamp(targetPath);
-        } catch (error) {
-          this.toast(`保存失败：${toErrorMessage(error)}`, 'error');
-          return false;
-        }
-        if (!this.tabs.includes(tab) || tab.generation !== capture.generation) {
-          return false;
-        }
-        pendingForced = null;
-        if (this.sameFileStamp(latest, pending.stamp)) {
-          // Backend nuance: missing target + expected Some(...) stays a conflict
-          // even with overwrite=true; a missing target must expect null.
-          expectedFingerprint = latest.exists ? latest.fingerprint : null;
-          overwrite = true;
-        } else {
-          // The disk changed while the dialog was open. Never force-write an
-          // unseen state; re-enter conflict handling with the latest stamp.
-          result = { status: 'conflict', current: latest };
-        }
-      } else {
-        targetPath = tab.path ?? '';
-        const wasForceDialog = forceDialog;
-        if (forceDialog || !targetPath) {
-          let chosen: string | null;
-          try {
-            chosen = await desktop.pickSaveFile(defaultSaveFileName(tab.title));
-          } catch (error) {
-            this.toast(`保存失败：${toErrorMessage(error)}`, 'error');
-            return false;
-          }
-          if (!chosen) {
-            return false;
-          }
-          targetPath = chosen;
-        }
-        // The Save As dialog was consumed for this target. Later retries must
-        // reuse this exact target unless the user explicitly picks Save As again.
-        forceDialog = false;
-        const samePath = tab.path !== null && pathsEqual(targetPath, tab.path);
-        if (samePath && !wasForceDialog) {
-          expectedFingerprint = tab.diskFingerprint;
-        } else {
-          // First save / Save As: stamp the chosen target immediately before
-          // the atomic check+write. A brand-new path expects null.
-          let targetStamp: FileStamp;
-          try {
-            targetStamp = await desktop.fileStamp(targetPath);
-          } catch (error) {
-            this.toast(`保存失败：${toErrorMessage(error)}`, 'error');
-            return false;
-          }
-          if (!this.tabs.includes(tab) || tab.generation !== capture.generation) {
-            return false;
-          }
-          expectedFingerprint = expectedFingerprintForChosenTarget(targetStamp);
-        }
-      }
-
-      if (!result) {
-        try {
-          result = await desktop.writeMarkdownFileChecked(
-            targetPath,
-            capture.markdown,
-            expectedFingerprint,
-            overwrite,
-          );
-        } catch (error) {
-          if (this.tabs.includes(tab)) {
-            this.toast(`保存失败：${toErrorMessage(error)}`, 'error');
-          } else {
-            this.toast(`之前的文档保存失败：${toErrorMessage(error)}`, 'error');
-          }
-          return false;
-        }
-        if (result && result.status === 'written') {
-          const finalPath = result.path || targetPath;
-          const applied = await this.applyWriteSuccess(tab, capture, result, finalPath);
-          if (applied) {
-            if (forcedMode === 'recreate') {
-              this.toast('已重新创建文件', 'success');
-            } else if (forcedMode === 'overwrite') {
-              this.toast('已覆盖磁盘文件', 'success');
-            } else if (this.activeTabId === tab.id) {
-              this.toast('已保存', 'success');
-            } else {
-              this.toast(`“${capture.savedTitle}”已在后台保存`, 'success');
-            }
-          }
-          return true;
-        }
-      }
-
-      if (result && result.status === 'conflict') {
-        const current = result.current;
-        if (!this.tabs.includes(tab) || tab.generation !== capture.generation) {
-          return false;
-        }
-        // Automatic dirty-conflict throttling only applies to the tab's own
-        // saved file; a failed Save As target leaves the original binding alone.
-        if (tab.path !== null && pathsEqual(targetPath, tab.path)) {
-          tab.lastConflictKey = conflictKey(current);
-        }
-        const choice = await this.promptConflictChoice(tab, current, targetPath);
-        if (choice === 'cancel') {
-          return false;
-        }
-        if (choice === 'reload') {
-          return await this.reloadTabFromDisk(tab, current, {
-            allowDirty: true,
-            expectedGeneration: tab.generation,
-            expectedFingerprint: tab.diskFingerprint ?? null,
-            path: targetPath,
-            toast: 'reloaded',
-          });
-        }
-        if (choice === 'saveAs') {
-          forceDialog = true;
-          pendingForced = null;
-          continue;
-        }
-        if (choice === 'overwrite') {
-          // Only a real existing-file choice forces an overwrite of this target.
-          if (!current.exists) {
-            return false;
-          }
-          pendingForced = { path: targetPath, stamp: current, mode: 'overwrite' };
-          continue;
-        }
-        if (choice === 'recreate') {
-          // Only this explicit missing-file choice may create with expected=null.
-          if (current.exists) {
-            return false;
-          }
-          pendingForced = { path: targetPath, stamp: current, mode: 'recreate' };
-          continue;
-        }
-        return false;
-      }
-
-      this.toast('保存失败：写入结果无效', 'error');
-      return false;
-    }
-
-    this.toast('保存失败：冲突未能解决', 'error');
-    return false;
-  }
-
-  private async applyWriteSuccess(
-    tab: WorkspaceTab,
-    capture: SaveCapture,
-    result: WrittenFileResult,
-    finalPath: string,
-  ): Promise<boolean> {
-    if (!this.tabs.includes(tab) || tab.generation !== capture.generation) {
-      // Closed, discarded or reloaded while the write was in flight: never
-      // apply stale metadata to its replacement.
-      return false;
-    }
-    const fingerprint = typeof result.fingerprint === 'string' && result.fingerprint ? result.fingerprint : null;
-    const newTitle = fileNameFromPath(finalPath) || tab.title;
-    tab.path = finalPath;
-    tab.title = newTitle;
-    tab.baselineMarkdown = capture.markdown;
-    tab.diskFingerprint = fingerprint;
-    tab.diskModifiedMs = null;
-    tab.forceDirty = false;
-    tab.lastConflictKey = null;
-    tab.ephemeral = false;
-
-    const active = this.activeTabId === tab.id;
-    let nextDirty: boolean;
-    if (active) {
-      this.state.path = finalPath;
-      this.state.title = newTitle;
-      this.state.baselineMarkdown = capture.markdown;
-      this.state.diskFingerprint = fingerprint;
-      this.state.diskModifiedMs = null;
-      this.state.savedRevision = capture.capturedRevision;
-      const baselineDoc = capture.richDoc ?? this.docFromMarkdown(capture.markdown);
-      if (baselineDoc) {
-        this.revisions.markSaved(baselineDoc);
-      }
-      this.sourceBaselineRaw = capture.mode === 'source' ? capture.sourceRaw : capture.markdown;
-      if (this.mode === 'wysiwyg' && this.editor) {
-        nextDirty = this.revisions.isDirty(this.editor.state.doc);
-        tab.draftMarkdown = this.getRichMarkdown();
-      } else if (this.mode === 'source') {
-        const canonical = normalizeMarkdown(this.sourceText);
-        tab.draftMarkdown = canonical;
-        nextDirty = canonical !== capture.markdown;
-        if (nextDirty) {
-          this.scheduleSourceAnalysis(0);
-        }
-      } else {
-        nextDirty = true;
-      }
-      this.state.isDirty = nextDirty;
-      tab.isDirty = nextDirty;
-      this.renderTitle();
-      this.renderStatus();
-    } else {
-      const canonical = normalizeMarkdown(tab.draftMarkdown);
-      tab.draftMarkdown = canonical;
-      nextDirty = canonical !== capture.markdown;
-      tab.isDirty = nextDirty;
-    }
-
-    this.renderTabs();
-    this.recordRecentFile(finalPath, newTitle);
-    this.persistWorkspaceNow();
-
-    if (nextDirty) {
-      this.scheduleAutosave(tab.id);
-    } else {
-      this.cancelPendingAutosave(tab.id);
-      await this.deleteRecoverySnapshot(tab.id);
-    }
-
-    // The write result carries the authoritative new fingerprint. Fetch the
-    // matching mtime for metadata, but never replace the fingerprint with a
-    // stamp that already describes a newer external change.
-    if (desktop.isTauri && fingerprint) {
-      const stamp = await this.safeFileStamp(finalPath);
-      if (
-        stamp &&
-        stamp.exists &&
-        stamp.fingerprint === fingerprint &&
-        this.tabs.includes(tab) &&
-        tab.diskFingerprint === fingerprint
-      ) {
-        tab.diskModifiedMs = stamp.modifiedMs;
-        if (this.activeTabId === tab.id) {
-          this.state.diskModifiedMs = stamp.modifiedMs;
-        }
-      }
-    }
-    return true;
-  }
-
-  /**
-   * Read a disk file together with a stamp that describes that same stable
-   * version. If the file changes during the read, retry until the before/after
-   * stamps agree; a missing file or a continuously changing one is an error.
-   */
-  private async readDiskFileStable(
-    path: string,
-  ): Promise<{ file: { path: string; name: string; content: string }; stamp: FileStamp }> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const before = await desktop.fileStamp(path);
-      if (!before.exists) {
-        throw new Error('文件不存在或已被移除。');
-      }
-      const file = await desktop.readMarkdownFile(path);
-      const after = await desktop.fileStamp(path);
-      if (!after.exists) {
-        throw new Error('文件不存在或已被移除。');
-      }
-      if (this.sameFileStamp(before, after)) {
-        return { file, stamp: after };
-      }
-    }
-    throw new Error('文件在读取期间持续变化，请重试。');
-  }
-
-  /**
-   * Replace a tab with the current on-disk content. Used for clean tabs after
-   * an external edit, and only after an explicit reload/reload-from-conflict
-   * choice for dirty tabs. Never prompts again.
-   *
-   * `options.path` is the attempted save target. For ordinary saves it equals
-   * the tab's current path; for a Save As conflict it can be a different file,
-   * in which case the tab is explicitly rebound (path/title/content/baseline/
-   * fingerprint) to that target after reading it.
-   */
-  private async reloadTabFromDisk(
-    tab: WorkspaceTab,
-    _stamp: FileStamp,
-    options: {
-      allowDirty: boolean;
-      expectedGeneration?: number;
-      expectedFingerprint?: string | null;
-      /** Target file to read; defaults to the tab's current path. */
-      path?: string;
-      toast?: 'updated' | 'reloaded' | null;
-    },
-  ): Promise<boolean> {
-    if (!desktop.isTauri || !this.tabs.includes(tab)) {
-      return false;
-    }
-    const originalPath = tab.path;
-    const sourcePath = options.path ?? originalPath;
-    if (!sourcePath) {
-      return false;
-    }
-    const generation = options.expectedGeneration ?? tab.generation;
-    if (tab.generation !== generation) {
-      return false;
-    }
-    const originalFingerprint = tab.diskFingerprint;
-    if (options.expectedFingerprint !== undefined && originalFingerprint !== options.expectedFingerprint) {
-      return false;
-    }
-    if (!options.allowDirty && (tab.isDirty || tab.forceDirty)) {
-      return false;
-    }
-    if (this.activeTabId === tab.id) {
-      this.recordActiveUi();
-    }
-
-    let read: { file: { path: string; name: string; content: string }; stamp: FileStamp };
-    try {
-      read = await this.readDiskFileStable(sourcePath);
-    } catch (error) {
-      if (options.allowDirty) {
-        this.toast(`重新载入失败：${toErrorMessage(error)}`, 'error');
-      }
-      return false;
-    }
-    if (
-      !this.tabs.includes(tab) ||
-      tab.generation !== generation ||
-      tab.path !== originalPath ||
-      tab.diskFingerprint !== originalFingerprint
-    ) {
-      return false;
-    }
-    if (options.expectedFingerprint !== undefined && tab.diskFingerprint !== options.expectedFingerprint) {
-      return false;
-    }
-    if (!options.allowDirty && (tab.isDirty || tab.forceDirty)) {
-      return false;
-    }
-
-    const normalized = normalizeMarkdown(read.file.content);
-    const finalPath = read.file.path || sourcePath;
-    const title = fileNameFromPath(finalPath) || tab.title;
-    const rebound = originalPath === null || !pathsEqual(finalPath, originalPath);
-    const effective = read.stamp;
-    this.forgetAutosave(tab.id);
-    tab.generation += 1;
-    tab.path = finalPath;
-    tab.title = title;
-    tab.baselineMarkdown = normalized;
-    tab.draftMarkdown = normalized;
-    tab.isDirty = false;
-    tab.forceDirty = false;
-    tab.diskFingerprint = effective.exists ? effective.fingerprint : null;
-    tab.diskModifiedMs = effective.exists ? effective.modifiedMs : null;
-    tab.lastConflictKey = null;
-    tab.ephemeral = false;
-
-    if (this.activeTabId === tab.id) {
-      this.mountTab(tab, { restoreUi: true });
-    }
-    if (rebound) {
-      this.recordRecentFile(finalPath, title);
-    }
-    this.renderTabs();
-    this.persistWorkspaceNow();
-    const deletion = this.deleteRecoverySnapshot(tab.id);
-    if (options.toast === 'updated') {
-      this.toast('文件已在外部更新，已重新载入', 'info');
-    } else if (options.toast === 'reloaded') {
-      this.toast('已重新载入磁盘版本', 'info');
-    }
-    await deletion;
-    return true;
-  }
-
-  // ---------------------------------------------------------------------------
-  // External modification detection (desktop saved tabs)
-  // ---------------------------------------------------------------------------
-
-  private async checkActiveExternalChange(): Promise<void> {
-    if (!desktop.isTauri || !this.workspaceReady || this.closeRequestActive) {
-      return;
-    }
-    if (this.modalHost.isOpen || this.conflictPromptActive || this.recoveryPromptActive) {
-      return;
-    }
-    const tab = this.activeTab();
-    if (!tab || !tab.path) {
-      return;
-    }
-    await this.checkTabExternalChange(tab);
-  }
-
-  private async checkTabExternalChange(tab: WorkspaceTab): Promise<void> {
-    if (!desktop.isTauri || !this.workspaceReady || !this.currentTabHasPath(tab)) {
-      return;
-    }
-    if (this.externalCheckInFlight.has(tab.id) || this.saveOps.has(tab.id)) {
-      return;
-    }
-    if (this.activeTabId !== tab.id) {
-      return;
-    }
-    if (
-      this.modalHost.isOpen ||
-      this.conflictPromptActive ||
-      this.recoveryPromptActive ||
-      this.closeRequestActive
-    ) {
-      return;
-    }
-    const path = tab.path as string;
-    const expected = tab.diskFingerprint;
-    const generation = tab.generation;
-    this.externalCheckInFlight.add(tab.id);
-    try {
-      let stamp: FileStamp;
-      try {
-        stamp = await desktop.fileStamp(path);
-      } catch {
-        return;
-      }
-      if (!this.tabs.includes(tab) || tab.path !== path || tab.diskFingerprint !== expected || tab.generation !== generation) {
-        return;
-      }
-      if (
-        this.activeTabId !== tab.id ||
-        this.saveOps.has(tab.id) ||
-        this.closeRequestActive ||
-        this.modalHost.isOpen ||
-        this.conflictPromptActive ||
-        this.recoveryPromptActive
-      ) {
-        return;
-      }
-      const kind = classifyDiskStamp(expected, stamp);
-      if (kind === 'none' || kind === 'unknown') {
-        return;
-      }
-      const dirty =
-        tab.isDirty ||
-        tab.forceDirty ||
-        (this.activeTabId === tab.id && this.state.isDirty);
-
-      if (kind === 'modified') {
-        if (!dirty) {
-          const reloaded = await this.reloadTabFromDisk(tab, stamp, {
-            allowDirty: false,
-            expectedGeneration: generation,
-            expectedFingerprint: expected,
-            toast: 'updated',
-          });
-          if (
-            !reloaded &&
-            this.tabs.includes(tab) &&
-            this.activeTabId === tab.id &&
-            (tab.isDirty || tab.forceDirty)
-          ) {
-            // The user started typing while disk was being read: never replace
-            // those edits; surface the dirty conflict instead.
-            await this.handleDirtyExternalConflict(tab, stamp, generation, expected);
-          }
-        } else {
-          await this.handleDirtyExternalConflict(tab, stamp, generation, expected);
-        }
-        return;
-      }
-
-      if (kind === 'deleted') {
-        if (!dirty) {
-          this.markTabDeletedOnDisk(tab);
-        } else {
-          const missing: FileStamp = {
-            path,
-            exists: false,
-            fingerprint: null,
-            size: null,
-            modifiedMs: null,
-          };
-          await this.handleDirtyExternalConflict(tab, missing, generation, expected);
-        }
-      }
-    } finally {
-      this.externalCheckInFlight.delete(tab.id);
-    }
-  }
-
-  private currentTabHasPath(tab: WorkspaceTab): boolean {
-    return this.tabs.includes(tab) && typeof tab.path === 'string' && tab.path.length > 0;
-  }
-
-  private async handleDirtyExternalConflict(
-    tab: WorkspaceTab,
-    stamp: FileStamp,
-    generation: number,
-    expected: string | null,
-  ): Promise<void> {
-    if (!this.tabs.includes(tab) || tab.generation !== generation || tab.diskFingerprint !== expected) {
-      return;
-    }
-    if (this.activeTabId !== tab.id) {
-      return;
-    }
-    if (
-      this.conflictPromptActive ||
-      this.modalHost.isOpen ||
-      this.recoveryPromptActive ||
-      this.closeRequestActive
-    ) {
-      return;
-    }
-    if (!shouldPromptDirtyConflict(tab.lastConflictKey, stamp)) {
-      return;
-    }
-    tab.lastConflictKey = conflictKey(stamp);
-    const choice = await this.promptConflictChoice(tab, stamp, tab.path ?? stamp.path);
-    if (!this.tabs.includes(tab) || tab.generation !== generation) {
-      return;
-    }
-    if (choice === 'cancel') {
-      return;
-    }
-    if (choice === 'reload') {
-      const reloaded = await this.reloadTabFromDisk(tab, stamp, {
-        allowDirty: true,
-        expectedGeneration: generation,
-        expectedFingerprint: expected,
-        toast: 'reloaded',
-      });
-      if (!reloaded && (tab.isDirty || tab.forceDirty)) {
-        tab.lastConflictKey = null;
-      }
-      return;
-    }
-    if (choice === 'overwrite' || choice === 'recreate') {
-      await this.saveTab(tab.id, false, stamp);
-      return;
-    }
-    if (choice === 'saveAs') {
-      await this.saveTab(tab.id, true);
-    }
   }
 
   /**
@@ -3129,114 +1960,25 @@ export class LullquillApp {
     const active = this.activeTabId === tab.id;
     if (active) {
       this.recordActiveUi();
+      tab.draftMarkdown = this.session.getDraftMarkdown();
     }
-    tab.draftMarkdown = active ? this.getCurrentMarkdown() : tab.draftMarkdown;
     tab.forceDirty = true;
     tab.lastConflictKey = 'missing';
     tab.isDirty = true;
     if (active) {
       this.applyActiveDirty(true);
-      this.state.isDirty = true;
-      tab.isDirty = true;
-      this.state.tabId = tab.id;
       this.scheduleAutosave(tab.id);
       this.renderTitle();
       this.renderStatus();
     }
     this.renderTabs();
-    this.persistWorkspaceNow();
+    this.workspace.persist();
     this.toast('文件已在外部删除或移动，内容仍保留在编辑器中', 'info');
   }
 
   // ---------------------------------------------------------------------------
-  // Window close: resolve every dirty tab, newest state persisted
+  // Native window close
   // ---------------------------------------------------------------------------
-
-  private async requestClose(): Promise<void> {
-    if (this.closeRequestActive) {
-      return;
-    }
-    this.closeRequestActive = true;
-    this.closeCommitted = false;
-    try {
-      // A system close request wins over any open dialog. cancel() settles
-      // its onDismiss path (confirm/discard prompts resolve cancel/dismiss)
-      // instead of unmounting React while a Promise stays pending forever.
-      if (this.modalHost.isOpen) {
-        this.modalHost.cancel(false);
-      }
-      this.menuBar.close(false);
-      // Let a save that was waiting on a cancelled conflict prompt run its
-      // finally cleanup so a later Ctrl+S never reuses a stale promise.
-      const pendingSaves = Array.from(this.saveOps.values());
-      if (pendingSaves.length > 0) {
-        await Promise.all(pendingSaves.map(save => save.catch(() => false)));
-      }
-      await Promise.resolve();
-
-      const dirtyIds = this.tabs
-        .filter(tab => tab.isDirty || tab.forceDirty || (tab.id === this.activeTabId && this.state.isDirty))
-        .map(tab => tab.id);
-
-      for (const tabId of dirtyIds) {
-        const tab = this.findTab(tabId);
-        if (!tab) {
-          continue;
-        }
-        const stillDirty =
-          tab.isDirty || tab.forceDirty || (tab.id === this.activeTabId && this.state.isDirty);
-        if (!stillDirty) {
-          continue;
-        }
-        if (this.activeTabId !== tabId) {
-          const activated = await this.switchTab(tabId);
-          if (!activated) {
-            return;
-          }
-        }
-        const current = this.findTab(tabId);
-        if (!current) {
-          continue;
-        }
-        if (!(current.isDirty || current.forceDirty || this.state.isDirty)) {
-          continue;
-        }
-        const dialogs = await this.dialogsOrNotify();
-        if (!dialogs) {
-          return;
-        }
-        const choice = await dialogs.confirmUnsaved(this.modalHost, current.title);
-        if (choice === 'cancel') {
-          return;
-        }
-        if (choice === 'save') {
-          const saved = await this.saveDocument();
-          if (!saved) {
-            return;
-          }
-          if (
-            current.isDirty ||
-            current.forceDirty ||
-            (this.activeTabId === tabId && this.state.isDirty)
-          ) {
-            // A failed or stale save, or newer edits during the write, must
-            // abort closing rather than silently losing them.
-            return;
-          }
-        } else if (choice === 'discard') {
-          await this.discardTabLocalChanges(current);
-        }
-      }
-      this.persistWorkspaceNow();
-      this.closeCommitted = await this.forceCloseApp();
-    } finally {
-      this.closeRequestActive = false;
-      const waiters = this.closeSettleWaiters.splice(0);
-      for (const resolve of waiters) {
-        resolve();
-      }
-    }
-  }
 
   private async forceCloseApp(): Promise<boolean> {
     this.menuBar.close(false);
@@ -3244,10 +1986,15 @@ export class LullquillApp {
       this.toast('浏览器预览模式无法关闭窗口，请在 Lullquill 桌面应用中使用。', 'info');
       return false;
     }
+    // The last dirty check and native close must be atomic with respect to user input.
+    const focused = document.activeElement;
+    document.body.inert = true;
     try {
       await desktop.forceClose();
       return true;
     } catch (error) {
+      document.body.inert = false;
+      if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
       this.toast(`无法关闭窗口：${toErrorMessage(error)}`, 'error');
       return false;
     }
@@ -3306,56 +2053,40 @@ export class LullquillApp {
       return;
     }
     this.cancelPendingAnalysis();
-    this.mode = 'source';
-    this.sourceText = normalizeMarkdown(this.editor.getMarkdown());
-    this.sourceEditor.value = this.sourceText;
-    this.sourceBaselineRaw = this.state.baselineMarkdown;
+    this.session.enterSource();
     this.applyModeUi();
-    this.sourceEditor.scrollTop = 0;
-    this.sourceEditor.setSelectionRange(0, 0);
-    // Both sides are canonical here (sourceText was just normalized), so the
-    // exact baseline comparison does not need to serialize on every keystroke.
-    const tab = this.activeTab();
-    const dirty = this.sourceText !== this.state.baselineMarkdown || Boolean(tab?.forceDirty);
-    this.applyActiveDirty(dirty);
+    const tab = this.workspace.active;
+    this.applyActiveDirty(this.session.isDirty() || Boolean(tab?.forceDirty));
     if (tab) {
       tab.draftMarkdown = this.sourceText;
-      tab.selection = { from: 0, to: 0, mode: 'source' };
+      this.session.recordSelection(tab);
       tab.scrollTop = 0;
-      if (dirty) {
-        this.scheduleAutosave(tab.id);
-      }
     }
-    this.state.stats = countTextStats(this.sourcePlainText(this.sourceText));
+    this.syncFromSource();
+    this.workspace.persist();
+    this.focusEditor();
+  }
+
+  private syncFromSource(): void {
+    const tab = this.workspace.active;
+    if (tab?.isDirty) this.scheduleAutosave(tab.id);
+    this.state.stats = countTextStats(this.session.sourcePlainText(this.sourceText));
     this.sourceHeadings = extractSourceHeadings(this.sourceText);
     this.refreshOutline();
     this.renderTitle();
     this.renderStatus();
-    this.persistWorkspaceNow();
-    this.sourceEditor.focus({ preventScroll: true });
     this.updateTableToolbar();
-    // Source mode has its own surface: move an open find bar onto the raw
-    // Markdown (mirrored highlights + counts) after the caret was reset.
     this.findReplace.handleModeChange();
   }
 
   private exitSourceMode(): void {
-    if (this.mode !== 'source' || !this.editor) {
-      return;
-    }
+    const tab = this.workspace.active;
+    if (this.mode !== 'source' || !this.editor || !tab) return;
     this.cancelPendingAnalysis();
-    const markdown = normalizeMarkdown(this.sourceText);
-    this.mode = 'wysiwyg';
+    this.close.leaveSource();
+    this.session.exitSource(tab);
     this.applyModeUi();
-    this.mountEditor(markdown, this.state.path ? dirNameFromPath(this.state.path) || null : null);
-    this.sourceText = '';
-    this.sourceBaselineRaw = null;
-    this.sourceEditor.value = '';
     this.editorPane.scrollTop = 0;
-    const tab = this.activeTab();
-    if (tab) {
-      tab.draftMarkdown = markdown;
-    }
     this.syncFromEditor();
     this.focusEditor();
   }
@@ -3388,29 +2119,17 @@ export class LullquillApp {
     if (this.mode !== 'source') {
       return;
     }
-    this.sourceText = this.sourceEditor.value;
-    this.state.revision += 1;
-    // Exact baseline text is definitely clean. Other inputs may still normalize
-    // to the baseline (for example a trailing newline); the debounced pass
-    // confirms that without optimistically claiming the document is saved.
-    const tab = this.activeTab();
-    const dirty =
-      this.sourceBaselineRaw === null || this.sourceText !== this.sourceBaselineRaw || Boolean(tab?.forceDirty);
+    const tab = this.workspace.active;
+    if (!tab) return;
+    this.session.recordEdit(tab);
+    const dirty = this.session.isDirty() || tab.forceDirty;
     this.applyActiveDirty(dirty);
-    if (tab) {
-      tab.selection = {
-        from: this.sourceEditor.selectionStart,
-        to: this.sourceEditor.selectionEnd,
-        mode: 'source',
-      };
-      if (dirty) {
-        this.scheduleAutosave(tab.id);
-      }
-    }
+    this.session.recordSelection(tab);
+    if (dirty) this.scheduleAutosave(tab.id);
     this.renderTitle();
     this.renderStatus();
     this.scheduleSourceAnalysis();
-    this.scheduleWorkspacePersist();
+    this.workspace.schedulePersist();
     this.findReplace.handleSourceInput();
   }
 
@@ -3424,7 +2143,7 @@ export class LullquillApp {
         // exact rich-parser plain-text count so switching modes never changes
         // the numbers. Outline/normalization still come from the native pass.
         const stats = needsRichSourceStats(raw)
-          ? countTextStats(this.sourcePlainText(raw))
+          ? countTextStats(this.session.sourcePlainText(raw))
           : { words: result.stats.words, chars: result.stats.chars };
         return {
           stats,
@@ -3437,7 +2156,7 @@ export class LullquillApp {
     }
     // Browser preview / non-Tauri shells keep the pure TypeScript path.
     return {
-      stats: countTextStats(this.sourcePlainText(raw)),
+      stats: countTextStats(this.session.sourcePlainText(raw)),
       headings: extractSourceHeadings(raw),
       normalized: normalizeMarkdown(raw),
     };
@@ -3460,12 +2179,11 @@ export class LullquillApp {
     }
     this.state.stats = analysis.stats;
     this.sourceHeadings = analysis.headings;
-    const tab = this.activeTab();
+    const tab = this.workspace.active;
     const dirty = analysis.normalized !== this.state.baselineMarkdown || Boolean(tab?.forceDirty);
     this.applyActiveDirty(dirty);
     if (tab) {
-      tab.isDirty = dirty;
-      tab.draftMarkdown = analysis.normalized;
+      tab.draftMarkdown = raw;
       if (dirty) {
         this.scheduleAutosave(tab.id);
       }
@@ -3477,6 +2195,14 @@ export class LullquillApp {
   }
 
   private onSourceKeyDown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) {
+      this.sourceTabExit = false;
+      return;
+    }
+    if (event.key === 'Shift') return;
+    const exit = this.sourceTabExit;
+    this.sourceTabExit = event.key === 'Escape' && !event.defaultPrevented;
+    if (exit && event.key === 'Tab') return;
     if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
@@ -3509,20 +2235,27 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private renderTitle(): void {
-    this.docTitle.textContent = this.state.title;
-    this.dirtyDot.hidden = !this.state.isDirty;
-    this.titlebarDoc.classList.toggle('is-dirty', this.state.isDirty);
-    this.titlebarDoc.title = this.state.isDirty ? `${this.state.title} · 未保存` : this.state.title;
-    document.title = `${this.state.isDirty ? '● ' : ''}${this.state.title} — Lullquill`;
+    const { title, isDirty } = this.state;
+    const tooltip = isDirty ? `${title} · 未保存` : title;
+    if (this.titlebarDoc.title === tooltip && this.dirtyDot.hidden === !isDirty) return;
+    this.docTitle.textContent = title;
+    this.dirtyDot.hidden = !isDirty;
+    this.titlebarDoc.classList.toggle('is-dirty', isDirty);
+    this.titlebarDoc.title = tooltip;
+    document.title = `${isDirty ? '● ' : ''}${title} — Lullquill`;
     this.syncActiveTabItem();
   }
 
   private renderStatus(): void {
-    const dirty = this.state.isDirty;
-    this.saveState.dataset.state = dirty ? 'unsaved' : 'saved';
-    this.saveStateText.textContent = dirty ? '未保存' : '已保存';
-    this.saveState.setAttribute('aria-label', dirty ? '保存状态：未保存' : '保存状态：已保存');
-    this.wordStats.textContent = formatStats(this.state.stats);
+    const status = this.state.isDirty ? 'unsaved' : 'saved';
+    if (this.saveState.dataset.state !== status) {
+      const label = this.state.isDirty ? '未保存' : '已保存';
+      this.saveState.dataset.state = status;
+      this.saveStateText.textContent = label;
+      this.saveState.setAttribute('aria-label', `保存状态：${label}`);
+    }
+    const stats = formatStats(this.state.stats);
+    if (this.wordStats.textContent !== stats) this.wordStats.textContent = stats;
   }
 
   private restoreOutlinePreference(): void {
@@ -3607,6 +2340,12 @@ export class LullquillApp {
     this.outlineCloseCleanup = finish;
   }
 
+  private dismissOverlayOutline(): void {
+    if (this.state.outlineOpen && getComputedStyle(this.outlineEl).position === 'absolute') {
+      this.setOutlineOpen(false);
+    }
+  }
+
   private setOutlineOpen(open: boolean, userInitiated = false): void {
     if (this.state.outlineOpen === open) {
       if (userInitiated) {
@@ -3643,7 +2382,13 @@ export class LullquillApp {
     }
 
     if (open) {
-      this.updateOutlineActiveByCursor();
+      this.refreshOutline();
+      if (this.mode === 'source') {
+        this.updateOutlineActiveBySourceScroll();
+      } else {
+        this.updateOutlineActiveByCursor();
+        this.updateOutlineActiveByScroll();
+      }
       this.scrollActiveOutlineIntoView(false);
     }
     this.scheduleToolbarUpdate();
@@ -3655,12 +2400,19 @@ export class LullquillApp {
   }
 
   private refreshOutline(): void {
+    if (!this.state.outlineOpen) return;
     const headings = this.headingList();
-    const signature = `${this.mode}:${headings.map(h => `${h.level}:${h.pos}:${h.text}`).join('\u001f')}`;
-    if (signature !== this.outlineSignature) {
-      this.outlineSignature = signature;
-      this.renderOutlineList();
+    const rendered = this.renderedHeadings;
+    // A body edit can move every heading. Buttons resolve the current
+    // position by index on click, so their labels and focus stay valid.
+    if (
+      rendered && headings.length === rendered.length &&
+      headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text)
+    ) {
+      return;
     }
+    this.renderedHeadings = headings;
+    this.renderOutlineList();
   }
 
   private renderOutlineList(): void {
@@ -3675,6 +2427,7 @@ export class LullquillApp {
     }
     this.outlineEmpty.hidden = true;
 
+    const rows = document.createDocumentFragment();
     headings.forEach((heading, index) => {
       const item = document.createElement('li');
       item.className = 'outline__item';
@@ -3688,33 +2441,30 @@ export class LullquillApp {
       button.title = heading.text;
       button.addEventListener('click', () => this.onOutlineItemClick(index));
       item.appendChild(button);
-      this.outlineList.appendChild(item);
+      rows.appendChild(item);
     });
+    this.outlineList.appendChild(rows);
   }
 
   private setActiveOutline(index: number, scrollIntoView = false): void {
     if (index === this.activeOutlineIndex) {
       return;
     }
-    const buttons = this.outlineList.querySelectorAll<HTMLButtonElement>('.outline__link');
+    const previous = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
+    previous?.classList.remove('is-active');
+    previous?.removeAttribute('aria-current');
     this.activeOutlineIndex = index;
-    buttons.forEach((button, i) => {
-      const active = i === index;
-      button.classList.toggle('is-active', active);
-      if (active) {
-        button.setAttribute('aria-current', 'location');
-      } else {
-        button.removeAttribute('aria-current');
-      }
-    });
+    const current = this.outlineList.children[index]?.firstElementChild;
+    current?.classList.add('is-active');
+    current?.setAttribute('aria-current', 'location');
     if (index >= 0 && scrollIntoView && this.state.outlineOpen) {
       this.scrollActiveOutlineIntoView(true);
     }
   }
 
   private scrollActiveOutlineIntoView(smooth: boolean): void {
-    const button = this.outlineList.querySelector<HTMLButtonElement>('.outline__link.is-active');
-    if (!button) {
+    const button = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
+    if (!(button instanceof HTMLElement)) {
       return;
     }
     const nav = this.outlineNav;
@@ -3735,61 +2485,66 @@ export class LullquillApp {
     }
   }
 
-  private updateOutlineActiveByCursor(): void {
-    if (this.mode !== 'wysiwyg' || !this.editor) {
-      return;
-    }
-    const selectionFrom = this.editor.state.selection.from;
-    let index = -1;
-    for (let i = 0; i < this.headings.length; i += 1) {
-      if (this.headings[i].pos <= selectionFrom) {
-        index = i;
+  /** Heading positions and rendered tops are ordered in document flow. */
+  private headingAtOrBefore(count: number, position: number, positionAt: (index: number) => number): number {
+    let start = 0;
+    let end = count;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (positionAt(mid) <= position) {
+        start = mid + 1;
       } else {
-        break;
+        end = mid;
       }
     }
-    this.cursorHeadingPos = index >= 0 ? this.headings[index].pos : null;
-    this.setActiveOutline(index, true);
+    return start - 1;
+  }
+
+  private updateOutlineActiveByCursor(): void {
+    if (!this.state.outlineOpen || this.mode !== 'wysiwyg' || !this.editor) return;
+    const selectionFrom = this.editor.state.selection.from;
+    this.cursorHeadingIndex = this.headingAtOrBefore(this.headings.length, selectionFrom, i => this.headings[i].pos);
+    this.setActiveOutline(this.cursorHeadingIndex, true);
   }
 
   private updateOutlineActiveByCaret(): void {
-    if (this.mode !== 'source') {
-      return;
-    }
+    if (!this.state.outlineOpen || this.mode !== 'source') return;
     const caret = this.sourceEditor.selectionStart;
-    const line = this.sourceText.slice(0, caret).split('\n').length - 1;
-    let index = -1;
-    for (let i = 0; i < this.sourceHeadings.length; i += 1) {
-      if (this.sourceHeadings[i].line <= line) {
-        index = i;
-      } else {
-        break;
-      }
-    }
+    const index = this.headingAtOrBefore(this.sourceHeadings.length, caret, i => this.sourceHeadings[i].pos);
     this.setActiveOutline(index, true);
   }
 
+  private sourceHeadingTops(): number[] {
+    const width = this.sourceEditor.clientWidth;
+    const height = this.sourceEditor.clientHeight;
+    const theme = document.documentElement.dataset.theme;
+    const layout = this.sourceLayout;
+    if (layout && layout.headings === this.sourceHeadings && layout.width === width &&
+        layout.height === height && layout.theme === theme) {
+      return layout.tops;
+    }
+    const tops = measureSourceHeadings(this.sourceEditor, this.sourceHeadings);
+    this.sourceLayout = { headings: this.sourceHeadings, width, height, theme, tops };
+    return tops;
+  }
+
   private updateOutlineActiveBySourceScroll(): void {
-    if (this.mode !== 'source' || performance.now() < this.outlineLockUntil) {
+    if (this.mode !== 'source' || !this.state.outlineOpen || performance.now() < this.outlineLockUntil) {
       return;
     }
     const textarea = this.sourceEditor;
-    const style = window.getComputedStyle(textarea);
-    const lineHeight = Number.parseFloat(style.lineHeight) || 14 * 1.7;
-    const paddingTop = Number.parseFloat(style.paddingTop) || 48;
-    const readingLine = (textarea.scrollTop + textarea.clientHeight * 0.3 - paddingTop) / lineHeight;
-    let index = -1;
-    for (let i = 0; i < this.sourceHeadings.length; i += 1) {
-      if (this.sourceHeadings[i].line <= readingLine) {
-        index = i;
-      } else {
-        break;
-      }
-    }
-    if (index < 0 && this.sourceHeadings.length > 0) {
-      index = 0;
-    }
-    this.setActiveOutline(index, true);
+    const tops = this.sourceHeadingTops();
+    const readingLine = textarea.scrollTop + textarea.clientHeight * SOURCE_READING_POSITION;
+    const index = this.headingAtOrBefore(tops.length, readingLine, i => tops[i]);
+    this.setActiveOutline(tops.length ? Math.max(0, index) : -1, true);
+  }
+
+  private scrollToHeading(pane: HTMLElement, target: number): void {
+    const top = Math.max(0, Math.min(target, pane.scrollHeight - pane.clientHeight));
+    // A long smooth jump can outlast the selection lock and activate every
+    // intermediate heading. Animate only nearby destinations.
+    const nearby = Math.abs(top - pane.scrollTop) <= 2 * pane.clientHeight;
+    pane.scrollTo({ top, behavior: nearby && !prefersReducedMotion() ? 'smooth' : 'auto' });
   }
 
   private onOutlineItemClick(index: number): void {
@@ -3805,17 +2560,13 @@ export class LullquillApp {
       const caret = heading.pos + Math.max(0, textOffset);
       textarea.focus({ preventScroll: true });
       textarea.setSelectionRange(caret, caret);
-      const style = window.getComputedStyle(textarea);
-      const lineHeight = Number.parseFloat(style.lineHeight) || 14 * 1.7;
-      const paddingTop = Number.parseFloat(style.paddingTop) || 48;
-      const target = paddingTop + heading.line * lineHeight - textarea.clientHeight * 0.32;
-      const max = Math.max(0, textarea.scrollHeight - textarea.clientHeight);
+      // Land on the same reading line used by the scroll handler. Round up
+      // so a fractional pixel cannot select the preceding heading.
+      const target = Math.ceil(this.sourceHeadingTops()[index] - textarea.clientHeight * SOURCE_READING_POSITION);
       this.outlineLockUntil = performance.now() + 550;
-      textarea.scrollTo({
-        top: Math.min(max, Math.max(0, target)),
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      });
+      this.scrollToHeading(textarea, target);
       this.setActiveOutline(index, false);
+      this.dismissOverlayOutline();
       return;
     }
 
@@ -3825,7 +2576,7 @@ export class LullquillApp {
       return;
     }
     this.outlineLockUntil = performance.now() + 700;
-    this.cursorHeadingPos = heading.pos;
+    this.cursorHeadingIndex = index;
     this.setActiveOutline(index, true);
     editor.commands.focus(heading.pos + 1, { scrollIntoView: false });
 
@@ -3836,35 +2587,35 @@ export class LullquillApp {
       const domRect = dom.getBoundingClientRect();
       const absoluteTop = pane.scrollTop + (domRect.top - paneRect.top);
       const centered = absoluteTop - (pane.clientHeight - domRect.height) / 2;
-      const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
-      pane.scrollTo({
-        top: Math.min(max, Math.max(0, centered)),
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      });
+      this.scrollToHeading(pane, centered);
     }
+    this.dismissOverlayOutline();
   }
 
   private onSourceScroll(): void {
-    const tab = this.activeTab();
+    const tab = this.workspace.active;
     if (!tab || this.mode !== 'source') {
       return;
     }
     tab.scrollTop = this.sourceEditor.scrollTop;
-    this.scheduleWorkspacePersist();
+    this.workspace.schedulePersist();
   }
 
   private onPaneScroll(): void {
     const scrolled = this.editorPane.scrollTop > 2;
     this.titlebar.classList.toggle('is-scrolled', scrolled);
-    const tab = this.activeTab();
+    const tab = this.workspace.active;
     if (tab && this.mode === 'wysiwyg') {
       tab.scrollTop = this.editorPane.scrollTop;
-      this.scheduleWorkspacePersist();
+      this.workspace.schedulePersist();
     }
     this.scheduleToolbarUpdate();
-    if (this.mode !== 'wysiwyg' || !this.editor) {
-      return;
-    }
+    this.updateOutlineActiveByScroll();
+  }
+
+  private updateOutlineActiveByScroll(): void {
+    const editor = this.editor;
+    if (!this.state.outlineOpen || this.mode !== 'wysiwyg' || !editor) return;
     if (performance.now() < this.outlineLockUntil) {
       return;
     }
@@ -3874,37 +2625,25 @@ export class LullquillApp {
     }
 
     const paneRect = this.editorPane.getBoundingClientRect();
-    const cursorPos = this.cursorHeadingPos;
-    if (cursorPos !== null) {
-      const cursorIndex = this.headings.findIndex(h => h.pos === cursorPos);
-      const dom = cursorIndex >= 0 ? this.editor.view.nodeDOM(cursorPos) : null;
-      if (cursorIndex >= 0 && dom instanceof HTMLElement) {
+    const cursorHeading = this.headings[this.cursorHeadingIndex];
+    if (cursorHeading) {
+      const dom = editor.view.nodeDOM(cursorHeading.pos);
+      if (dom instanceof HTMLElement) {
         const rect = dom.getBoundingClientRect();
         const visible = rect.bottom > paneRect.top + 8 && rect.top < paneRect.bottom - 8;
         if (visible) {
-          this.setActiveOutline(cursorIndex, true);
+          this.setActiveOutline(this.cursorHeadingIndex, true);
           return;
         }
       }
     }
 
     const readingLine = paneRect.top + Math.min(170, Math.max(90, this.editorPane.clientHeight * 0.28));
-    let index = -1;
-    for (let i = 0; i < this.headings.length; i += 1) {
-      const dom = this.editor.view.nodeDOM(this.headings[i].pos);
-      if (!(dom instanceof HTMLElement)) {
-        continue;
-      }
-      if (dom.getBoundingClientRect().top <= readingLine) {
-        index = i;
-      } else {
-        break;
-      }
-    }
-    if (index < 0) {
-      index = 0;
-    }
-    this.setActiveOutline(index, true);
+    const index = this.headingAtOrBefore(this.headings.length, readingLine, i => {
+      const node = editor.view.nodeDOM(this.headings[i].pos);
+      return node instanceof HTMLElement ? node.getBoundingClientRect().top : Infinity;
+    });
+    this.setActiveOutline(Math.max(0, index), true);
   }
 
   private toast(message: string, kind: ToastKind = 'success'): void {
@@ -3930,7 +2669,7 @@ export class LullquillApp {
       return;
     }
     // Never let the WebView navigate away from the document. Plain clicks only
-    // move the caret; Ctrl/Cmd+Click is the single path that opens the link.
+    // move the caret. Modified clicks and the edit dialog use the same bridge.
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) {
       const href = anchor.getAttribute('href') ?? '';
@@ -4150,13 +2889,13 @@ export class LullquillApp {
           await this.openRecentFilesDialog();
           break;
         case 'file.save':
-          await this.saveDocument();
+          await this.saves.saveActive();
           break;
         case 'file.saveAs':
-          await this.saveDocument(true);
+          await this.saves.saveActive(true);
           break;
         case 'file.quit':
-          await this.requestClose();
+          await this.close.request();
           break;
         default:
           break;
@@ -4493,8 +3232,9 @@ export class LullquillApp {
     if (!currentEditor) {
       return;
     }
-    if (!result) {
+    if (!result || result.action === 'open') {
       currentEditor.commands.focus();
+      if (result && existing) await this.openExternalLink(existing.href);
       return;
     }
     if (result.action === 'remove') {
@@ -4597,12 +3337,12 @@ export class LullquillApp {
     if (this.modalHost.isOpen) {
       return;
     }
-    const documentPath = this.activeTab()?.path ?? null;
+    const documentPath = this.workspace.active?.path ?? null;
     try {
       await manager.openImageManager(this.modalHost, {
         documentPath,
         // Always read the live document, never a snapshot taken at open time.
-        getMarkdown: () => this.getCurrentMarkdown(),
+        getMarkdown: () => this.session.getCurrentMarkdown(),
         mode: this.mode,
         editor: this.editor,
         onToast: (message, kind) => this.toast(message, kind),
@@ -4674,7 +3414,7 @@ export class LullquillApp {
    */
   private notifyImageReferenceEditFallback(info: TextareaEditFallbackInfo): void {
     if (info.action === 'applied-non-undoable') {
-      this.toast('引用已更新，但当前环境不支持原生撤销，无法用 Ctrl+Z 撤回', 'info');
+      this.toast(`引用已更新，但当前环境不支持原生撤销，无法用 ${formatShortcut('Ctrl+Z')} 撤回`, 'info');
       return;
     }
     if (info.reason === 'read-only' || info.reason === 'disabled') {
@@ -4689,6 +3429,7 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private onGlobalKeyDown = (event: KeyboardEvent): void => {
+    if (document.body.inert) return;
     if (event.isComposing || event.keyCode === 229) {
       return;
     }
@@ -4748,7 +3489,7 @@ export class LullquillApp {
     if (code === 'KeyW' && !shift) {
       event.preventDefault();
       if (this.activeTabId) {
-        void this.closeTab(this.activeTabId);
+        void this.close.closeTab(this.activeTabId);
       }
       return;
     }
@@ -4766,7 +3507,7 @@ export class LullquillApp {
     }
     if (code === 'KeyS') {
       event.preventDefault();
-      void this.saveDocument(shift);
+      void this.saves.saveActive(shift);
       return;
     }
     if (code === 'KeyO' && !shift) {
@@ -4781,7 +3522,7 @@ export class LullquillApp {
     }
     if (code === 'KeyQ' && !shift) {
       event.preventDefault();
-      void this.requestClose();
+      void this.close.request();
       return;
     }
 

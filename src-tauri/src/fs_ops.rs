@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +13,7 @@ use serde::Serialize;
 
 /// 读取成功后返回给前端的 Markdown 文档。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MarkdownFile {
     /// 规范化后的绝对路径（不解析符号链接，不带 `\\?\` 前缀）。
     pub path: String,
@@ -20,6 +21,9 @@ pub struct MarkdownFile {
     pub name: String,
     /// 解码并归一换行后的正文（仅 LF）。
     pub content: String,
+    /// 和正文来自同一次读取；保留 BOM、编码与换行差异。
+    pub fingerprint: String,
+    pub modified_ms: Option<i64>,
 }
 
 /// 文本解码失败的原因。
@@ -288,20 +292,31 @@ fn map_write_error(path: &Path, err: &io::Error) -> String {
     }
 }
 
+pub(crate) fn modified_ms(metadata: &fs::Metadata) -> Option<i64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+}
+
 /// 读取 Markdown 文件：识别编码 → 解码 → 归一换行。失败返回中文错误。
 pub fn read_markdown(path: &Path) -> Result<MarkdownFile, String> {
     validate_path_text(path, "打开")?;
     let absolute = absolutize(path)?;
     let name = file_name_for(&absolute);
 
-    let metadata = fs::metadata(&absolute).map_err(|err| map_read_error(&absolute, &err))?;
-    if metadata.is_dir() {
+    if absolute.is_dir() {
         return Err(format!(
             "无法打开“{name}”：这是一个文件夹，不是 Markdown 文件。"
         ));
     }
 
-    let bytes = fs::read(&absolute).map_err(|err| map_read_error(&absolute, &err))?;
+    let mut file = fs::File::open(&absolute).map_err(|err| map_read_error(&absolute, &err))?;
+    let modified_ms = file.metadata().ok().and_then(|meta| modified_ms(&meta));
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|err| map_read_error(&absolute, &err))?;
     let content =
         decode_markdown_bytes(&bytes).map_err(|err| format!("无法打开“{name}”：{err}。"))?;
 
@@ -309,6 +324,8 @@ pub fn read_markdown(path: &Path) -> Result<MarkdownFile, String> {
         path: absolute.to_string_lossy().into_owned(),
         name,
         content,
+        fingerprint: crate::file_stamp::fingerprint_bytes(&bytes),
+        modified_ms,
     })
 }
 
@@ -524,6 +541,33 @@ pub(crate) fn write_markdown_to_absolute(absolute: &Path, content: &str) -> Resu
 
     sync_parent_directory(parent);
     Ok(())
+}
+
+/// 首次保存和重新创建必须一直到发布时仍然没有目标。其他进程抢先创建时返回 false。
+pub(crate) fn create_markdown_if_absent(absolute: &Path, content: &str) -> Result<bool, String> {
+    let target = resolve_write_target(absolute)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("保存文件“{}”失败：无法确定目标文件夹。", absolute.display()))?;
+    let temp = create_synced_temp_file(parent, content.as_bytes())
+        .map_err(|err| map_write_error(absolute, &err))?;
+    let result = match crate::noreplace::rename_noreplace(&temp, &target) {
+        Ok(()) => {
+            sync_parent_directory(parent);
+            return Ok(true);
+        }
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => fs::hard_link(&temp, &target),
+        Err(err) => Err(err),
+    };
+    let _ = fs::remove_file(&temp);
+    match result {
+        Ok(()) => {
+            sync_parent_directory(parent);
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(map_write_error(absolute, &err)),
+    }
 }
 
 /// 在目标文件的同一目录写入任意字节并原子替换（恢复快照、图片资源的落盘复用此实现）。
@@ -1237,6 +1281,8 @@ mod tests {
             path: r"C:\docs\a.md".to_string(),
             name: "a.md".to_string(),
             content: "# hi".to_string(),
+            fingerprint: crate::file_stamp::fingerprint_bytes(b"# hi"),
+            modified_ms: None,
         };
         let value = serde_json::to_value(&file).unwrap();
         assert_eq!(value["path"], r"C:\docs\a.md");
@@ -1348,6 +1394,16 @@ mod tests {
             directory_entry_names(&dir.path),
             vec!["grow.md".to_string()]
         );
+        assert_no_temp_files(&dir.path);
+    }
+
+    #[test]
+    fn creating_markdown_never_replaces_a_file_that_appeared_after_the_check() {
+        let dir = TempDir::new("create-race");
+        let target = dir.join("draft.md");
+        fs::write(&target, "external").unwrap();
+        assert!(!create_markdown_if_absent(&target, "local").unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "external");
         assert_no_temp_files(&dir.path);
     }
 

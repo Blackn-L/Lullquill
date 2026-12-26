@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  *   - contrast is WCAG 2.x relative luminance.
  *
  * Runtime computed-style coverage (real Edge keyboard / pointer events) lives
- * in scripts/e2e-check.mjs under `accessibility-regressions` and
+ * in scripts/e2e-check.ts under `accessibility-regressions` and
  * `narrow-reflow-and-targets`. These tests pin the token and source contracts
  * so a future token edit fails fast without needing a browser.
  */
@@ -135,6 +135,17 @@ describe('light faint ink and placeholder tokens (#2)', () => {
         expectContrast(fg, rgb(token(id, surface)), 4.5, `${id} ${fgToken} on ${surface}`);
       }
     }
+  });
+});
+
+describe('field boundaries and current heading', () => {
+  it.each(THEME_IDS)('%s keeps resting, hovered and focused fields distinct on both sides', id => {
+    for (const edge of ['--lq-input-border', '--lq-input-border-hover', '--lq-focus-ring']) {
+      for (const surface of ['--lq-input-bg', '--lq-surface', '--lq-surface-raised']) {
+        expectContrast(token(id, edge), rgb(token(id, surface)), 3, `${id} ${edge} on ${surface}`);
+      }
+    }
+    expectContrast(token(id, '--lq-accent-hover'), rgb(token(id, '--lq-surface-active')), 4.5, `${id} current heading hover`);
   });
 });
 
@@ -425,7 +436,8 @@ describe('target size and responsive CSS contracts (#4 #7 #11 #12 #13)', () => {
   it('keeps base reduced-motion behaviour and the tab ARIA scaffolding in app.ts', () => {
     expect(baseCss).toContain('@media (prefers-reduced-motion: reduce)');
     const app = read('src/app.ts');
-    expect(app).toContain('<main class="editor-pane" id="editor-pane" role="tabpanel">');
+    expect(app).toContain('<main class="workspace">');
+    expect(app).toContain('<div class="editor-pane" id="editor-pane" role="tabpanel">');
     expect(app).toContain('id="tab-bar" role="tablist" aria-label="文档标签页"');
     expect(app).toContain('id="tab-closers" role="group" aria-label="关闭标签页"');
     expect(app).toContain('class="tab-new" data-tab-action="new"');

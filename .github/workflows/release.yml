@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to build and publish (for example v0.1.3)'
+        description: 'Existing release tag to build and publish (for example v0.1.4)'
         required: true
-        default: 'v0.1.3'
+        default: 'v0.1.4'
         type: string
 
 # Least privilege by default; only the publish job may write the release.
@@ -57,7 +57,7 @@ jobs:
         id: meta
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: node packaging/scripts/release-version.mjs
+        run: node packaging/scripts/release-version.ts
 
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@stable

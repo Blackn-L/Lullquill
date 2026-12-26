@@ -11,10 +11,10 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
       type={type}
       data-slot="input"
       className={cn(
-        "block h-9 w-full min-w-0 rounded-md border border-lq-input-border bg-lq-input-bg px-[11px] font-sans text-sm leading-[1.4] text-lq-text outline-none transition-[border-color,box-shadow] duration-[120ms] ease-out",
+        "block h-9 w-full min-w-0 rounded-md border border-lq-input-border bg-lq-input-bg px-[11px] font-sans text-sm leading-[1.4] text-lq-text transition-[border-color,box-shadow] duration-[120ms] ease-out",
         "placeholder:text-lq-input-placeholder",
-        "hover:border-lq-border-strong",
-        "focus:border-lq-accent focus:shadow-[0_0_0_3px_var(--lq-focus-halo)] focus-visible:outline-none",
+        "hover:border-lq-input-border-hover",
+        "focus:border-lq-focus-ring focus:shadow-[0_0_0_3px_var(--lq-focus-halo)] focus-visible:outline-hidden",
         "aria-invalid:border-lq-danger aria-invalid:shadow-[0_0_0_3px_var(--lq-danger-ring)] aria-invalid:hover:border-lq-danger aria-invalid:focus:border-lq-danger",
         "disabled:cursor-not-allowed disabled:opacity-50",
         className

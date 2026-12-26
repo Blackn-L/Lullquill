@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core';
+import { formatShortcut } from '../lib/platform';
 import {
   insertTextareaTextUndoable,
   type TextareaEditFallbackInfo,
@@ -94,7 +95,7 @@ const MESSAGE_BROWSER_PREVIEW = '浏览器预览模式不支持保存本地图�
 const MESSAGE_EDITOR_UNAVAILABLE = '编辑器尚未就绪，无法插入图片';
 const MESSAGE_DOCUMENT_CHANGED = '文档已变更，图片未插入';
 const MESSAGE_INSERT_FAILED = '图片已保存，但插入编辑器失败';
-const MESSAGE_SOURCE_UNDO_UNAVAILABLE = '图片已插入，但当前环境不支持原生撤销，无法用 Ctrl+Z 撤回';
+const MESSAGE_SOURCE_UNDO_UNAVAILABLE = `图片已插入，但当前环境不支持原生撤销，无法用 ${formatShortcut('Ctrl+Z')} 撤回`;
 const MESSAGE_TOO_LARGE = '图片超过 20 MB 大小限制，无法保存';
 
 /**

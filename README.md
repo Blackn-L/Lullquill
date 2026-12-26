@@ -17,7 +17,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ![Lullquill 默认浅色主题](docs/screenshots/overview.png)
 
 > [!NOTE]
-> 当前版本 **v0.1.3** 于 2026-12-25 发布：重绘为哑光中性画布胶囊的标签栏、同文件夹 Markdown 快速选择、“关于”中的 GitHub Star 入口，以及 Windows 安装版附加登记的 Markdown“打开方式”；同时保留下方列出的查找替换、恢复草稿、冲突保护、图片资源、多标签等写作工作流。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3) 下载对应平台安装包或校验和；也可以从当前源码构建。
+> **v0.1.4** 改进了 Windows 原地升级、草稿恢复和多标签保存流程，支持鼠标中键关闭标签，优化了键盘导航、查找定位和长文档滚动。详见[更新日志](CHANGELOG.md)。
 
 ## 为什么是 Lullquill
 
@@ -54,7 +54,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ### 专注的写作工作流
 
 - **大纲侧栏**（`Ctrl+Shift+L`）：按标题层级缩进，随光标与滚动高亮当前章节；点击标题定位光标并滚动到视野中部。开合偏好保存在本地，不写入文档。
-- **源码模式**（`Ctrl+/`）：在所见即所得与原始 Markdown 之间切换。源码输入即时更新文本与脏标记，字数、大纲与规范化在短暂停顿后统一刷新；`Tab` 插入两个空格，`Shift+Tab` 取消行首缩进。
+- **源码模式**（`Ctrl+/`）：在所见即所得与原始 Markdown 之间切换。源码输入即时更新文本与脏标记，字数、大纲与规范化在短暂停顿后统一刷新；`Tab` 插入两个空格，`Shift+Tab` 取消行首缩进。先按 `Esc`，再按 `Tab` 或 `Shift+Tab` 可将焦点移出编辑区。
 - **链接与图片**：对话框支持添加、编辑、移除链接，校验协议并自动补全裸域名；图片支持远程 `http(s)`、`data:image/` 与本地相对路径；相对路径按当前文档目录解析，写回 Markdown 时仍保留原始相对路径。
 - 链接、图片、快捷键速查与关于对话框；菜单支持鼠标、方向键、Enter、Esc 与点击外部关闭；Toast 单条展示最新消息并自动消失。
 - **关于页 GitHub Star 入口（v0.1.3）**：“帮助 → 关于 Lullquill”显示版本、品牌标识与仓库链接 <https://github.com/Blackn-L/Lullquill>，可点击“在 GitHub 上为 Lullquill 点个 Star”。桌面端经白名单校验的 `open_external` 交给系统默认浏览器；浏览器预览不会回退到 `window.open`、新标签页或弹窗。
@@ -66,7 +66,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 - **外部修改检测与冲突安全保存**：桌面端对已保存文件定时（约 3 秒）及窗口聚焦时核对内容指纹。干净标签遇到外部修改会重新载入磁盘版本；有未保存修改时提示 **重新载入磁盘版本 / 覆盖磁盘文件 / 另存为… / 取消**，不会静默覆盖任一版本。外部删除或移动后本地文字仍保留：干净文档转为待保存，保存时提供 **重新创建文件 / 另存为… / 取消**。每次保存由 Rust 在按目标串行化的锁内比较预期指纹并原子写入，发现冲突返回最新磁盘状态而非直接写入。
 - **粘贴或拖入图片**：已保存的文档中，可在编辑区粘贴剪贴板位图，或拖入本地图片文件；也支持从文件拖放导入。Lullquill 在文档同级 `assets/` 中保存 PNG、JPEG、GIF、WebP 或 BMP（最大 20 MiB，按文件魔数校验真实格式），并以文档相对路径插入 Markdown，所见即所得与源码模式均可使用。文件名经过清理，同名不覆盖既有资源。未保存的文档和浏览器预览没有本地写入基准，会提示先保存；远程图片不下载、不上传。
 - **图片资源管理**（“格式 → 图片资源…”）：列出 `assets/` 中的图片并区分 **已被文档引用 / 未引用 / 文档引用但文件缺失**；可预览并重命名图片，成功后同步改写文档中指向该资源的精确引用，其他资源、链接与代码块不受影响。清理仅允许选中未引用的文件，将其移动到文档目录下的 `.lullquill-trash/assets/<时间戳>/` 而非永久删除；需要恢复时可将文件移回 `assets/`。已保存的本地相对路径图片、远程 URL 与 `data:image/` 仍可通过原有图片对话框插入。
-- **多标签页与最近文件**：`Ctrl+N`、打开文件、“最近文件…”或标签栏 `+` 打开新标签；`Ctrl+W` 关闭当前标签，`Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换，标签支持点击、方向键以及 Enter/空格。关闭未保存标签会逐个确认；退出会处理全部脏标签。会话重启时恢复标签列表、活动标签、所见即所得选区（仍有效时）与编辑器滚动位置，并从磁盘重新读取干净文件；脏内容只从恢复草稿提示恢复，不会把全文存进会话清单。最近文件对话框保留最多 10 条本地路径，仅存本机、可清空；重新打开已打开的文件会聚焦现有标签。**架构边界**：单窗口共用一个编辑器实例，切换标签会先刷新旧标签草稿与恢复副本再重新挂载，因此不保留各标签独立的撤销历史；返回标签时使用所见即所得模式，不按标签记录显示模式。后台保存、恢复写入与外部校验携带标签身份，迟到结果不会误改其他标签。
+- **多标签页与最近文件**：`Ctrl+N`、打开文件、“最近文件…”或标签栏 `+` 打开新标签；`Ctrl+W` 关闭当前标签，`Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换，标签支持点击、方向键以及 Enter/空格。关闭未保存标签会逐个确认；退出会处理全部脏标签。会话重启时恢复标签列表、活动标签、所见即所得选区（仍有效时）与编辑器滚动位置，并从磁盘重新读取干净文件；脏内容只从恢复草稿提示恢复，不会把全文存进会话清单。最近文件对话框保留最多 10 条本地路径，仅存本机、可清空；重新打开已打开的文件会聚焦现有标签。**架构边界**：单窗口共用一个编辑器实例，切换标签会先刷新旧标签草稿与恢复副本再重新挂载，因此不保留各标签独立的撤销历史；切回标签或恢复草稿时，若所见即所得模式会改写源码，编辑器会保留原文并切到源码模式。若旧草稿的路径已有其他标签使用，旧稿会打开为独立的恢复副本。后台保存、恢复写入与外部校验携带标签身份，迟到结果不会误改其他标签。
 - **同文件夹 Markdown 快速选择（v0.1.3）**：标签栏右侧的文件夹胶囊以当前文档所在文件夹命名；窄窗口（≤700px）收缩为仅文件夹图标的按钮，仍保留完整无障碍名称。点击后以 Radix 下拉菜单**只读**列出当前文档所在文件夹这一层的普通文件：不递归子目录、不读取任何文件内容、不创建或改写任何文件，跳过符号链接、junction 等非普通目录项。扩展名接受 `md`、`markdown`、`mdown`、`mkd`、`txt`（仅 ASCII 忽略大小写），按文件名 Unicode 小写升序排序，小写后相同再以原名定序。菜单显示文件夹名、完整路径与篇数（空文件夹显示 `0 篇` 与说明）；当前活动标签以中性高亮与 ✓ 标出，已打开但有未保存修改的标签带琥珀色圆点。点击条目会打开新标签；若同一文件已在标签中打开则聚焦已有标签，不重复打开。未保存文档（如欢迎页）仅提示保存后启用，不发起列目录请求；加载中、空文件夹与读取失败都有就地状态，失败不影响当前文档。桌面端命令 `list_folder_markdown_files(documentPath)` 在 Rust `spawn_blocking` 中执行。
 
 ### 本地文件与可靠性
@@ -76,8 +76,8 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 - **原子写入与条件保存**：Rust 在目标同目录独占创建临时文件，完整写入并 `sync_all` 后原子重命名替换；中途失败会清理临时文件并保留原文件。普通保存使用内容指纹检查外部变化，冲突时不会直接覆盖；保存与恢复副本写入均为每标签串行，读取、写入与分析均在阻塞线程池执行，不阻塞窗口消息循环。
 - **编辑热路径不序列化全文**：所见即所得模式每次编辑只重算变更 ProseMirror 节点及祖先的结构指纹，并递增修订号；不再逐键调用整篇 Markdown 序列化/规范化/字数/大纲遍历。异步返回的过期结果按修订号丢弃。
 - **Rust 原生文本引擎**：桌面端由 `pulldown-cmark` 拉取可见正文并统计字数；源码分析一次返回统计、大纲与规范化 Markdown，避免为统计重建 ProseMirror 文档。含原始 HTML、`<br>`、自动链接或空任务标记等富文本特有写法的源码自动使用同一富文本解析口径统计可见文本，确保切换模式数字一致；浏览器预览与非 Tauri 环境整体使用同口径 TypeScript 回退。
-- 外部链接默认只移动光标；`Ctrl+单击` 才交给系统默认程序，且仅允许 `http://`、`https://`、`mailto:`。
-- **Windows 安装版附加 Markdown“打开方式”（v0.1.3）**：NSIS 安装包通过 `src-tauri/nsis/file-associations.nsh`（`bundle.windows.nsis.installerHooks`）在安装或升级到本版后，为当前用户注册自有的 `Lullquill.Markdown` ProgID，并在 `md`、`markdown`、`mdown`、`mkd` 的 `OpenWithProgids` 下附加候选；同时登记 `Applications\<可执行文件>.exe` 的 `SupportedTypes`/打开命令与每用户 `Capabilities`/`RegisteredApplications`，使资源管理器“打开方式”与 Windows“设置 → 默认应用”能够发现 Lullquill。钩子刻意不使用 Tauri `bundle.fileAssociations`（其宏会覆盖扩展名默认处理程序，重装时的备份也可能在卸载后留下悬空 ProgID），从不写入扩展名默认值或受保护的 `UserChoice`，不改变现有默认应用，也不登记 `.txt`；卸载只移除钩子自有的键值，共享容器仅在为空时删除。**便携 zip 不运行安装钩子，不会注册文件关联或“打开方式”**；本版尚未在干净 Windows 实机上执行安装、卸载与右键菜单验收，边界见下文。
+- 在外部链接上按 `Ctrl+K` 并选择“打开链接”，或按住 `Ctrl` 单击，即可用系统默认程序打开 `http://`、`https://` 或 `mailto:` 链接。
+- **Windows 安装版附加 Markdown“打开方式”（v0.1.3）**：NSIS 安装包通过 `src-tauri/nsis/file-associations.nsh`（`bundle.windows.nsis.installerHooks`）在安装或升级到本版后，为当前用户注册自有的 `Lullquill.Markdown` ProgID，并在 `md`、`markdown`、`mdown`、`mkd` 的 `OpenWithProgids` 下附加候选；同时登记 `Applications\<可执行文件>.exe` 的 `SupportedTypes`/打开命令与每用户 `Capabilities`/`RegisteredApplications`，使资源管理器“打开方式”与 Windows“设置 → 默认应用”能够发现 Lullquill。钩子刻意不使用 Tauri `bundle.fileAssociations`（其宏会覆盖扩展名默认处理程序，重装时的备份也可能在卸载后留下悬空 ProgID），从不写入扩展名默认值或受保护的 `UserChoice`，不改变现有默认应用，也不登记 `.txt`；卸载只移除钩子自有的键值，共享容器仅在为空时删除。**便携 zip 不运行安装钩子，不会注册文件关联或“打开方式”**。v0.1.4 本地构建的安装包已在 Windows 实机验证登记、运行中升级、重装和卸载，详见[测试指南](docs/TESTING.md)。
 
 ## 界面预览
 
@@ -93,7 +93,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 
 ## 快捷键
 
-应用内“帮助 → 快捷键速查”列出同样的内容；菜单项会显示当前模式和可用状态。界面暂为中文。
+下表使用 Windows 和 Linux 键位。macOS 上大多数命令用 `⌘` 代替 `Ctrl`，切换标签、替换和引用使用 `⌃`，重做用 `⇧⌘Z`。在“帮助 → 快捷键速查”中查看当前系统的按键。
 
 | 分类 | 快捷键 |
 | --- | --- |
@@ -152,14 +152,16 @@ Lullquill 是 **Rust 原生引擎与 Tauri 外壳 + TypeScript 编辑内核 + Re
 Lullquill/
 ├─ src/
 │  ├─ main.ts                   应用入口：先应用主题，再挂载控制器
-│  ├─ app.ts                    文档生命周期、标签/会话、修订号/去抖、大纲、恢复队列、冲突保存、快捷键、菜单、表格工具条、查找/图片/同目录快速选择宿主
+│  ├─ app.ts                    连接编辑器与界面，协调文件读写、恢复提示、外部变更和快捷键
 │  ├─ bridge.ts                 Tauri invoke / 事件 / 原生对话框薄封装（分析、恢复、指纹、条件写入、图片资源、同目录只读列目录）
-│  ├─ editor/                   TipTap 扩展、输入规则、粘贴解析、纯字面量搜索与高亮扩展
+│  ├─ editor/                   EditorSession、TipTap 扩展、列表解析、粘贴、搜索与高亮
 │  ├─ images/                   资源命名/引用解析、原生网关、剪贴板/DOM/原生拖放控制器
 │  ├─ lib/
 │  │  ├─ revision.ts            不可变 ProseMirror 节点指纹与精确结构比较
 │  │  ├─ theme-store.ts / themes.ts / use-theme.ts  无框架主题注册表与运行时、113 项语义令牌契约、持久化、订阅与 React hook
-│  │  ├─ workspace.ts / recovery.ts / file-conflict.ts  标签会话清单、恢复存储门面、磁盘指纹冲突规则
+│  │  ├─ workspace-controller.ts / close-controller.ts  标签与最近文件、启动合并、关闭确认与视图恢复
+│  │  ├─ file-session-controller.ts / save-controller.ts  文件版本、重载、保存队列与冲突处理
+│  │  ├─ workspace.ts / recovery.ts / file-conflict.ts  会话清单、恢复存储、磁盘冲突规则
 │  │  ├─ folder.ts              同目录快速选择的纯视图模型：文件夹名/路径语义、标签匹配、活动与未保存状态
 │  │  ├─ platform.ts            Windows/macOS/Linux 检测与平台快捷键显示
 │  │  ├─ markdown.ts / text.ts / url.ts / welcome.ts / icons.ts / utils.ts
@@ -197,8 +199,9 @@ Lullquill/
 │  ├─ tauri.linux.conf.json     原生装饰窗口、deb/AppImage
 │  └─ Cargo.toml / Cargo.lock
 ├─ packaging/                   便携版使用说明模板、发布版本校验脚本
-├─ tests/                       Vitest：20 文件 400 项（工作区/恢复/冲突/桥接/查找替换/图片资源/同目录选择/关于页 GitHub/无障碍/主题/打包配置/性能预算等）
-├─ scripts/                     e2e-check.mjs、visual-check.mjs（Edge headless）
+├─ tests/                       Vitest 单元测试和编辑器往返测试
+├─ scripts/                     e2e-check.ts 运行 e2e/ 下的场景，visual-check.ts 生成视觉检查截图
+├─ tsconfig.tools.json          工具脚本的独立 TypeScript 检查（构建时自动执行）
 ├─ examples/示例文档.md
 ├─ docs/                        VitePress 使用文档、ARCHITECTURE.md、TESTING.md、RELEASE.md、screenshots/
 ├─ components.json              shadcn/ui 配置（radix-nova、CSS 变量、@/ 别名）
@@ -211,8 +214,8 @@ Lullquill/
 ### 环境要求
 
 - Windows 10/11 x64、macOS 或 Linux 桌面；Tauri 桌面端需要对应平台的 WebView 运行时（Windows 为 WebView2 Runtime）。
-- Node.js `^22.12.0` 或 `>=24.0.0` 与 npm（Vitest 5 要求 Node 22.12+；CI 使用 Node 22，本机验证使用 Node 24）。
-- Rust stable（`rustc` / `cargo` 在 `PATH` 中）。本机开发工具链为 `rustc 1.100.1` 的 `x86_64-pc-windows-gnu`；CI 使用 `windows-latest` 默认 MSVC 工具链。
+- Node.js `^22.18.0` 或 `>=24.0.0` 与 npm。工具脚本使用 Node 原生 TypeScript 类型剥离。
+- Rust stable，确保 `rustc` 和 `cargo` 位于 `PATH` 中。
 - 浏览器 E2E 额外需要本机 Microsoft Edge；`playwright-core` 不下载额外浏览器。
 
 ### 常用命令
@@ -246,28 +249,8 @@ cargo run --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --bundles nsis
 ```
 
-- 浏览器 E2E：先在一个终端运行 `npm run dev`，再在另一个终端运行 `node scripts/e2e-check.mjs`。脚本用本机 Edge 真实键鼠输入，截图与报告写入被忽略的 `scripts/screenshots/`；详见 [`docs/TESTING.md`](docs/TESTING.md)。
+- 浏览器 E2E：先在一个终端运行 `npm run dev`，再在另一个终端运行 `node scripts/e2e-check.ts`。脚本用本机 Edge 真实键鼠输入，截图与报告写入被忽略的 `scripts/screenshots/`；详见 [`docs/TESTING.md`](docs/TESTING.md)。
 - Windows NSIS 原始输出位于 `src-tauri/target/release/bundle/nsis/`；GNU 工具链链接 release 时可能打印 `.rsrc merge failure: multiple non-default manifests` 警告，这是资源清单合并的已知提示，不影响产物运行。GNU 本地构建会输出需随便携版附带的 `WebView2Loader.dll`；Release 工作流的官方 MSVC 构建静态链接加载器，因此新上传的便携 zip 可直接运行 exe。分发步骤见 [`docs/RELEASE.md`](docs/RELEASE.md)。
-
-### 当前验证结果
-
-| 验证项 | 结果 |
-| --- | --- |
-| 前端构建 | `tsc --noEmit`（TypeScript 7.1.2）通过；Vite 8.4.5 构建通过（**2,663 个模块**）。**入口 JS 889.69 kB raw / 274.61 kB gzip**；同目录快速选择保持独立懒加载 chunk（7.94 kB raw / 3.22 kB gzip），主题菜单、图片资源管理器、对话框与 Toast 等既有懒加载浮层继续按需加载。React/ReactDOM 仅在后续异步共享 chunk 中加载，入口静态闭包无 React |
-| 前端单元测试 | **20 个文件，400 passed / 0 failed**：原 8 套基础测试 + `workspace`、`recovery`、`file-conflict`、`bridge-contract`、`find-replace`、`images`、`accessibility`、`bundle-budget`、`theme-hook`、`modal-runtime-lazy`、`folder`、`about-github`；覆盖标签会话、恢复周期调度、冲突规则、查找 marks/源码撤销、图片引用与剪贴板去重、同目录选择视图模型与路径语义、关于页 GitHub 入口源码契约、标签外阴影令牌与焦点/对比度/ARIA/响应式契约、NSIS 注册表写入清单、React-free 入口预算与懒 Modal 错误恢复 |
-| Rust 单元测试 | Windows **235 passed / 0 failed**：在既有文本引擎、编解码与原子写、恢复快照、指纹与条件写入、图片资源基础上，新增 `folder.rs` 的只读同目录列举测试（扩展名过滤、非递归、跳过符号链接与非普通项、忽略大小写排序、Unicode/空格路径、错误路径、只读且不读取正文）；其中真实创建文件/目录/悬空符号链接的用例在具备权限的 Unix CI 上执行，无建链权限的 Windows 普通账户会按测试条件跳过建链断言。本机结果来自 Windows；macOS/Linux 由 CI 原生运行 |
-| Rust 静态检查 | `cargo fmt --check` 通过；`cargo clippy --locked --all-targets -- -D warnings` 通过（本机 Windows GNU 工具链） |
-| Windows debug NSIS 构建 | 使用真实 Tauri CLI 的 debug NSIS 构建退出码 **0**；`src-tauri/nsis/file-associations.nsh` 经 `bundle.windows.nsis.installerHooks` 编入本地 debug 安装包，并核对了真实生成的 NSIS 模板中的登记写入与卸载清理。**仅证明钩子可编译进安装器，不等于已实际安装验收** |
-| 浏览器 E2E（v0.1.3） | **39 个场景组，2027 passed / 0 failed**，无控制台错误（`NO_CONSOLE_ERRORS`）、exit 0，同一提交 Edge headless 全量复验。在 v0.1.1/v0.1.2 的 38 组基线之上新增 `folder-menu` 组，覆盖未保存指引、仅列当前文件夹与受支持扩展名、排序、活动与未保存标记、鼠标/键盘打开并聚焦已有标签、390/320px 图标触发、加载/空目录/错误与陈旧响应；既有 `accessibility-regressions` 增加三主题静止活动标签外阴影与两层键盘焦点环断言 |
-| 真实 Tauri 原生窗口验收（历史：v0.1.1/v0.1.2 基线，Windows WebView2） | 该轮从当时源码构建并启动 debug exe，用 cua 操作真实窗口：启动参数载入样例；原生查找/全部替换 7 处并保留粗体与链接；`Ctrl+S` 落盘、外部修改干净文件自动重载、脏文件冲突对话框键盘焦点与 Tab/Enter 覆盖；源码替换 `Ctrl+Z` 恢复并回到已保存；`+` 按钮在脏文件下新建空标签、`Ctrl+Tab` 切换、未保存/退出确认；主题下拉三主题静止无多余边框、键盘打开时仅焦点项有实心轮廓；系统剪贴板真实位图一次粘贴仅保存并插入 1 张，保存为相对 `assets/…` 链接；自动保存快照落盘后强杀进程，重启弹出恢复提示并恢复草稿。**v0.1.3 未重复此类真实原生窗口人工验收，上述结果不覆盖本版标签外观、关于页 GitHub 入口、同目录菜单或安装器关联登记** |
-| 原生验收边界（v0.1.3） | 本版仅完成前端/Rust 自动测试、本地 debug NSIS 构建与生成模板核对。真实 Windows 安装/升级/卸载、资源管理器右键“打开方式”或默认应用切换、关于页桌面实际拉起默认浏览器、同目录菜单的真实 Tauri 窗口均未列入本轮人工验收；物理 macOS/Linux 设备上的 WKWebView/WebKitGTK 原生流程仍待实机反馈。GNU 链接器的 `.rsrc merge failure` 为已知无害资源警告 |
-| 主题视觉检查（v0.1.0 基线） | 三套主题在 1180×800 下的编辑区、代码、表格、大纲、菜单、对话框、Toast 与 640px 窄屏检查通过（当时截图）。v0.1.3 **未更新 `docs/screenshots/`，也未重做人工三主题截图签收**；哑光标签与同目录菜单由主题令牌、无障碍与 E2E 断言覆盖，不等同人工视觉验收 |
-| 大文档微基准（v0.1.0 基线） | 约 3.9 万字符、640 个顶层块：所见即所得派发由 7.04 ms/次降至 0.76 ms/次（9.3×），逐键序列化 30 次 → 0 次；源码输入派发由 26.68 ms/次降至 0.72 ms/次（37×）。环境为 Windows Edge headless；v0.1.3 未重跑该基准，不宣称启动加速 |
-| 跨平台 Chrome 与懒加载（v0.1.0 基线） | 当时 Windows 原生浏览器 E2E 304 项通过；模拟 macOS / Linux 浏览器探针 198 项通过（原生按钮隐藏、macOS 交通灯留白、平台快捷键、1180/760/640/390 布局、390 主题切换）。v0.1.3 新增的 `folder-menu` 已纳入当前 E2E 脚本，本轮未重跑模拟 macOS/Linux 探针 |
-| 真实便携版实机冒烟（v0.1.0 基线，Windows x64） | 当时安装包实机验证：启动参数打开 UTF-8 样例、键入后原生 Rust 统计更新、`Ctrl+S` 原子写盘 47 字节无 BOM 且无临时残留、源码标题分析更新、NSIS 静默安装/卸载清理通过。v0.1.0 产物早于后续新增功能与 v0.1.3 安装钩子，不能当作新能力的实机验收 |
-| 多平台构建与发布流程 | CI 与 Release 工作流覆盖 Windows、Ubuntu 22.04 x64、macOS arm64 与 macOS x64 的原生构建、测试及发布。v0.1.3 按“分支 → PR → CI → 合入 main → 版本标签”发布，跨平台发布资产由 CI 构建；精确的 CI 结论、六件产物与校验和以同一提交的 GitHub Actions / Releases 为准 |
-
-> 浏览器 E2E 自动化仍在非 Tauri 环境通过注入桌面桥替身验证竞态与桌面命令契约，不替代真实原生目录读取与安装版右键菜单验收；`v0.1.1`/`v0.1.2` 曾在真实 Windows Tauri/WebView2 debug 窗口由 cua 验收主要原生读写、恢复、模态与剪贴板位图流程，这些是历史基线，不覆盖 `v0.1.3` 新增界面与安装钩子。`v0.1.3` 的 NSIS 钩子只在本地 debug 安装包中编译并核对真实生成的模板，尚未在干净 Windows 上实际安装、卸载或验证右键“打开方式”；跨平台发布资产由 CI 构建，真实原生验收也不等同全平台实机认证。本版不新增性能声明；打包体积数字以构建日志为准。
 
 ## 平台现状
 
@@ -275,8 +258,8 @@ Lullquill 面向跨平台写作，同时坚持只发布经过真实验证的平�
 
 | 平台 | 当前状态 |
 | --- | --- |
-| Windows x64 | 已验证并分发：Tauri 2.13 + WebView2，自定义无边框标题栏，NSIS 安装包与便携 zip；历史版本通过浏览器 E2E、Rust 单测、原子写、NSIS 安装/卸载、实机冒烟与默认浅色视觉回归。v0.1.3 的附加 Markdown“打开方式”注册已编入本地 debug 安装包并核对生成模板，**尚未在干净 Windows 实机上实际执行本版安装/卸载/右键菜单验收**；跨平台发布资产由 CI 构建 |
-| macOS（Apple Silicon / Intel） | 原生 Tauri Overlay 标题栏与系统交通灯、macOS `⌘/⇧/⌥` 快捷键显示；由 macOS arm64 与 Intel runner 构建并运行完整测试，发布 `macos-aarch64.dmg` 与 `macos-x64.dmg`。当前为 ad-hoc 签名的未公证构建，首次打开可能需在“系统设置 → 隐私与安全性”中允许 |
+| Windows x64 | Tauri 2.13 与 WebView2，自定义无边框标题栏。提供 NSIS 安装包和便携 zip。安装版支持原地替换旧版本并注册 Markdown 打开方式。 |
+| macOS（Apple Silicon / Intel） | 原生 Tauri Overlay 标题栏与系统交通灯、macOS `⌃/⌥/⇧/⌘` 快捷键显示；由 macOS arm64 与 Intel runner 构建并运行完整测试，发布 `macos-aarch64.dmg` 与 `macos-x64.dmg`。当前为 ad-hoc 签名的未公证构建，首次打开可能需在“系统设置 → 隐私与安全性”中允许 |
 | Linux x86_64 | 原生窗口装饰、应用内菜单工具栏与 `Ctrl` 快捷键；在 Ubuntu 22.04 runner 构建并运行完整测试，发布 `linux-x86_64.deb` 与 `linux-x86_64.AppImage`（AppImage 已设置可执行位） |
 | Web | 前端可在浏览器中运行，主题切换、编辑与 TS 文本回退可用；浏览器预览不支持原生文件对话框、任意路径保存、文件关联登记与窗口控制，也没有原生目录读取——同目录快速选择在无桌面桥时于菜单内提示读取失败且不落盘（自动化 E2E 通过注入的桌面桥替身验证该菜单）。“关于”页的 GitHub 入口在预览中不打开新标签页、窗口或弹窗。完整 Web 版需要接入浏览器持久化适配（如 File System Access API 或浏览器存储），原生 Rust 引擎可通过共享 WASM 核心等方案复用 |
 | iOS / Android | 未支持。Tauri 2 的移动端能力可作为未来基础，但桌面优先的标题栏、悬停菜单、快捷键与最小宽度需要针对触控、软键盘、安全区和原生文件选择重新设计，并补充移动端打包签名 |
@@ -291,7 +274,7 @@ Lullquill 面向跨平台写作，同时坚持只发布经过真实验证的平�
 - **查找为字面量匹配**：不支持正则表达式、跨段/跨块匹配、折叠区或替换大小写变换；富文本模式只查找可见正文，不匹配隐藏的 Markdown 标记。未实现跳转到行。
 - **恢复草稿是有限的本地快照**：定时保存最近编辑状态，不是 Git 式历史；应用被强杀时可能丢失最近约 5 秒周期窗口内尚未进入快照的修改，以及已排队但尚未落盘的写入。一次快照写入失败会提示错误但不会无限自动重试，下一次键入或仍为脏状态的保存完成会重新启动周期。草稿存于本机应用数据目录，浏览器预览回退到浏览器本地存储且容量更小、写入失败仅为尽力而为；应用不会在后台把草稿写入原 Markdown 文件。恢复后保存或放弃前不会自动清除该草稿。
 - **外部修改检测是轮询而非文件系统通知**：桌面端约每 3 秒及获得焦点时检查当前标签，切换回来时重新检查；其他标签的变更在激活后处理。非 Tauri 浏览器预览不执行原生监测，干净标签不显示实时外部更新提示。
-- **多标签共用一个编辑器**：切换会重挂载内容以保持 Markdown 模型、字数和基线可靠，但撤销历史不跨标签保留，模式不按标签记忆；切回、重载或重启后按保存的所见即所得文档位置尽量恢复选区（源码选区只记录、不会自动重新应用）；滚动位置按当前编辑器容器尽力恢复。启动时仅跳过已不存在且没有恢复副本的干净文件标签；磁盘上被外部删除的干净标签会保留内容为待保存，等待重新创建或另存。
+- **多标签共用一个编辑器**：切换会重挂载内容以保持 Markdown 模型、字数和基线可靠，但撤销历史不跨标签保留。切回、重载或重启后按当前模式尽量恢复有效的选区和滚动位置。启动时仅跳过已不存在且没有恢复副本的干净文件标签；磁盘上被外部删除的干净标签会保留内容为待保存，等待重新创建或另存。
 - **同目录快速选择只读、非递归且仅限当前文件夹**：只对已保存的活动文档生效，只列其所在文件夹这一层的普通文件，扩展名限于 `md`/`markdown`/`mdown`/`mkd`/`txt`（仅 ASCII 忽略大小写）；不列出子目录内容，也不跟随符号链接、junction 等非普通项。仅读取目录项名称与类型，不读取或解码文件内容，不创建、修改或删除任何文件；不建立索引，不能跨目录搜索或筛选。未保存文档（含欢迎页）只显示保存后启用的指引；目录不存在、无权限或读取失败时在菜单内显示中文错误，不影响当前文档与其他标签。列表仅在打开菜单或活动路径变化时重新读取，不监听文件夹变化；条目顺序为文件名 Unicode 小写升序，小写相同再按原名升序。`.txt` 可由选择器打开，但不能通过 Windows“打开方式”登记打开。
 - **Windows“打开方式”是安装版的可选附加登记，不是默认关联**：只随 NSIS 安装版或升级安装为当前用户写入，便携 zip 不登记、不写注册表；登记的是 `md`/`markdown`/`mdown`/`mkd` 四种扩展名的“打开方式”候选，不包含 `.txt`。它从不改写扩展名默认值、已有处理程序或受保护的 `UserChoice`，因此在“打开方式”中选择一次 Lullquill 才会用本版打开；如需设为默认，由用户在 Windows 设置中自行决定并可随时改回。卸载仅清理钩子自有的 ProgID、Applications 条目、Capabilities 与候选值；由于本版尚未在干净 Windows 实机上执行安装、升级、卸载与资源管理器右键菜单验收，该集成仍属待实机确认的发行边界，诊断信息可参考 [`SUPPORT.md`](SUPPORT.md)。
 - **图片资源限于本地栅格文件**：支持 PNG / JPEG / GIF / WebP / BMP，单图最大 20 MiB，拒绝 SVG、HTML、未知或伪装格式；仅对已保存的本地文档启用粘贴/拖入落盘与资源管理，浏览器预览仅提示。图片不上传、不进行云端同步或压缩转码；现有图片对话框仍接受远程 URL、`data:image/` 与文档相对路径，远程图片是否显示取决于网络与远端站点。资源管理只识别指向文档 `assets/` 的精确相对引用并保守保留疑似引用；重命名会改写文中引用，但不会修复外部文件中的链接；仅大小写改名使用受保护的 `.lullquill-keep-*.preserved` 中转，若在中途崩溃不会自动清理或恢复，须按提示把该文件重命名为正确扩展名的普通图片以还原；清理仅移动未引用文件到 `.lullquill-trash/`，应用内没有一键撤销/还原或自动清空回收站。拖放不会打开 Markdown 文档；请使用“打开”对话框或启动参数。

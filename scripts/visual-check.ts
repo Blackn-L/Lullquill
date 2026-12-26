@@ -1,26 +1,18 @@
 // Real-browser visual + interaction smoke check against the Vite dev server.
+// Run: node scripts/visual-check.ts   (expects Vite on 127.0.0.1:1420)
 // Uses the locally installed Microsoft Edge; no browser binary is bundled.
-import { chromium } from 'playwright-core';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { contextOptions, launchBrowser, shots as outDir, url } from './e2e/browser.ts';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const outDir = path.join(__dirname, 'screenshots');
 await mkdir(outDir, { recursive: true });
 
-const edge = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const url = process.env.LULLQUILL_URL || 'http://127.0.0.1:1420/';
 const mode = process.argv[2] || 'initial';
 
-const browser = await chromium.launch({
-  executablePath: edge,
-  headless: true,
-  args: ['--disable-features=msEdgeSidebarV2', '--hide-scrollbars=false', '--force-device-scale-factor=1'],
-});
-const context = await browser.newContext({ viewport: { width: 1180, height: 800 }, deviceScaleFactor: 1, locale: 'zh-CN' });
+const browser = await launchBrowser(['--hide-scrollbars=false']);
+const context = await browser.newContext(contextOptions);
 const page = await context.newPage();
-const errors = [];
+const errors: string[] = [];
 page.on('console', msg => {
   if (msg.type() === 'error' || msg.type() === 'warning') errors.push(`[console.${msg.type()}] ${msg.text()}`);
 });

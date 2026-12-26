@@ -168,7 +168,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: '斜体', keys: 'Ctrl+I' },
       { label: '删除线', keys: 'Alt+Shift+5' },
       { label: '行内代码', keys: 'Ctrl+E' },
-      { label: '超链接', keys: 'Ctrl+K' },
+      { label: '添加、编辑或打开链接', keys: 'Ctrl+K' },
       { label: '插入图片', keys: 'Ctrl+Shift+I' },
     ],
   },
@@ -182,7 +182,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: '编辑技巧',
     items: [
-      { label: '打开链接', keys: 'Ctrl+单击' },
+      { label: '鼠标打开链接', keys: 'Ctrl+单击' },
+      { label: '移出源码编辑区', keys: 'Esc 再按 Tab' },
       { label: '退出代码块', keys: 'Ctrl+Enter' },
       { label: '任务缩进 / 取消', keys: 'Tab / Shift+Tab' },
     ],

@@ -14,6 +14,14 @@ export interface MenuBarOptions {
 }
 
 /**
+ * `explicit`: the user activated this menu's own button (click, Enter, Space or
+ * ArrowDown), so clicking that button again toggles the menu closed.
+ * `preview`: the menu was only revealed by hovering or by arrow-key switching
+ * while another menu was open; the first click on its button commits to it.
+ */
+type MenuOpenSource = 'explicit' | 'preview';
+
+/**
  * Desktop-style menubar: click to open, hover to switch while open, arrow-key
  * navigation inside the popup, Esc/outside-click to dismiss.
  */
@@ -21,6 +29,8 @@ export class MenuBar {
   private readonly buttons: HTMLButtonElement[] = [];
   private panel: HTMLElement | null = null;
   private openButtonIndex = -1;
+  /** How the open panel was revealed; reset whenever the panel is destroyed. */
+  private openSource: MenuOpenSource | null = null;
 
   constructor(private readonly options: MenuBarOptions) {
     this.render();
@@ -50,15 +60,23 @@ export class MenuBar {
       button.textContent = menu.label;
       button.addEventListener('click', event => {
         event.stopPropagation();
-        if (this.openButtonIndex === index) {
-          this.close(true);
+        if (this.panel && this.openButtonIndex === index) {
+          if (this.openSource === 'explicit') {
+            this.close(true);
+          } else {
+            // The panel was only previewed by hover or arrow-key switching.
+            // This click explicitly opens it: keep it shown and hand keyboard
+            // focus back to a usable command (pointerdown focused the button).
+            this.openSource = 'explicit';
+            this.focusFirstItem();
+          }
         } else {
-          this.open(index, true);
+          this.open(index, 'explicit');
         }
       });
       button.addEventListener('mouseenter', () => {
         if (this.panel && this.openButtonIndex !== index) {
-          this.open(index, false);
+          this.open(index, 'preview');
         }
       });
       button.addEventListener('keydown', event => this.onButtonKeyDown(event, index));
@@ -70,14 +88,14 @@ export class MenuBar {
   private onButtonKeyDown(event: KeyboardEvent, index: number): void {
     if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      this.open(index, true);
+      this.open(index, 'explicit');
     } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault();
       const delta = event.key === 'ArrowRight' ? 1 : -1;
       const next = (index + delta + MENUS.length) % MENUS.length;
       this.buttons[next]?.focus();
       if (this.panel) {
-        this.open(next, false);
+        this.open(next, 'preview');
       }
     } else if (event.key === 'Escape' && this.panel) {
       event.preventDefault();
@@ -85,7 +103,7 @@ export class MenuBar {
     }
   }
 
-  private open(index: number, _focusItem: boolean): void {
+  private open(index: number, source: MenuOpenSource): void {
     const menu = MENUS[index];
     if (!menu) {
       return;
@@ -94,6 +112,7 @@ export class MenuBar {
 
     const button = this.buttons[index];
     this.openButtonIndex = index;
+    this.openSource = source;
 
     const panel = document.createElement('div');
     panel.className = 'menu-panel';
@@ -169,8 +188,16 @@ export class MenuBar {
     // Always keep keyboard focus inside the popup. When hovering from another
     // open menu the previous panel (and its focused item) has just been
     // removed, so without this arrows/Esc would land on <body> and be lost.
+    this.focusFirstItem();
+  }
+
+  /** Focus the first usable command in the open panel, or the panel itself when none is usable. */
+  private focusFirstItem(): void {
+    if (!this.panel) {
+      return;
+    }
     const first = this.enabledItems()[0];
-    (first ?? panel).focus({ preventScroll: true });
+    (first ?? this.panel).focus({ preventScroll: true });
   }
 
   private enabledItems(): HTMLButtonElement[] {
@@ -212,7 +239,7 @@ export class MenuBar {
       event.preventDefault();
       const delta = event.key === 'ArrowRight' ? 1 : -1;
       const nextIndex = (index + delta + MENUS.length) % MENUS.length;
-      this.open(nextIndex, true);
+      this.open(nextIndex, 'preview');
       return;
     }
     if (event.key === 'Tab') {
@@ -231,6 +258,7 @@ export class MenuBar {
       this.buttons[this.openButtonIndex]?.setAttribute('aria-expanded', 'false');
     }
     this.openButtonIndex = -1;
+    this.openSource = null;
   }
 
   close(restoreFocus: boolean): void {

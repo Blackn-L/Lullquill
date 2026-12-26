@@ -17,7 +17,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.3** was released on 2026-12-25. It restyles tabs as matte, neutral canvas pills, adds a same-folder Markdown quick picker and a GitHub Star link in About, and registers additive Markdown “Open with” candidates for the Windows installer, while keeping the find/replace, local recovery drafts, conflict-safe saving, image asset management, tabs, and accessibility workflows described below. Download the package for your platform and its checksum from [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3), or build from the current source.
+> **v0.1.4** improves Windows upgrades, draft recovery, and saving across multiple tabs. You can now middle-click to close tabs and use the keyboard to open links. Long documents scroll more smoothly. See the [changelog](CHANGELOG.md).
 
 ## Why Lullquill
 
@@ -54,7 +54,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ### A focused writing workflow
 
 - **Outline sidebar** (`Ctrl+Shift+L`): headings are indented by level and the active section follows the caret or scroll position. Clicking a heading moves the caret and scrolls it near the middle of the viewport. Whether the sidebar is open is stored locally, never written into the document.
-- **Source mode** (`Ctrl+/`): switch between rendered content and raw Markdown. Source input immediately updates text and dirty state; counts, outline, and canonicalization refresh together after a short pause. `Tab` inserts two spaces; `Shift+Tab` removes leading indentation.
+- **Source mode** (`Ctrl+/`): switch between rendered content and raw Markdown. Source input immediately updates text and dirty state; counts, outline, and canonicalization refresh together after a short pause. `Tab` inserts two spaces. `Shift+Tab` removes leading indentation. Press `Esc`, then `Tab` or `Shift+Tab` to move focus out of the editor.
 - **Links and images:** dialogs add, edit, and remove links, validate schemes, and prefix bare domains. Images accept remote `http(s)` URLs, `data:image/` URIs, or local relative paths resolved against the current document's directory while keeping the original relative path in Markdown.
 - Link, image, keyboard-shortcut, and About dialogs; menus support mouse, arrow keys, Enter, Escape, and outside-click dismissal. A single toast shows the latest notice and dismisses automatically.
 - **GitHub Star link in About (v0.1.3):** **Help → About Lullquill** now shows the version, brand mark, and a repository link to <https://github.com/Blackn-L/Lullquill> with a “在 GitHub 上为 Lullquill 点个 Star” call to action. On desktop the click goes through the allowlisted `open_external` command to the system default browser; browser preview never falls back to `window.open`, a new tab, or a popup.
@@ -76,8 +76,8 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 - **Atomic saves with conditional writes:** Rust exclusively creates a temporary file beside the target, writes every byte, calls `sync_all`, and atomically renames it over the original. Failures clean up the temporary file and leave the original intact. Normal saves verify expected content fingerprints so external changes are not overwritten directly. Saves and recovery writes are serialized per tab, and reads, writes, and analysis run on a blocking thread pool instead of blocking the window message loop.
 - **No whole-document serialization on the edit hot path:** each WYSIWYG edit only re-fingerprints the changed ProseMirror nodes and their ancestors and increments a revision number. It no longer serializes, normalizes, and walks the whole document for counts and outline on every keystroke. Stale asynchronous results are discarded by revision.
 - **Native Rust text engine:** on desktop, `pulldown-cmark` extracts visible prose for word counting; source analysis returns counts, outline, and canonical Markdown in one pass without rebuilding a ProseMirror document merely to count. Sources with rich-parser-specific syntax such as raw HTML, `<br>`, autolinks, or empty task markers use the same rich-parser visible text for counts so switching modes keeps the numbers identical. Browser preview and non-Tauri environments use the equivalent TypeScript fallback throughout.
-- Clicking a link only moves the caret. `Ctrl+Click` hands `http://`, `https://`, or `mailto:` targets to the operating system.
-- **Additive Markdown “Open with” for the Windows installer (v0.1.3):** through `src-tauri/nsis/file-associations.nsh` (`bundle.windows.nsis.installerHooks`), the NSIS installer registers a private `Lullquill.Markdown` ProgID for the current user after installing or upgrading to this version, adds it as an `OpenWithProgids` candidate for `md`, `markdown`, `mdown`, and `mkd`, and registers the `Applications\<executable>.exe` `SupportedTypes`/open command plus per-user `Capabilities`/`RegisteredApplications`, so Explorer's Open with and Windows Settings → Default apps can discover Lullquill. The hook deliberately avoids Tauri's `bundle.fileAssociations`, whose macro overwrites extension default handlers and whose reinstall backup can leave a dangling ProgID after uninstall. It never writes an extension default value or the protected `UserChoice`, never changes the current default app, and does not register `.txt`; uninstall removes only hook-owned keys and values and deletes shared containers only when empty. **The portable zip does not run the installer hook and registers no file associations or Open-with entries.** Actual install, uninstall, and right-click menu checks have not yet been run on a clean Windows machine for this release; see Current verification results.
+- To open an `http://`, `https://`, or `mailto:` link with the system default app, place the caret in the link, press `Ctrl+K`, and choose **打开链接** (Open link). You can also hold `Ctrl` and click the link.
+- **Additive Markdown “Open with” for the Windows installer (v0.1.3):** through `src-tauri/nsis/file-associations.nsh` (`bundle.windows.nsis.installerHooks`), the NSIS installer registers a private `Lullquill.Markdown` ProgID for the current user after installing or upgrading to this version, adds it as an `OpenWithProgids` candidate for `md`, `markdown`, `mdown`, and `mkd`, and registers the `Applications\<executable>.exe` `SupportedTypes`/open command plus per-user `Capabilities`/`RegisteredApplications`, so Explorer's Open with and Windows Settings → Default apps can discover Lullquill. The hook deliberately avoids Tauri's `bundle.fileAssociations`, whose macro overwrites extension default handlers and whose reinstall backup can leave a dangling ProgID after uninstall. It never writes an extension default value or the protected `UserChoice`, never changes the current default app, and does not register `.txt`; uninstall removes only hook-owned keys and values and deletes shared containers only when empty. **The portable zip does not run the installer hook and registers no file associations or Open-with entries.** Local v0.1.4 installers were tested on Windows for registration, in-place upgrades with the app running, reinstallation, and cleanup on uninstall. See the [test guide](docs/TESTING.md).
 
 ## Screenshots
 
@@ -93,7 +93,7 @@ An optional practice document lives at [`examples/示例文档.md`](examples/示
 
 ## Keyboard shortcuts
 
-The in-app **Help → Keyboard Shortcuts** dialog lists the same bindings; menu items reflect the current mode and availability. The interface is currently in Simplified Chinese.
+The table uses Windows and Linux shortcuts. On macOS, use `⌘` for most commands, `⌃` for tab switching, replace, and block quotes, and `⇧⌘Z` for redo. Open **Help → Keyboard Shortcuts** to see the bindings for your platform.
 
 | Area | Shortcuts |
 | --- | --- |
@@ -153,14 +153,15 @@ For module responsibilities, close-state machine, command contracts, Markdown no
 Lullquill/
 ├─ src/
 │  ├─ main.ts                   Entry: apply theme first, then mount controller
-│  ├─ app.ts                    Document lifecycle, tabs/session, revisions/debounce, recovery, conflict saves, outline, shortcuts, menus, find/image/folder-picker hosts
+│  ├─ app.ts                    Connects editor and UI, coordinates file operations, recovery prompts, external changes and shortcuts
 │  ├─ bridge.ts                 Typed Tauri invoke/events/dialog facade (analysis, recovery, stamps, checked writes, image assets, read-only folder listing)
-│  ├─ editor/                   TipTap extensions, input rules, paste parsing, literal search + search-highlight extension
+│  ├─ editor/                   EditorSession, TipTap extensions, list parsing, paste, search and highlighting
 │  ├─ images/                   Asset naming/reference logic, native gateway, clipboard/DOM/native-drop controller
 │  ├─ lib/
 │  │  ├─ revision.ts            Immutable ProseMirror node fingerprints + exact structural equality
 │  │  ├─ theme-store.ts / themes.ts / use-theme.ts  Framework-free registry and runtime, 113-token semantic contract, persistence, subscription, React hook
-│  │  ├─ workspace.ts / recovery.ts / file-conflict.ts  Tab manifest, recovery stores, disk-stamp conflict rules
+│  │  ├─ workspace-controller.ts / close-controller.ts  Tabs, recent files, startup merge, close prompts and view restoration
+│  │  ├─ workspace.ts / recovery.ts / file-conflict.ts  Manifest, recovery stores and disk conflicts
 │  │  ├─ folder.ts              Pure view model for the same-folder picker: folder/path semantics, tab matching, active and dirty state
 │  │  └─ markdown.ts / text.ts / url.ts / welcome.ts / icons.ts / utils.ts
 │  ├─ components/
@@ -194,8 +195,9 @@ Lullquill/
 │  ├─ tauri.macos.conf.json     Native Overlay title bar, app/dmg, ad-hoc signing
 │  ├─ tauri.linux.conf.json     Native decorated window, deb/AppImage
 │  └─ Cargo.toml / Cargo.lock
-├─ tests/                       Vitest: 20 files, 400 tests (workspace / recovery / conflict / bridge / find / images / folder picker / About GitHub / accessibility / themes / packaging config / bundle budget + originals)
-├─ scripts/                     e2e-check.mjs, visual-check.mjs (local headless Edge)
+├─ tests/                       Vitest unit tests and editor round-trip tests
+├─ scripts/                     e2e-check.ts runs the scenarios in e2e/, visual-check.ts captures screenshots
+├─ tsconfig.tools.json          Separate TypeScript check for tooling scripts (run by the build)
 ├─ examples/示例文档.md
 ├─ docs/                        ARCHITECTURE.md, TESTING.md, RELEASE.md, screenshots/
 ├─ components.json              shadcn/ui config (radix-nova, CSS variables, @/ alias)
@@ -208,8 +210,8 @@ Lullquill/
 ### Requirements
 
 - Windows 10/11 x64, macOS, or Linux desktop; a Tauri WebView runtime for the platform (WebView2 on Windows).
-- Node.js `^22.12.0` or `>=24.0.0` with npm (Vitest 5 requires Node 22.12+; CI uses Node 22 and local verification used Node 24).
-- Rust stable with `rustc`/`cargo` on `PATH`. Local development used `rustc 1.100.1` (`x86_64-pc-windows-gnu`); CI uses the default MSVC toolchain on `windows-latest`.
+- Node.js `^22.18.0` or `>=24.0.0` with npm. The tools use Node's native TypeScript type stripping.
+- Rust stable with `rustc` and `cargo` on `PATH`.
 - Browser E2E additionally needs Microsoft Edge installed locally; `playwright-core` does not download a browser.
 
 ### Commands
@@ -243,28 +245,8 @@ cargo run --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --bundles nsis
 ```
 
-- Browser E2E: run `npm run dev` in one terminal and `node scripts/e2e-check.mjs` in another. The script drives local Edge with real keyboard and mouse input and writes reports/screenshots to the ignored `scripts/screenshots/`; see [`docs/TESTING.md`](docs/TESTING.md) (Chinese).
+- Browser E2E: run `npm run dev` in one terminal and `node scripts/e2e-check.ts` in another. The script drives local Edge with real keyboard and mouse input and writes reports/screenshots to the ignored `scripts/screenshots/`; see [`docs/TESTING.md`](docs/TESTING.md) (Chinese).
 - Raw Windows NSIS output is under `src-tauri/target/release/bundle/nsis/`. Linking a GNU release may print `.rsrc merge failure: multiple non-default manifests`; this is a known resource-manifest warning and does not affect running the product. Distribution steps are in [`docs/RELEASE.md`](docs/RELEASE.md).
-
-### Current verification results
-
-| Check | Result |
-| --- | --- |
-| Frontend build | `tsc --noEmit` (TypeScript 7.1.2) and Vite 8.4.5 build pass (**2,663 modules**). **Entry JS 889.69 kB raw / 274.61 kB gzip**; the same-folder quick picker stays in its own lazy chunk (7.94 kB raw / 3.22 kB gzip), while the theme menu, image manager, dialogs, and toasts continue loading on demand. React/ReactDOM load only in later async shared chunks; the static entry closure contains no React |
-| Frontend unit tests | **20 files, 400 passed / 0 failed**: the original eight suites + `workspace`, `recovery`, `file-conflict`, `bridge-contract`, `find-replace`, `images`, `accessibility`, `bundle-budget`, `theme-hook`, `modal-runtime-lazy`, `folder`, `about-github`; covers tab sessions, periodic recovery, conflict rules, find marks/source undo, image references and clipboard dedupe, same-folder view-model and path semantics, the About GitHub source contract, tab elevation token and focus/contrast/ARIA/reflow contracts, NSIS registry-write lists, the React-free entry budget, and lazy-modal error recovery |
-| Rust unit tests | Windows **235 passed / 0 failed**: on top of the existing text-engine, codec/atomic-I/O, recovery, stamp/checked-write, and image-asset suites, new `folder.rs` tests cover read-only sibling listing (extension filter, non-recursive, skipping symlinks and non-regular entries, case-insensitive sorting, Unicode/spaced paths, error paths, and never decoding contents). Cases that create real file/directory/dangling symlinks run on Unix CI with the required privileges; ordinary Windows accounts without symlink privileges skip only the link-creation assertions. Local numbers are from Windows; macOS/Linux run natively in CI |
-| Rust static checks | `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` pass on local Windows GNU |
-| Windows debug NSIS build | A real Tauri CLI debug NSIS build exits **0**; `src-tauri/nsis/file-associations.nsh` is compiled into the local debug installer through `bundle.windows.nsis.installerHooks`, and the real generated NSIS template was inspected for its registration writes and uninstall cleanup. **This only shows the hook compiles into the installer; it is not an actual install acceptance** |
-| Browser E2E (v0.1.3) | **39 scenario groups, 2027 passed / 0 failed**, no console errors (`NO_CONSOLE_ERRORS`), exit 0 on the same commit in headless Edge. On the 38-group v0.1.1/v0.1.2 baseline, the new `folder-menu` group covers the unsaved hint, only the active folder and supported extensions, ordering, active/dirty markers, mouse/keyboard opening and focusing an existing tab, icon-only triggers at 390/320px, loading/empty/error/stale-response states; the existing `accessibility-regressions` group adds three-theme assertions for the resting active-tab outer shadow and the two-layer keyboard focus ring |
-| Real Tauri native-window acceptance (historical v0.1.1/v0.1.2 baseline, Windows WebView2) | That round built and launched a debug exe and drove the real window with cua: opened a sample via startup argument; native find/replace-all changed 7 hits while retaining bold/link marks; `Ctrl+S` wrote to disk, a clean external edit auto-reloaded, and a dirty conflict showed keyboard focus and accepted Tab/Enter overwrite; source replace was undone with `Ctrl+Z` back to Saved; the `+` button created a clean tab from a dirty file, `Ctrl+Tab` switched tabs, and unsaved/quit prompts worked; the theme menu had no resting boxes and only the keyboard-focused row was outlined; one system-clipboard bitmap paste saved/inserted exactly one image, saving emitted document-relative `assets/…` links; after autosave reached disk the process was force-killed, relaunched with a recovery prompt, and restored the draft. **v0.1.3 did not repeat this kind of manual real-window acceptance; those results do not cover the new tab look, the About GitHub link, the same-folder picker, or the installer association hook** |
-| Native acceptance boundary (v0.1.3) | This release has automated frontend/Rust tests plus the local debug NSIS build and generated-template inspection. Real Windows install/upgrade/uninstall, Explorer right-click “Open with” or default-app switching, the About page actually launching the default browser on desktop, and the same-folder menu inside a real Tauri window were not part of this round's manual acceptance; new native flows on physical macOS/Linux WKWebView/WebKitGTK devices still await real-device feedback. GNU linker `.rsrc merge failure` is a known harmless resource warning |
-| Theme visual checks (v0.1.0 baseline) | Three themes at 1180×800 across editor, code, table, outline, menus, dialogs, toasts, and 640px narrow layout passed (screenshots from that time). v0.1.3 **did not update `docs/screenshots/` or redo manual three-theme screenshot sign-off**; matte tabs and the folder menu are covered by token, accessibility, and E2E assertions, which are not the same as manual visual acceptance |
-| Large-document microbenchmark (v0.1.0 baseline) | ~39k characters, 640 top-level blocks: WYSIWYG dispatch 7.04 ms → 0.76 ms per edit (9.3×), 30 full serializations → 0 for 30 edits; source input dispatch 26.68 ms → 0.72 ms (37×). Windows Edge headless; v0.1.3 did not re-run it and claims no startup speedup |
-| Cross-platform chrome and lazy loading (v0.1.0 baseline) | The then-current Windows browser E2E passed 304 checks; simulated macOS/Linux probes passed 198 checks (native buttons hidden, macOS traffic-light inset, platform shortcuts, 1180/760/640/390 layout, theme switching at 390). The v0.1.3 `folder-menu` group is part of the current E2E script; simulated macOS/Linux probes were not re-run this round |
-| Real portable smoke (historical v0.1.0 baseline, Windows x64) | The then-current package opened a UTF-8 sample by startup argument, updated native stats while typing, wrote 47 UTF-8 bytes without BOM atomically via `Ctrl+S` with no temp residue, updated Rust source analysis after adding a heading, and passed NSIS silent install/uninstall cleanup. v0.1.0 binaries predate later features and the v0.1.3 installer hook and are not acceptance evidence for them |
-| Multi-platform build/release workflows | CI and Release cover native builds, tests, and publication on Windows, Ubuntu 22.04 x64, macOS arm64, and macOS x64. v0.1.3 ships through branch → PR → CI → merge to main → version tag, and cross-platform release assets are built by CI; exact CI conclusions, the six assets, and checksums live in GitHub Actions and Releases for the same commit |
-
-> Automated browser E2E still runs without Tauri and models desktop races and command contracts with injected bridge doubles; it does not replace real native directory reading or installer right-click menu acceptance. The v0.1.1/v0.1.2 cua runs in a real Windows Tauri/WebView2 debug window covered the main native persistence, recovery, modal, and clipboard-bitmap flows; they are historical baselines and do not cover the new v0.1.3 UI or installer hook. The v0.1.3 NSIS hook was only compiled into the local debug installer and checked against the real generated template; it has not been installed, uninstalled, or exercised through the Explorer right-click “Open with” menu on a clean Windows machine. Cross-platform release assets are built by CI, and native smoke is not full-platform certification. This release makes no new performance claims; bundle numbers follow the build log.
 
 ## Platform status
 
@@ -272,8 +254,8 @@ Lullquill is built for cross-platform writing while only shipping platforms that
 
 | Platform | Current status |
 | --- | --- |
-| Windows x64 | Verified and shipped: Tauri 2.13 + WebView2, custom borderless title bar, NSIS installer and portable zip; historical releases passed browser E2E, Rust tests, atomic writes, NSIS install/uninstall, real-device smoke, and default light-theme visual regression. The v0.1.3 additive Markdown “Open with” registration is compiled into the local debug installer and its generated template has been checked, but **actual install/uninstall/right-click menu acceptance has not yet been run on a clean Windows machine for this release**; cross-platform release assets are built by CI |
-| macOS (Apple Silicon / Intel) | Native Tauri Overlay title bar with system traffic lights and macOS `⌘/⇧/⌥` shortcut labels; built and fully tested on macOS arm64 and Intel runners, shipping `macos-aarch64.dmg` and `macos-x64.dmg`. These are ad-hoc signed, unnotarized builds; first launch may require approval in System Settings → Privacy & Security |
+| Windows x64 | Tauri 2.13 and WebView2 with a custom borderless title bar. Available as an NSIS installer or portable zip. The installer supports in-place upgrades and Markdown “Open with” registration. |
+| macOS (Apple Silicon / Intel) | Native Tauri Overlay title bar with system traffic lights and macOS `⌃/⌥/⇧/⌘` shortcut labels; built and fully tested on macOS arm64 and Intel runners, shipping `macos-aarch64.dmg` and `macos-x64.dmg`. These are ad-hoc signed, unnotarized builds; first launch may require approval in System Settings → Privacy & Security |
 | Linux x86_64 | Native window decorations, in-app menu toolbar, and `Ctrl` shortcuts; built and fully tested on an Ubuntu 22.04 runner, shipping `linux-x86_64.deb` and `linux-x86_64.AppImage` (executable bit set) |
 | Web | The frontend runs in a browser with themes, editing, and the TS text fallback. Browser preview does not provide native file dialogs, arbitrary-path saving, file-association registration, window controls, or native directory listing: without the desktop bridge the same-folder picker reports the read failure inline and writes nothing (automated E2E exercises the menu through an injected bridge double). The About GitHub link opens no new tab, window, or popup in preview. A full web edition needs a persistence adapter (for example File System Access API or browser storage); native Rust code could be shared through a WASM core |
 | iOS / Android | Not supported yet. Tauri 2's mobile capability is a possible future foundation, but the desktop-first title bar, hover menus, keyboard shortcuts, and minimum width need a touch-first redesign including soft keyboards, safe areas, native file pickers, and mobile signing/distribution |

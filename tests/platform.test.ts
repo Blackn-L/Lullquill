@@ -95,6 +95,18 @@ describe('formatShortcut', () => {
 
   it.each([
     ['Ctrl+N', '⌘N'],
+    ['Ctrl+Tab', '⌃+Tab'],
+    ['Ctrl+Shift+Tab', '⌃⇧+Tab'],
+    ['Ctrl+H', '⌃H'],
+    ['Ctrl+Shift+Q', '⌃⇧Q'],
+    ['Shift+Control+Q', '⌃⇧Q'],
+    ['Ctrl+Q', '⌘Q'],
+    ['Ctrl+Shift+H', '⇧⌘H'],
+    ['Ctrl+Alt+Tab', '⌥⌘+Tab'],
+    ['Cmd+Tab', '⌘+Tab'],
+    ['Meta+Shift+Tab', '⇧⌘+Tab'],
+    ['Command+H', '⌘H'],
+    ['Cmd+Shift+Q', '⇧⌘Q'],
     ['Ctrl+Shift+S', '⇧⌘S'],
     ['Ctrl+Shift+[', '⇧⌘['],
     ['Ctrl+/', '⌘/'],

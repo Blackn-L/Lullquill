@@ -104,6 +104,7 @@
   --color-lq-attention: var(--lq-attention);
   --color-lq-input-bg: var(--lq-input-bg);
   --color-lq-input-border: var(--lq-input-border);
+  --color-lq-input-border-hover: var(--lq-input-border-hover);
   --color-lq-input-placeholder: var(--lq-input-placeholder);
   --color-lq-button-bg: var(--lq-button-bg);
   --color-lq-button-text: var(--lq-button-text);

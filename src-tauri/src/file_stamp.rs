@@ -12,7 +12,6 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -92,17 +91,12 @@ fn read_stamp(absolute: &Path) -> Result<FileStamp, String> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|err| fs_ops::map_read_error(absolute, &err))?;
-    let modified_ms = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
     Ok(FileStamp {
         path: absolute.to_string_lossy().into_owned(),
         exists: true,
         fingerprint: Some(fingerprint_bytes(&bytes)),
         size: Some(bytes.len() as u64),
-        modified_ms,
+        modified_ms: fs_ops::modified_ms(&metadata),
     })
 }
 
@@ -205,7 +199,13 @@ pub fn write_markdown_checked(
             return Ok(WriteOutcome::Conflict { current });
         }
 
-        fs_ops::write_markdown_to_absolute(&absolute, content)?;
+        if current.exists {
+            fs_ops::write_markdown_to_absolute(&absolute, content)?;
+        } else if !fs_ops::create_markdown_if_absent(&absolute, content)? {
+            return Ok(WriteOutcome::Conflict {
+                current: read_stamp(&absolute)?,
+            });
+        }
         Ok(WriteOutcome::Written {
             path: absolute.to_string_lossy().into_owned(),
             fingerprint: fingerprint_bytes(content.as_bytes()),
@@ -437,6 +437,22 @@ mod tests {
                 "modifiedMs": 1_700_000_000_000_i64
             })
         );
+    }
+
+    #[test]
+    fn opening_markdown_uses_the_bytes_read_as_its_checked_save_baseline() {
+        let dir = TempDir::new("read-baseline");
+        let target = dir.join("source.md");
+        let bytes = b"\xef\xbb\xbfhello\r\n";
+        fs::write(&target, bytes).unwrap();
+        let loaded = serde_json::to_value(fs_ops::read_markdown(&target).unwrap()).unwrap();
+        fs::write(&target, "external").unwrap();
+        assert_eq!(loaded["content"], "hello\n");
+        assert_eq!(loaded["fingerprint"], fingerprint_bytes(bytes));
+        assert!(loaded["modifiedMs"].is_i64());
+        let expected = loaded["fingerprint"].as_str();
+        assert_conflict(write_markdown_checked(&target, "edited", expected, false).unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "external");
     }
 
     // ---------- 带校验保存 ----------

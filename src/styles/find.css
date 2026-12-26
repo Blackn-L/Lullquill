@@ -1,7 +1,7 @@
 /* ==========================================================================
    Find & Replace
    --------------------------------------------------------------------------
-   A quiet floating bar plus inline match highlights. Every colour, radius,
+   A docked search row plus inline match highlights. Every colour, radius,
    shadow and font comes from the theme's semantic --lq-* tokens, so the three
    built-in themes (github-light, github-dark, paper) restyle it automatically.
    This file is plain CSS (no Tailwind build step required) and is imported by
@@ -106,8 +106,36 @@
   color: transparent;
 }
 
+@media (forced-colors: active) {
+  .find-bar__btn[aria-pressed='true'] {
+    text-decoration: underline 2px;
+    text-underline-offset: 2px;
+  }
+
+  /* Preserve the transparent mirror. Only the system-colour marks should
+     paint over the native textarea, never another layer of text. */
+  .find-source-overlay__mirror {
+    forced-color-adjust: none;
+  }
+
+  .find-match,
+  .find-source-match {
+    background: transparent;
+    box-shadow: none;
+    border-bottom: 2px dotted CanvasText;
+  }
+
+  .find-match.find-match--active,
+  .find-source-match.find-source-match--active {
+    background: transparent;
+    box-shadow: none;
+    border-bottom-style: solid;
+    outline: 2px solid Highlight;
+  }
+}
+
 /* --------------------------------------------------------------------------
-   Floating find / replace bar
+   Find / replace row
    -------------------------------------------------------------------------- */
 
 .find-bar,
@@ -122,23 +150,14 @@
 }
 
 .find-bar {
-  position: fixed;
-  top: calc(var(--lq-titlebar-h, 40px) + 10px);
-  right: 24px;
-  /* Above the table toolbar (80) and editor, below titlebar (100), menus (200)
-     and modal dialogs (300). The top offset keeps it clear of the titlebar. */
-  z-index: 90;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: min(440px, calc(100vw - 32px));
-  max-width: calc(100vw - 16px);
-  padding: 8px;
-  border: 1px solid var(--lq-border);
-  border-radius: var(--lq-radius-popover, 10px);
-  background: var(--lq-surface-raised);
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--lq-border-soft);
+  background: var(--lq-surface);
   color: var(--lq-text);
-  box-shadow: var(--lq-shadow-menu);
   font-family: var(--lq-font-sans);
   font-size: 13px;
   font-weight: 400;
@@ -160,11 +179,17 @@
 
 .find-bar__row {
   display: flex;
+  flex: 1 1 410px;
+  max-width: 510px;
   align-items: center;
   gap: 4px;
   min-width: 0;
   margin: 0;
   padding: 0;
+}
+
+.find-bar__row--replace {
+  flex-basis: 280px;
 }
 
 .find-bar__row[hidden] {
@@ -282,17 +307,13 @@
 
 .find-bar__btn[aria-pressed='true'] {
   background: var(--lq-accent-tint);
-  color: var(--lq-link);
+  color: color-mix(in srgb, var(--lq-link) 80%, var(--lq-text));
 }
 
-.find-bar__btn[aria-pressed='true']:hover:not(:disabled) {
-  background: var(--lq-accent-tint-hover);
-  color: var(--lq-link);
-}
-
+.find-bar__btn[aria-pressed='true']:hover:not(:disabled),
 .find-bar__btn[aria-pressed='true']:active:not(:disabled) {
   background: var(--lq-accent-tint-hover);
-  color: var(--lq-accent-active);
+  color: color-mix(in srgb, var(--lq-link) 80%, var(--lq-text));
 }
 
 .find-bar__icon-btn {
@@ -366,14 +387,8 @@
 
 @media (max-width: 640px) {
   .find-bar {
-    top: calc(var(--lq-titlebar-h, 40px) + 6px);
-    right: 12px;
-    left: 12px;
-    width: auto;
-    max-width: none;
-    gap: 4px;
+    gap: 6px;
     padding: 6px;
-    border-radius: var(--lq-radius-lg, 9px);
   }
 
   .find-bar__row {
@@ -424,16 +439,9 @@
   }
 }
 
-/* Coarse pointers: grow the floating bar's targets without changing the
-   compact mouse/keyboard density. Rows may wrap so the query field keeps a
-   usable width on phones instead of squeezing below its text. */
-@media (pointer: coarse) {
-  .find-bar__row {
-    flex-wrap: wrap;
-  }
-
+/* Keep the controls together when both fields fit side by side. */
+@media (pointer: coarse) and (min-height: 340px) {
   .find-bar__input {
-    flex: 1 1 140px;
     height: 40px;
   }
 
@@ -446,6 +454,19 @@
   .find-bar__replace-toggle {
     width: 40px;
     min-width: 40px;
+  }
+}
+
+/* Put all five search actions on the next line as a group. */
+@media (pointer: coarse) and (min-height: 340px) and (max-width: 420px) {
+  .find-bar__row--query {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    justify-items: center;
+  }
+
+  .find-bar__row--query .find-bar__input {
+    grid-column: span 3;
   }
 }
 
