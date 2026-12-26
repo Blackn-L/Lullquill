@@ -29,7 +29,6 @@ await section('narrow-reflow-and-targets', async () => {
             winMax: rect('#win-max'),
             winClose: rect('#win-close'),
           } : null,
-          saveState: rect('#save-state'),
           wordStats: rect('#word-stats'),
           themeTag: rect('#theme-tag'),
           sourceToggle: rect('#source-toggle'),
@@ -59,7 +58,7 @@ await section('narrow-reflow-and-targets', async () => {
       for (const [name, box] of controls) {
         check(box && box.l >= -0.5 && box.r <= width + 0.5 && box.w >= 24 - 0.05 && box.h >= 24 - 0.05, `${tag}: ${name} is fully on-screen and >=24px (${box ? `${box.l}-${box.r}, ${box.w}x${box.h}` : 'missing'})`);
       }
-      check(geo.saveState.l >= -0.5 && geo.wordStats.l >= -0.5 && geo.wordStats.r <= geo.themeTag.l + 0.2 && geo.wordStats.w > 40, `${tag}: status readouts sit left of the controls without overlap`, JSON.stringify({ save: geo.saveState, words: geo.wordStats, theme: geo.themeTag }));
+      check(geo.wordStats.l >= -0.5 && geo.wordStats.r <= geo.themeTag.l + 0.2 && geo.wordStats.w > 40, `${tag}: word stats sit left of the controls without overlap`, JSON.stringify({ words: geo.wordStats, theme: geo.themeTag }));
       check(geo.themeTag.r <= geo.sourceToggle.l + 0.2 && geo.sourceToggle.r <= width + 0.5, `${tag}: theme and source controls do not overlap and stay on-screen`, JSON.stringify({ theme: geo.themeTag, source: geo.sourceToggle }));
       const lastMenu = geo.menus[geo.menus.length - 1];
       check(lastMenu.r <= geo.outlineToggle.l + 0.2 && geo.outlineToggle.r <= (geo.windowButtons?.winMin.l ?? width) + 0.2, `${tag}: menubar, outline toggle and window buttons do not overlap`, JSON.stringify({ lastMenu, outlineToggle: geo.outlineToggle, winMin: geo.windowButtons?.winMin }));
@@ -92,7 +91,6 @@ await section('narrow-reflow-and-targets', async () => {
           label: window.__lqTest.element('#source-toggle-label').textContent.trim(),
           sourceToggle: rect('#source-toggle'),
           themeTag: rect('#theme-tag'),
-          saveState: rect('#save-state'),
           wordStats: { ...rect('#word-stats'), scrollWidth: stats.scrollWidth, clientWidth: stats.clientWidth, text: stats.textContent },
           textarea: rect('#source-editor'),
           statusbar: rect('.statusbar'),
@@ -105,7 +103,7 @@ await section('narrow-reflow-and-targets', async () => {
       check(source.innerW === width && source.docSW <= width && source.titlebar.l >= -0.5 && source.titlebar.r <= width + 0.5 && source.statusbar.l >= -0.5 && source.statusbar.r <= width + 0.5, `${themeId} @${width} source: no document overflow, titlebar/statusbar span the viewport`, JSON.stringify({ docSW: source.docSW, innerW: source.innerW, titlebar: source.titlebar, statusbar: source.statusbar }));
       check(source.sourceToggle.l >= -0.5 && source.sourceToggle.r <= width + 0.5 && source.themeTag.l >= -0.5 && source.themeTag.r <= width + 0.5 && source.sourceToggle.l >= source.themeTag.r - 0.2, `${themeId} @${width} source: pressed toggle and theme tag stay on-screen without overlap`, JSON.stringify(source));
       check(source.textarea.l >= -0.5 && source.textarea.r <= width + 0.5 && source.textarea.w >= (width === 320 ? 260 : 320), `${themeId} @${width} source: textarea stays inside the viewport`, JSON.stringify(source.textarea));
-      check(source.wordStats.scrollWidth <= source.wordStats.clientWidth + 0.5 && source.wordStats.w > 80 && source.saveState.l >= -0.5, `${themeId} @${width} source: word stats show in full (${source.wordStats.scrollWidth}/${source.wordStats.clientWidth})`, JSON.stringify({ word: source.wordStats, save: source.saveState, status: source.statusbar }));
+      check(source.wordStats.scrollWidth <= source.wordStats.clientWidth + 0.5 && source.wordStats.w > 80, `${themeId} @${width} source: word stats show in full (${source.wordStats.scrollWidth}/${source.wordStats.clientWidth})`, JSON.stringify({ word: source.wordStats, status: source.statusbar }));
       await page.screenshot({ path: path.join(shots, `a11y-reflow-${themeId}-${width}-source.png`) });
     }
     await page.mouse.move(160, 320);

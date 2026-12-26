@@ -400,6 +400,7 @@ function escapeHtmlAttribute(value: string, quote: '"' | "'" | ''): string {
 }
 
 function unescapeMarkdownDestination(raw: string): string {
+  if (!raw.includes('\\')) return raw;
   let result = '';
   for (let i = 0; i < raw.length; i += 1) {
     const char = raw[i];
@@ -1430,6 +1431,22 @@ function parseHtmlImageTag(markdown: string, start: number): { token: ImageToken
     },
     end: end + 1,
   };
+}
+
+/** End of the optional destination or reference immediately following a label. */
+export function markdownLinkTargetEnd(markdown: string, start: number): number {
+  if (markdown.startsWith('()', start)) return start + 2;
+  if (markdown[start] === '(') return parseInlineDestination(markdown, start)?.end ?? start;
+  if (markdown[start] === '[') return parseBracketLabel(markdown, start)?.end ?? start;
+  return start;
+}
+
+/** Map a selected image to its syntax without scanning the rest of the file. */
+export function markdownImageEnd(markdown: string, start: number): number {
+  if (markdown[start] === '<') return parseHtmlImageTag(markdown, start)?.end ?? start;
+  if (!markdown.startsWith('![', start)) return start;
+  const label = parseBracketLabel(markdown, start + 1);
+  return label ? markdownLinkTargetEnd(markdown, label.end) : start;
 }
 
 function extractImageTokens(markdown: string, existingScan?: MarkdownScan): ImageToken[] {

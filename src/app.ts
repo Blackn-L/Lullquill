@@ -58,10 +58,13 @@ import {
 import { FindReplaceController } from './ui/find-bar';
 import { FocusMode } from './ui/focus-mode';
 import type { FolderOpenResult } from './ui/folder-menu';
+import { installImagePreview } from './ui/image-preview';
 import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar } from './ui/menubar';
 import { ModalHost } from './ui/modal';
+import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition } from './ui/mode-view';
 import { measureSourceHeadings } from './ui/source-layout';
+import { TableTools } from './ui/table-tools';
 import { mountToaster, notify, type NoticeKind } from './ui/toaster';
 
 type EditorMode = TabEditorMode;
@@ -111,6 +114,7 @@ declare global {
 }
 
 const OUTLINE_STORAGE_KEY = 'lullquill.outline.open';
+const SAVE_LABELS = { untitled: '', unsaved: '未保存', saved: '已保存' };
 /** Derived statistics may lag a pause in typing; the dirty dot never waits for them. */
 const RICH_ANALYSIS_DEBOUNCE_MS = 120;
 const SOURCE_ANALYSIS_DEBOUNCE_MS = 140;
@@ -186,7 +190,7 @@ export class LullquillApp {
   private readonly sourceToggle: HTMLButtonElement;
   private readonly sourceToggleIcon: HTMLElement;
   private readonly sourceToggleLabel: HTMLElement;
-  private readonly tableToolbar: HTMLElement;
+  private readonly tableTools: TableTools;
   /** Find/replace row; its keyboard shield is installed at import time. */
   private readonly findReplace: FindReplaceController;
   /** Local image asset paste/drop pipeline bound to the live document. */
@@ -221,7 +225,7 @@ export class LullquillApp {
   private activeOutlineIndex = -1;
   private cursorHeadingIndex = -1;
   private outlineLockUntil = 0;
-  private toolbarRaf = 0;
+  private tableRaf = 0;
   private unlisteners: Array<() => void> = [];
   private disposers: Array<() => void> = [];
 
@@ -302,13 +306,12 @@ export class LullquillApp {
     this.sourceToggle = this.must<HTMLButtonElement>('#source-toggle');
     this.sourceToggleIcon = this.must('#source-toggle-icon');
     this.sourceToggleLabel = this.must('#source-toggle-label');
-    this.tableToolbar = this.must('#table-toolbar');
 
     this.session = new EditorSession(this.editorMount, this.sourceEditor, {
       onUpdate: () => this.handleEditorUpdate(),
       onSelection: () => {
         this.updateOutlineActiveByCursor();
-        this.scheduleToolbarUpdate();
+        this.scheduleTableUpdate();
         this.recordSelection();
       },
     });
@@ -319,7 +322,7 @@ export class LullquillApp {
       sourceEditor: this.sourceEditor,
       getEditor: () => this.editor,
       getTabId: () => this.activeTabId,
-      onChange: () => this.scheduleToolbarUpdate(),
+      onChange: () => this.scheduleTableUpdate(),
     });
     this.disposers.push(() => this.focusMode.dispose());
     this.files = new FileSessionController(this.workspace, {
@@ -425,6 +428,15 @@ export class LullquillApp {
         void this.handleMenuAction(id);
       },
     });
+
+    const richView = {
+      editorPane: this.editorPane,
+      getEditor: () => this.editor,
+      canInteract: () => this.mode === 'wysiwyg' && !this.modalHost.isOpen && !this.close.active && !document.body.inert,
+    };
+    this.tableTools = new TableTools({ ...richView, shell: this.shell });
+    this.disposers.push(() => this.tableTools.dispose());
+    this.disposers.push(installImagePreview({ ...richView, modalHost: this.modalHost }));
 
     // The toaster facade is synchronous; its Sonner/React view hydrates lazily
     // after first paint. The Radix theme menu is fetched right after mount.
@@ -669,12 +681,11 @@ export class LullquillApp {
     </div>
   </main>
 
+  <span class="sr-only" id="save-state" role="status" aria-label="保存状态">
+    <span id="save-state-text"></span>
+  </span>
   <footer class="statusbar" role="contentinfo">
     <div class="statusbar__left">
-      <span class="save-state" id="save-state" data-state="saved" role="status" aria-live="polite" aria-label="保存状态：已保存">
-        <span class="save-state__dot" aria-hidden="true"></span><span id="save-state-text">已保存</span>
-      </span>
-      <span class="statusbar__sep" aria-hidden="true"></span>
       <span class="word-stats" id="word-stats">字数 0 · 字符 0</span>
     </div>
     <div class="statusbar__right">
@@ -687,16 +698,6 @@ export class LullquillApp {
       </button>
     </div>
   </footer>
-
-  <div class="table-toolbar" id="table-toolbar" role="toolbar" aria-label="表格工具" hidden>
-    <button type="button" class="table-tool" data-table-action="addRowAfter" title="在下方插入一行">${icon('rowAdd', 15)}<span>加行</span></button>
-    <button type="button" class="table-tool" data-table-action="addColumnAfter" title="在右侧插入一列">${icon('columnAdd', 15)}<span>加列</span></button>
-    <span class="table-toolbar__sep" aria-hidden="true"></span>
-    <button type="button" class="table-tool" data-table-action="deleteRow" title="删除当前行">${icon('rowDelete', 15)}<span>删行</span></button>
-    <button type="button" class="table-tool" data-table-action="deleteColumn" title="删除当前列">${icon('columnDelete', 15)}<span>删列</span></button>
-    <span class="table-toolbar__sep" aria-hidden="true"></span>
-    <button type="button" class="table-tool table-tool--danger" data-table-action="deleteTable" title="删除整个表格">${icon('trash', 15)}<span>删除表格</span></button>
-  </div>
 
   <div class="toaster-root" id="toaster-root"></div>
   <div id="modal-root"></div>
@@ -1148,7 +1149,7 @@ export class LullquillApp {
     this.on(window, 'keydown', this.onGlobalKeyDown, true);
     this.on(window, 'resize', () => {
       if (this.findReplace.isOpen) this.dismissOverlayOutline();
-      this.scheduleToolbarUpdate();
+      this.scheduleTableUpdate();
       this.layoutTabClosers();
       this.revealActiveTab();
     });
@@ -1192,12 +1193,12 @@ export class LullquillApp {
     this.on(this.outlineClose, 'click', () => this.setOutlineOpen(false, true));
     const findHost = this.must('#find-host');
     this.on(findHost, 'focusin', () => this.dismissOverlayOutline());
-    // Docking or wrapping the find bar moves the pane without a window resize.
-    // Re-anchor fixed table tools before paint so they cannot cover Replace.
+    // The table can move when the find bar wraps or a preceding photo loads.
     if (typeof ResizeObserver !== 'undefined') {
-      const findLayout = new ResizeObserver(() => this.updateTableToolbar());
-      findLayout.observe(findHost);
-      this.disposers.push(() => findLayout.disconnect());
+      const tableLayout = new ResizeObserver(() => this.tableTools.update());
+      tableLayout.observe(findHost);
+      tableLayout.observe(this.editorMount);
+      this.disposers.push(() => tableLayout.disconnect());
     }
     if (this.winMin) {
       this.on(this.winMin, 'click', () => void this.minimizeWindow());
@@ -1212,12 +1213,6 @@ export class LullquillApp {
 
     this.on(this.editorPane, 'scroll', () => this.onPaneScroll(), { passive: true });
     this.on(this.editorMount, 'click', event => this.onEditorClick(event));
-    this.on(this.tableToolbar, 'mousedown', event => {
-      // Keep the ProseMirror selection alive while pressing a table command.
-      event.preventDefault();
-    });
-    this.on(this.tableToolbar, 'click', event => this.onTableToolbarClick(event));
-
     this.on(this.sourceEditor, 'input', () => this.handleSourceInput());
     this.on(this.sourceEditor, 'keydown', event => this.onSourceKeyDown(event));
     this.on(this.sourceEditor, 'blur', () => { this.sourceTabExit = false; });
@@ -1298,6 +1293,7 @@ export class LullquillApp {
   private mountTab(tab: WorkspaceTab, options: { restoreUi: boolean; focus?: 'editor' | 'tab' | 'preserve' }): void {
     this.cancelPendingAnalysis();
     this.menuBar.close(false);
+    this.tableTools.hide();
     const sourceView = this.session.mount(tab, this.close.sourceViewFor(tab));
     this.applyModeUi();
     this.editorPane.scrollTop = 0;
@@ -1430,7 +1426,7 @@ export class LullquillApp {
     this.updateOutlineActiveByCursor();
     this.renderTitle();
     this.renderStatus();
-    this.scheduleToolbarUpdate();
+    this.scheduleTableUpdate();
     // Document loads, reloads and mode switches remount or re-show the active
     // surface; refresh an open find bar against whatever is live now.
     this.findReplace.handleModeChange();
@@ -2082,22 +2078,19 @@ export class LullquillApp {
   }
 
   private enterSourceMode(): void {
-    if (this.mode === 'source' || !this.editor) {
-      return;
-    }
+    const tab = this.workspace.active;
+    const editor = this.editor;
+    if (this.mode === 'source' || !editor || !tab) return;
     this.cancelPendingAnalysis();
+    const reading = richReadingPosition(editor, this.editorPane);
     this.session.enterSource();
     this.applyModeUi();
-    const tab = this.workspace.active;
-    this.applyActiveDirty(this.session.isDirty() || Boolean(tab?.forceDirty));
-    if (tab) {
-      tab.draftMarkdown = this.sourceText;
-      this.session.recordSelection(tab);
-      tab.scrollTop = 0;
-    }
+    this.applyActiveDirty(this.session.isDirty() || tab.forceDirty);
+    tab.draftMarkdown = this.sourceText;
+    this.session.restoreSourceView(tab, sourceRangeForRichView(editor, this.sourceEditor, reading));
     this.syncFromSource();
+    this.updateOutlineActiveByCaret();
     this.workspace.persist();
-    this.focusEditor();
   }
 
   private syncFromSource(): void {
@@ -2108,7 +2101,7 @@ export class LullquillApp {
     this.refreshOutline();
     this.renderTitle();
     this.renderStatus();
-    this.updateTableToolbar();
+    this.tableTools.update();
     this.findReplace.handleModeChange();
   }
 
@@ -2116,12 +2109,15 @@ export class LullquillApp {
     const tab = this.workspace.active;
     if (this.mode !== 'source' || !this.editor || !tab) return;
     this.cancelPendingAnalysis();
+    const source = this.session.captureSourceView(tab);
+    const reading = sourceReadingPosition(this.sourceEditor);
     this.close.leaveSource();
     this.session.exitSource(tab);
     this.applyModeUi();
-    this.editorPane.scrollTop = 0;
+    if (source) restoreRichView(this.editor, this.editorPane, source, reading);
     this.syncFromEditor();
-    this.focusEditor();
+    this.recordActiveUi();
+    this.workspace.persist();
   }
 
   private applyModeUi(): void {
@@ -2137,9 +2133,9 @@ export class LullquillApp {
     this.sourceToggleLabel.textContent = isSource ? '返回所见即所得' : '源码模式';
     this.sourceToggleIcon.innerHTML = icon(isSource ? 'paragraph' : 'source', 14);
     if (!isSource) {
-      this.updateTableToolbar();
+      this.tableTools.update();
     } else {
-      this.hideTableToolbar();
+      this.tableTools.hide();
     }
   }
 
@@ -2280,12 +2276,13 @@ export class LullquillApp {
   }
 
   private renderStatus(): void {
-    const status = this.state.isDirty ? 'unsaved' : 'saved';
+    // The visible marker belongs to the tab (or the focus-mode caption).
+    // Keep the live announcement available even when the footer is hidden.
+    const { isDirty, path } = this.state;
+    const status = isDirty ? 'unsaved' : path ? 'saved' : 'untitled';
     if (this.saveState.dataset.state !== status) {
-      const label = this.state.isDirty ? '未保存' : '已保存';
       this.saveState.dataset.state = status;
-      this.saveStateText.textContent = label;
-      this.saveState.setAttribute('aria-label', `保存状态：${label}`);
+      this.saveStateText.textContent = SAVE_LABELS[status];
     }
     const stats = formatStats(this.state.stats);
     if (this.wordStats.textContent !== stats) this.wordStats.textContent = stats;
@@ -2345,7 +2342,7 @@ export class LullquillApp {
     el.classList.add('is-closing');
     if (prefersReducedMotion()) {
       el.classList.remove('is-closing');
-      this.scheduleToolbarUpdate();
+      this.scheduleTableUpdate();
       return;
     }
     const inner = el.querySelector<HTMLElement>('.outline__inner');
@@ -2361,7 +2358,7 @@ export class LullquillApp {
         this.outlineCloseCleanup = null;
       }
       el.classList.remove('is-closing');
-      this.scheduleToolbarUpdate();
+      this.scheduleTableUpdate();
     };
     const onEnd = (event: TransitionEvent): void => {
       if (event.target === inner && event.propertyName === 'transform') {
@@ -2424,8 +2421,8 @@ export class LullquillApp {
       }
       this.scrollActiveOutlineIntoView(false);
     }
-    this.scheduleToolbarUpdate();
-    window.setTimeout(() => this.scheduleToolbarUpdate(), 200);
+    this.scheduleTableUpdate();
+    window.setTimeout(() => this.scheduleTableUpdate(), 200);
   }
 
   private headingList(): Array<OutlineHeading | SourceHeading> {
@@ -2642,7 +2639,7 @@ export class LullquillApp {
       tab.scrollTop = this.editorPane.scrollTop;
       this.workspace.schedulePersist();
     }
-    this.scheduleToolbarUpdate();
+    this.scheduleTableUpdate();
     this.updateOutlineActiveByScroll();
   }
 
@@ -2692,7 +2689,7 @@ export class LullquillApp {
   }
 
   // ---------------------------------------------------------------------------
-  // Editor clicks / external links / table toolbar
+  // Editor clicks / external links / table tools
   // ---------------------------------------------------------------------------
 
   private onEditorClick(event: MouseEvent): void {
@@ -2727,139 +2724,14 @@ export class LullquillApp {
     }
   }
 
-  private hideTableToolbar(): void {
-    if (!this.tableToolbar.hidden) {
-      this.tableToolbar.hidden = true;
-    }
-  }
-
-  private scheduleToolbarUpdate(): void {
-    if (this.toolbarRaf) {
+  private scheduleTableUpdate(): void {
+    if (this.tableRaf) {
       return;
     }
-    this.toolbarRaf = window.requestAnimationFrame(() => {
-      this.toolbarRaf = 0;
-      this.updateTableToolbar();
+    this.tableRaf = window.requestAnimationFrame(() => {
+      this.tableRaf = 0;
+      this.tableTools.update();
     });
-  }
-
-  private updateTableToolbar(): void {
-    if (this.mode !== 'wysiwyg' || !this.editor) {
-      this.hideTableToolbar();
-      return;
-    }
-    const editor = this.editor;
-    const selection = editor.state.selection;
-    let tableNode: import('@tiptap/pm/model').Node | null = null;
-    let tablePos = -1;
-    for (let depth = selection.$from.depth; depth > 0; depth -= 1) {
-      const node = selection.$from.node(depth);
-      if (node.type.name === 'table') {
-        tableNode = node;
-        tablePos = selection.$from.before(depth);
-        break;
-      }
-    }
-    if (!tableNode || tablePos < 0) {
-      this.hideTableToolbar();
-      return;
-    }
-
-    let tableElement: HTMLElement | null = null;
-    try {
-      const dom = editor.view.nodeDOM(tablePos);
-      const element = dom instanceof HTMLElement ? dom : dom instanceof Element ? dom.parentElement : null;
-      tableElement = element?.closest('table') ?? (element?.tagName === 'TABLE' ? (element as HTMLElement) : null);
-    } catch {
-      tableElement = null;
-    }
-    if (!tableElement) {
-      const domAt = editor.view.domAtPos(selection.from).node;
-      if (domAt instanceof Element) {
-        tableElement = domAt.closest('table');
-      } else if (domAt.parentElement) {
-        tableElement = domAt.parentElement.closest('table');
-      }
-    }
-    if (!tableElement) {
-      this.hideTableToolbar();
-      return;
-    }
-
-    const paneRect = this.editorPane.getBoundingClientRect();
-    const anchor = (tableElement.closest('.tableWrapper') as HTMLElement | null) ?? tableElement;
-    const rect = anchor.getBoundingClientRect();
-    if (rect.bottom < paneRect.top || rect.top > paneRect.bottom || rect.right < paneRect.left || rect.left > paneRect.right) {
-      this.hideTableToolbar();
-      return;
-    }
-
-    const rows = tableNode.childCount;
-    const cols = tableNode.firstChild?.childCount ?? 0;
-    const deleteRowButton = this.tableToolbar.querySelector<HTMLButtonElement>('[data-table-action="deleteRow"]');
-    const deleteColButton = this.tableToolbar.querySelector<HTMLButtonElement>('[data-table-action="deleteColumn"]');
-    if (deleteRowButton) {
-      deleteRowButton.disabled = rows <= 1;
-    }
-    if (deleteColButton) {
-      deleteColButton.disabled = cols <= 1;
-    }
-
-    this.tableToolbar.hidden = false;
-    this.tableToolbar.style.visibility = 'hidden';
-    const width = this.tableToolbar.offsetWidth;
-    const height = this.tableToolbar.offsetHeight;
-
-    let top = rect.bottom + 8;
-    if (top + height > paneRect.bottom - 6) {
-      top = rect.top - height - 8;
-    }
-    if (top < paneRect.top + 4) {
-      top = Math.min(rect.bottom + 8, paneRect.bottom - height - 6);
-      top = Math.max(paneRect.top + 4, top);
-    }
-    let left = rect.right - width;
-    left = Math.min(left, paneRect.right - width - 8);
-    left = Math.max(paneRect.left + 8, left);
-    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
-
-    this.tableToolbar.style.top = `${Math.round(top)}px`;
-    this.tableToolbar.style.left = `${Math.round(left)}px`;
-    this.tableToolbar.style.visibility = 'visible';
-  }
-
-  private onTableToolbarClick(event: MouseEvent): void {
-    const target = event.target as Element | null;
-    const button = target?.closest<HTMLButtonElement>('[data-table-action]');
-    if (!button || button.disabled) {
-      return;
-    }
-    const editor = this.editor;
-    if (!editor || this.mode !== 'wysiwyg') {
-      return;
-    }
-    const action = button.dataset.tableAction;
-    const chain = editor.chain().focus();
-    switch (action) {
-      case 'addRowAfter':
-        chain.addRowAfter().run();
-        break;
-      case 'addColumnAfter':
-        chain.addColumnAfter().run();
-        break;
-      case 'deleteRow':
-        chain.deleteRow().run();
-        break;
-      case 'deleteColumn':
-        chain.deleteColumn().run();
-        break;
-      case 'deleteTable':
-        chain.deleteTable().run();
-        break;
-      default:
-        return;
-    }
-    this.scheduleToolbarUpdate();
   }
 
   // ---------------------------------------------------------------------------
@@ -3052,7 +2924,7 @@ export class LullquillApp {
       default:
         break;
     }
-    this.scheduleToolbarUpdate();
+    this.scheduleTableUpdate();
   }
 
   private async handleEditAction(action: string): Promise<void> {
@@ -3346,7 +3218,7 @@ export class LullquillApp {
         )
         .run();
     }
-    this.scheduleToolbarUpdate();
+    this.scheduleTableUpdate();
   }
 
   private async openImageModal(): Promise<void> {
@@ -3375,7 +3247,7 @@ export class LullquillApp {
       return;
     }
     editor.chain().focus().setImage({ src: result.src, alt: result.alt }).run();
-    this.scheduleToolbarUpdate();
+    this.scheduleTableUpdate();
   }
 
   // ---------------------------------------------------------------------------
@@ -3499,6 +3371,7 @@ export class LullquillApp {
       return;
     }
     if (event.target instanceof Element && event.target.closest('.folder-menu')) return;
+    if (this.tableTools.handleKeyDown(event)) return;
     if (event.key === 'Escape' && this.focusMode.active && !this.findReplace.containsEventTarget(event.target)) {
       event.preventDefault();
       if (this.findReplace.isOpen) this.findReplace.close(false);

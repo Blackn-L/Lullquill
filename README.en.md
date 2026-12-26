@@ -37,6 +37,8 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 - **Drag to open.** Drop one or more `.md`, `.markdown`, `.mdown`, `.mkd`, or `.txt` files into the desktop window. Files already open reuse their tabs. If you drop documents and images together, only the documents open.
 - **Same-folder search.** After saving a document, click the folder at the end of the tab strip. Type part of a filename or extension and press `Enter` to open the first match.
 - **View → Focus Mode** (`Ctrl+Shift+F`) temporarily hides the menu bar, tab strip, outline, and status bar. Press `Esc` or click **Exit Focus Mode** to return.
+- The filename and unsaved marker appear on the tab, moving to the title bar in Focus Mode. Switching to or from source mode keeps the caret, selection, and reading position where possible.
+- Standalone images scale down to fit the editor. Double-click an image or select it and press `Alt+Enter` to view it at its original size.
 
 ### WYSIWYG editing
 
@@ -46,7 +48,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
   - `- `, `* `, and `+ ` start bullet lists; `1. ` starts an ordered list; `> ` starts a blockquote; fenced code blocks such as ```` ```rust ```` get syntax highlighting.
   - Task lists accept `- [ ] `, `1. [x] `, and nested lists. Inside an existing task item, typing `[ ] ` or `[x] ` toggles only that item's state. Clicking the checkbox works too.
 - Pasting Markdown parses it into rich content, including headings, lists, tasks, quotes, tables, and code blocks. A single line of inline Markdown stays inline inside a paragraph. Rich HTML from web pages keeps its structure; ordinary plain text is left alone.
-- GFM tables with column alignment. When the caret is inside a table, a contextual toolbar offers **add row, add column, delete row, delete column, and delete table**. `Tab` / `Shift+Tab` move between cells.
+- GFM tables with column alignment. `Tab` / `Shift+Tab` move between cells. In the development build, use the button to the left of the table, right-click a cell, or press `Shift+F10` to add or remove rows or columns, or delete the table.
 - Fenced code blocks are highlighted with [lowlight](https://github.com/wooorm/lowlight); syntax colors follow the active theme. `Tab` indents; `Ctrl+Enter` starts a new paragraph after the block.
 - Undo/redo, list indent/outdent, clear formatting, and other basic editing commands. Undoing back to the baseline, or toggling a task twice back to its original content, restores the clean “Saved” state exactly.
 - The status bar shows word and character counts. Each CJK character counts as one word; a contiguous run of Latin letters or digits counts as one word; punctuation is ignored. Characters count non-whitespace code points. WYSIWYG and source modes share the same rules.
@@ -58,7 +60,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 - **Adding a theme means completing the contract:** add one full `[data-theme]` block in `src/styles/tokens.css` and register metadata in `THEMES` in `src/lib/theme-store.ts` (`src/lib/themes.ts` keeps the original barrel export). `tests/theme.test.ts` verifies token completeness, reference resolution, contrast, persistence, and fallback.
 - **Accessible overlays:** dialogs, form fields, buttons, the theme picker, and toasts use the shadcn/ui components in `src/components/ui/` (Radix Dialog, DropdownMenu, Sonner). Focus trapping, Escape/backdrop dismissal, focus restoration, and radio menu semantics come from those primitives.
 - **Matte tab strip (v0.1.3):** the active tab no longer carries a saturated blue top rail. It is a matte, neutral canvas pill (8px radius; the bar stays 38px tall), lifted only by the new `--lq-shadow-tab` elevation shadow, and keyboard focus still paints a solid semantic focus ring. The scrolling viewport now extends 3px around the pill row so the outer shadow is no longer clipped, while clicks, ARIA, overflow scrolling, and narrow layouts stay unchanged.
-- **Restrained desktop interaction:** the borderless title bar, Chinese menus, outline sidebar, source toggle, and table toolbar remain tailored to desktop habits and fully themed. Motion respects `prefers-reduced-motion`.
+- **Restrained desktop interaction:** the borderless title bar, Chinese menus, outline sidebar, source toggle, and table menu remain tailored to desktop habits and fully themed. Motion respects `prefers-reduced-motion`.
 
 ### A focused writing workflow
 
@@ -111,7 +113,7 @@ The table uses Windows and Linux shortcuts. On macOS, use `⌘` for most command
 | Paragraph | `Ctrl+0` Paragraph · `Ctrl+1`…`Ctrl+6` Heading 1–6 · `Ctrl+Shift+Q` Blockquote · `Ctrl+Shift+K` Code block · `Ctrl+Shift+[` Ordered list · `Ctrl+Shift+]` Bullet list · `Ctrl+Shift+X` Task list · `Ctrl+T` Insert a 3×3 table with header |
 | Inline format | `Ctrl+B` Bold · `Ctrl+I` Italic · `Alt+Shift+5` Strikethrough · `Ctrl+E` Inline code · `Ctrl+K` Link · `Ctrl+Shift+I` Image |
 | View | `Ctrl+Shift+L` Toggle outline · `Ctrl+/` Toggle source mode |
-| Development build | `Ctrl+P` Print · `Ctrl+Shift+F` Toggle focus mode · `Esc` Exit focus mode |
+| Development build | `Ctrl+P` Print · `Ctrl+Shift+F` Toggle focus mode · `Esc` Exit focus mode · `Shift+F10` Table menu · `Alt+Enter` View selected image at original size |
 | Tips | In the find field, `Enter` / `Shift+Enter` go to the next / previous match; in the replace field, `Enter` replaces the current match; `Esc` closes and returns to the editor · `Ctrl+Enter` in a code block starts a paragraph after it · `Tab` / `Shift+Tab` indent lists/tasks or move table cells · `Ctrl+Click` opens a link externally · `Esc` closes menus/dialogs · the status-bar theme pill is keyboard operable |
 
 Paragraph and inline format commands apply in WYSIWYG mode only. Find/replace, tab switching, and file/view shortcuts work in both modes. Source mode keeps clipboard behavior and native textarea undo/redo.
@@ -124,7 +126,7 @@ Lullquill combines a **Rust native engine and Tauri shell**, a **TypeScript edit
 | --- | --- | --- |
 | Desktop shell and native engine | Rust + Tauri 2.13, `pulldown-cmark`, `unicode-script` | Borderless window and controls, close interception and `force_close`, native dialog plugin, encoding/decoding, atomic I/O, read-only sibling Markdown listing, external-link allowlist, startup arguments, window-event bridge; `engine.rs` counts words, extracts visible source text/outline and canonicalizes Markdown; compute and I/O run asynchronously on a blocking pool |
 | Editing core | TypeScript 7 + TipTap 3 / ProseMirror + `@tiptap/markdown` + lowlight | Rich document model, input rules, clipboard parsing, GFM round-trip serialization, syntax highlighting, table/task editing; `RevisionTracker` uses immutable-node fingerprints plus a revision number for immediate dirty state, with debounced derived stats |
-| Interface | React 19 + shadcn/ui (Radix) + Tailwind CSS 4 + theme tokens + native TS controller | shadcn/ui drives dialogs, forms, buttons, the theme menu, the same-folder quick picker, and Sonner toasts; the native TS controller owns the title bar, Chinese menus, outline, status bar, table toolbar, shortcuts, and TipTap lifecycle; all visuals come from the three-layer tokens in `tokens.css` and the theme registry |
+| Interface | React 19 + shadcn/ui (Radix) + Tailwind CSS 4 + theme tokens + native TS controller | shadcn/ui drives dialogs, forms, buttons, the theme menu, the same-folder quick picker, and Sonner toasts; the native TS controller owns the title bar, Chinese menus, outline, status bar, table menu, shortcuts, and TipTap lifecycle; all visuals come from the three-layer tokens in `tokens.css` and the theme registry |
 | Build and packaging | Vite 8, tsc, Tauri CLI 2.13, NSIS | Type checking, React/Tailwind bundling, optimized Rust release builds, Windows installer (including the additive “Open with” hook) and portable distribution |
 
 ```text
@@ -273,7 +275,7 @@ Lullquill is built for cross-platform writing while only shipping platforms that
 ## Scope and known limitations
 
 - **Three built-in themes only:** GitHub Light, GitHub Dark, and Paper, switchable manually and persisted locally. No automatic system-theme following, custom user themes, or theme marketplace yet.
-- **Progressive component architecture with on-demand loading:** dialogs, forms, buttons, theme menu, and toasts use React/shadcn in separate async chunks; the theme menu hydrates after first paint, Sonner loads when the browser is idle or on the first notice, and dialogs are fetched only when first opened. The title bar, desktop-style menu bar, outline, source toggle, and table toolbar remain native TypeScript controlled with tokenized CSS; this is intentionally not a full React rewrite.
+- **Progressive component architecture with on-demand loading:** dialogs, forms, buttons, theme menu, and toasts use React/shadcn in separate async chunks; the theme menu hydrates after first paint, Sonner loads when the browser is idle or on the first notice, and dialogs are fetched only when first opened. The title bar, desktop-style menu bar, outline, source toggle, and table menu remain native TypeScript controlled with tokenized CSS; this is intentionally not a full React rewrite.
 - **Counts and outline are debounced derived values:** input, dirty state, and window title update immediately; counts, outline, and source canonicalization refresh after roughly 120–140 ms of idle input. Stale async results are discarded.
 - **Small Unicode edge differences between native Rust and browser fallbacks:** `unicode-script` and WebView/Node ICU can use different Unicode versions, so word classification for a handful of newly assigned code points may differ. Common scripts, CJK, kana, Hangul, emoji, and punctuation are covered by both implementations' tests.
 - **Atomic-write and conditional-save boundaries:** only basic permission bits are preserved, not ACLs, owners, or extended attributes; when the target is a symlink its resolved real file is atomically updated and the link itself is preserved (dangling links fail explicitly), while hard links are still replaced by a new file; a hard process kill may leave `.lullquill-*.tmp` beside the target while the real file remains the complete previous version. Reading a fingerprint and then atomically replacing the target is not a filesystem-wide CAS against arbitrary external processes: a write between check and rename can still race. In-process concurrency is guarded by locks and tab generations; external writers are caught by the last check before saving. No full history or automatic backups.

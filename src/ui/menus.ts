@@ -192,6 +192,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: '编辑技巧',
     items: [
       { label: '鼠标打开链接', keys: 'Ctrl+单击' },
+      { label: '查看选中图片的原图', keys: 'Alt+Enter' },
+      { label: '打开表格操作菜单', keys: 'Shift+F10' },
       { label: '移出源码编辑区', keys: 'Esc 再按 Tab' },
       { label: '退出代码块', keys: 'Ctrl+Enter' },
       { label: '任务缩进 / 取消', keys: 'Tab / Shift+Tab' },

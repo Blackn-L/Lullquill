@@ -26,6 +26,7 @@ await section('focus-mode', async () => {
   eq(await menuItem('view.focus').getAttribute('aria-checked'), 'false', 'focus mode starts unchecked');
   await menuItem('view.focus').click();
   check(await exit.isVisible(), 'the focus mode exit is visible');
+  check(await page.locator('#doc-title').isVisible() && await page.locator('#dirty-dot').isVisible(), 'focus mode moves title and dirty marker to the caption');
   for (const selector of ['#menubar', '#outline-toggle', '#workspace-tabs', '.statusbar', '#outline']) {
     check(await page.locator(selector).isHidden(), `${selector} is hidden during focus mode`);
   }

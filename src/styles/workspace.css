@@ -89,9 +89,9 @@
   min-width: 108px;
   max-width: 208px;
   height: 30px;
-  /* Right padding reserves the trailing zone covered by the sibling close
-     button (24px wide, 3px inset => 27px, plus a 4px text gap). */
-  padding: 0 31px 0 12px;
+  /* Reserve both the dirty marker and the sibling close button so the
+     filename, neighbouring tabs and new-tab target stay put on first edit. */
+  padding: 0 31px 0 22px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -160,10 +160,10 @@
 
 .tab-dirty {
   display: none;
-  flex: 0 0 auto;
+  position: absolute;
+  left: 10px;
   width: 6px;
   height: 6px;
-  margin-right: 1px;
   border-radius: 50%;
   background: var(--lq-attention);
 }

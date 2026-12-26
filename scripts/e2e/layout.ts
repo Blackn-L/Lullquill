@@ -8,9 +8,10 @@ await section('initial-layout', async () => {
   eq(s.mode, 'wysiwyg', 'starts in WYSIWYG mode');
   eq(s.title, '未命名', 'welcome title is 未命名');
   eq(s.isDirty, false, 'welcome starts clean');
-  eq((await page.locator('#doc-title').textContent())?.trim(), '未命名', 'titlebar shows document name');
+  eq(await page.locator('#titlebar-doc').isVisible(), false, 'normal titlebar leaves the filename to the tab');
+  eq(await page.locator('.tab-item.is-active .tab-title').textContent(), '未命名', 'active tab shows document name');
   eq(await page.locator('#dirty-dot').isVisible(), false, 'dirty dot hidden initially');
-  eq((await page.locator('#save-state-text').textContent())?.trim(), '已保存', 'status says saved');
+  eq((await page.locator('#save-state-text').textContent())?.trim(), '', 'welcome has no saved announcement');
   check(/字数 \d+ · 字符 \d+/.test(await page.locator('#word-stats').textContent() ?? ''), 'word stats visible');
   eq(await page.locator('.tiptap h1').count(), 1, 'welcome H1 rendered');
   eq(await page.locator('.tiptap h2').count(), 4, 'welcome has four H2 sections');
@@ -111,7 +112,9 @@ await section('source-mode', async () => {
   await sleep(190);
   const richState = await state();
   eq(richState.isDirty, true, 'typing makes doc dirty');
-  eq(await page.locator('#dirty-dot').isVisible(), true, 'dirty dot visible');
+  eq(await page.locator('.tab-item.is-active .tab-dirty').isVisible(), true, 'tab dirty dot visible');
+  eq(await page.locator('#dirty-dot').isVisible(), false, 'no duplicate titlebar marker');
+  eq(await page.locator('.statusbar #save-state').count(), 0, 'no duplicate status in footer');
   eq((await page.locator('#save-state-text').textContent())?.trim(), '未保存', 'status says unsaved');
   check((await page.locator('#doc-title').textContent())?.trim() === '未命名', 'title remains 未命名');
 

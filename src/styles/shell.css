@@ -100,10 +100,11 @@
 }
 
 .titlebar__doc {
-  display: flex;
+  position: relative;
+  display: none;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  padding: 0 12px;
   max-width: min(34vw, 380px);
   min-width: 0;
   height: 100%;
@@ -116,9 +117,10 @@
 }
 
 .doc-dirty-dot {
+  position: absolute;
+  left: 0;
   width: 6px;
   height: 6px;
-  flex: 0 0 auto;
   border-radius: 50%;
   background: var(--lq-attention);
 }
@@ -199,6 +201,10 @@
    host still owns its auto-sized row between the caption and workspace. */
 .app-shell.is-focus-mode {
   grid-template-rows: var(--lq-titlebar-h) auto minmax(0, 1fr);
+}
+
+.is-focus-mode .titlebar__doc {
+  display: flex;
 }
 
 .is-focus-mode .titlebar__brand,
@@ -529,33 +535,6 @@
   flex: 0 0 auto;
 }
 
-.save-state {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 6px;
-  color: var(--lq-text-muted);
-  font-variant-numeric: tabular-nums;
-  transition: color 0.16s ease;
-}
-
-.save-state__dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--lq-success);
-  transition: background-color 0.16s ease;
-}
-
-.save-state[data-state='unsaved'] {
-  color: var(--lq-text);
-}
-
-.save-state[data-state='unsaved'] .save-state__dot {
-  background: var(--lq-attention);
-}
-
 .statusbar__sep {
   width: 1px;
   height: 12px;
@@ -682,72 +661,6 @@
 }
 
 /* -------------------------------------------------------------------------- */
-/* Table context toolbar                                                      */
-/* -------------------------------------------------------------------------- */
-
-.table-toolbar {
-  position: fixed;
-  z-index: 80;
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  height: 32px;
-  padding: 3px;
-  border: 1px solid var(--lq-border);
-  border-radius: var(--lq-radius-lg);
-  background: var(--lq-surface-raised);
-  box-shadow: var(--lq-shadow-toolbar);
-  color: var(--lq-text-muted);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-  animation: fade-in 120ms ease-out;
-}
-
-.table-tool {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 6px;
-  color: var(--lq-text-muted);
-  font-family: var(--lq-font-sans);
-  font-size: 12px;
-  line-height: 1;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-.table-tool:hover:not(:disabled) {
-  background: var(--lq-surface-hover-subtle);
-  color: var(--lq-text);
-}
-
-.table-tool:active:not(:disabled) {
-  background: var(--lq-surface-active);
-}
-
-.table-tool:disabled {
-  opacity: 0.36;
-}
-
-.table-tool:focus-visible {
-  outline-offset: -1px;
-}
-
-.table-tool--danger:hover:not(:disabled) {
-  background: var(--lq-danger-soft);
-  color: var(--lq-danger);
-}
-
-.table-toolbar__sep {
-  width: 1px;
-  height: 14px;
-  margin: 0 3px;
-  background: var(--lq-border-soft);
-}
-
-/* -------------------------------------------------------------------------- */
 /* Narrow windows / browser preview                                           */
 /* -------------------------------------------------------------------------- */
 
@@ -793,10 +706,6 @@
     --lq-column-pad: 24px;
   }
 
-  .titlebar__doc {
-    display: none;
-  }
-
   /* Both the open and the closing slide keep the overlay presentation so the
      closing transform is visible above the full-width editor. */
   .outline.is-open,
@@ -831,10 +740,6 @@
 
   .theme-tag__compact-icon {
     display: block;
-  }
-
-  .table-tool span {
-    display: none;
   }
 }
 
@@ -919,12 +824,6 @@
     gap: 5px;
   }
 
-  /* The save-state already carries its own dot; the hairline separator is
-     decorative and costs room the word stats can use instead. */
-  .statusbar__left > .statusbar__sep {
-    display: none;
-  }
-
   .source-toggle {
     gap: 4px;
     padding: 0 5px;
@@ -944,12 +843,6 @@
 .app-shell[data-platform='macos'] .titlebar__brand,
 .app-shell[data-platform='macos'] .titlebar__focus-exit {
   margin-left: 78px;
-}
-
-@media (max-width: 1168px) {
-  .app-shell[data-platform='macos'] .titlebar__doc {
-    max-width: none;
-  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1004,15 +897,5 @@
   .outline__link {
     padding-top: 12px;
     padding-bottom: 12px;
-  }
-
-  .table-toolbar {
-    height: auto;
-    padding: 4px;
-  }
-
-  .table-tool {
-    height: 40px;
-    padding: 0 11px;
   }
 }

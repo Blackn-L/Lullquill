@@ -11,6 +11,7 @@ try {
   await import('./e2e/layout.ts');
   await import('./e2e/menus-dialogs.ts');
   await import('./e2e/focus-mode.ts');
+  await import('./e2e/mode-switch.ts');
   await import('./e2e/input-rules.ts');
   await import('./e2e/formatting.ts');
   await import('./e2e/shortcuts.ts');
@@ -20,6 +21,7 @@ try {
   await import('./e2e/find-replace-undo.ts');
   await import('./e2e/find-replace-navigation.ts');
   await import('./e2e/image-manager.ts');
+  await import('./e2e/image-preview.ts');
   await import('./e2e/desktop-startup.ts');
   await import('./e2e/desktop-save.ts');
   await import('./e2e/find-link-contrast.ts');

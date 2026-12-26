@@ -456,13 +456,77 @@
   object-fit: contain;
 }
 
-.tiptap p:has(> img:only-child) {
-  text-align: center;
+@media screen {
+  /* The pane excludes the tabs, find bar and status bar, including in focus mode. */
+  .editor-pane:not(.is-source):has(.tiptap img[src]) {
+    container-type: size;
+  }
+
+  .editor-pane .tiptap img[src] {
+    cursor: zoom-in;
+  }
+
+  /* Allow for the column's top inset, image margins and one caption line.
+     Auto dimensions keep the intrinsic ratio and never stretch a small photo. */
+  .editor-pane .tiptap > img[src],
+  .editor-pane .tiptap :is(blockquote, li, li > div, td, th) > img[src],
+  .editor-pane .tiptap img[data-image-line] {
+    width: auto;
+    max-height: max(1px, calc(100cqh - 48px - 8px - 1lh));
+
+    &:not([data-image-line]) {
+      display: block;
+      margin-inline: auto;
+    }
+  }
+
+  .editor-pane .tiptap p:has(> img[data-image-line="only"]) {
+    text-align: center;
+  }
 }
 
 .tiptap img.ProseMirror-selectednode {
   outline: 3px solid var(--lq-focus-ring-image);
   outline-offset: 2px;
+}
+
+.modal-card.image-preview {
+  width: fit-content;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  background: var(--lq-canvas);
+}
+
+.image-preview .modal-title {
+  flex: none;
+  padding: 0 48px 0 14px;
+  color: var(--lq-text-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 40px;
+  white-space: nowrap;
+}
+
+.image-preview .modal-x {
+  top: 6px;
+  right: 6px;
+}
+
+.image-preview__viewport {
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline-offset: -2px;
+}
+
+.image-preview__original {
+  margin-inline: auto;
+}
+
+.image-preview canvas {
+  position: sticky;
+  top: 0;
+  left: 0;
+  display: block;
 }
 
 /* Tables ------------------------------------------------------------------- */
