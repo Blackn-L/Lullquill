@@ -1,0 +1,127 @@
+.modal--pdf .modal-body,
+.modal--pdf .pdf-hint {
+  font-size: 13px;
+}
+
+.pdf-hint {
+  margin-bottom: 14px;
+}
+
+.modal--pdf .modal-body {
+  padding-bottom: 12px;
+}
+
+.modal--pdf .modal-footer {
+  padding-top: 10px;
+}
+
+.pdf-row {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  font-weight: 500;
+}
+
+.pdf-choices {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+}
+
+.pdf-choices label {
+  position: relative;
+  user-select: none;
+}
+
+/* Keep native radio navigation and the full label as the focus target. */
+.pdf-choices input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  scroll-margin-block: 6px;
+}
+
+.pdf-choices span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border: 1px solid var(--lq-button-border);
+  border-radius: var(--lq-radius-sm);
+  background: var(--lq-button-bg);
+  color: var(--lq-button-text);
+  font-weight: 400;
+}
+
+.pdf-choices input:hover + span {
+  background: var(--lq-button-hover-bg);
+  border-color: var(--lq-border-button-hover);
+}
+
+.pdf-choices input:checked + span {
+  border-color: var(--lq-accent);
+  background: var(--lq-accent-tint);
+  font-weight: 600;
+}
+
+.pdf-choices input:focus-visible + span {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: 2px;
+}
+
+.pdf-content-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--lq-border-soft);
+}
+
+.pdf-content-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pdf-content-options input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--lq-accent);
+  cursor: pointer;
+}
+
+.pdf-content-options .field-hint {
+  flex-basis: 100%;
+}
+
+@media (max-width: 400px) {
+  .pdf-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .pdf-content-options {
+    column-gap: 10px;
+  }
+}
+
+@media (pointer: coarse) {
+  .pdf-choices span,
+  .pdf-content-options label {
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .pdf-choices input:checked + span {
+    border: 2px solid Highlight;
+  }
+}

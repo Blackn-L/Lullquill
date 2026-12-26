@@ -2,9 +2,8 @@
  * Pure view-model helpers for the same-folder Markdown quick picker.
  *
  * The native listing supplies read-only facts (folder label + sibling files);
- * this module only decorates them with workspace state so the popover can show
- * checkmarks (active document) and dirty dots. No DOM, React or Tauri runtime
- * is imported here.
+ * this module decorates them with workspace state and filters the rows by
+ * file name. No DOM, React or Tauri runtime is imported here.
  */
 
 import type { FolderListing } from '../bridge';
@@ -43,6 +42,18 @@ export interface FolderView {
 }
 
 export const FOLDER_FALLBACK_LABEL = '所在文件夹';
+
+/** Match literal file names, including extensions, in the native listing order. */
+export function filterFolderEntries(
+  entries: readonly FolderEntryView[],
+  query: string,
+): readonly FolderEntryView[] {
+  const needle = query.trim().normalize('NFC').toLowerCase();
+  if (!needle) {
+    return entries;
+  }
+  return entries.filter(entry => entry.name.normalize('NFC').toLowerCase().includes(needle));
+}
 
 /**
  * Display label for the folder header. Native listings already carry a

@@ -10,7 +10,7 @@
 - **原生引擎与外壳 + Web 技术编辑体验**：Rust 不实现富文本编辑器；它负责窗口、原生对话框插件、字节与编码、异步原子文件读写、外部链接白名单、启动参数、窗口事件，以及可移植的文本分析。TipTap / ProseMirror 负责文档模型、输入规则、粘贴、序列化、高亮与表格。
 - **响应式与可扩展界面**：React 岛采用 shadcn/ui（Radix）原语承载浮层、表单、主题菜单与 Toast；桌面强交互壳层与文档控制器保留原生 TypeScript。全部视觉消费同一套语义令牌，组件不散落硬编码颜色。
 - **正确性优先于表面流畅**：脏状态必须即时且能识别“回到基线”；派生统计允许短暂去抖但过期结果必须丢弃；保存失败必须保留原文件。
-- **可移植性**：Rust 逻辑使用 std 与纯 Rust crate，平台专属错误映射隔离在 `cfg(windows)`；前端使用 Web 标准并按 `navigator.platform → Client Hints → User-Agent` 自动选择 Windows / macOS / Linux 桌面 Chrome。三种桌面系统均由对应的 GitHub runner 实际测试、编译与打包；Web 仍为预览/回退，移动端未适配。
+- **可移植性**：文件与文本处理共享 Rust 实现。打印按目标系统编译 WebView2、WKWebView 或 WebKitGTK 适配层。前端根据平台选择窗口控件和快捷键。三种桌面系统均有对应的 GitHub runner，浏览器预览使用 Web API。
 
 ## 2. 分层与数据流
 
@@ -76,7 +76,9 @@ flowchart TB
 | 外部修改 | 定时约 3 s + 聚焦 → `invoke('file_stamp')` → 对照 `diskFingerprint`；干净标签重载或标为缺失脏文档，脏标签提示冲突选择；保存时 checked write 再验证 |
 | 图片资源 | 粘贴/拖放收集字节或原生路径 → `save_image_asset` / `import_image_asset_file` → `assets/` 原子无覆盖发布 → 富文本 `setImage` 或源码插入相对 Markdown；资源管理 `list` / `rename` / `trash`，改名后宿主改写精确引用 |
 | 查找替换 | `FindReplaceController` 统一查询/选项 → 富文本在当前文档可见文本块中求匹配并设置 ProseMirror decorations；源码用原生/镜像高亮 → 替换单事务或源码修改并触发常规 dirty/分析/恢复；关闭清除装饰 |
-| 同目录快速选择 | 标签栏右侧懒加载 Radix 菜单打开或活动文档路径变化 → `invoke('list_folder_markdown_files', { documentPath })` → Rust `folder.rs` 在 `spawn_blocking` 只读扫描父目录这一层 → `buildFolderView` 装饰活动/已打开/未保存状态 → 选择行由控制器新建标签或聚焦已有标签；未保存文档不发起请求 |
+| 同目录快速选择 | 菜单打开或活动文档路径变化 → `list_folder_markdown_files` 只读扫描父目录这一层 → `buildFolderView` 标记标签状态 → `filterFolderEntries` 在内存中按文件名筛选 → 打开或切换标签。未保存文档跳过目录查询 |
+| 文档拖放 | 原生拖放事件 → `ImageAssetController` 按路径去重 → `openDroppedDocuments` 串行调用 `files.open`。读取期间切换标签、继续编辑或打开弹窗会阻止过期结果生效。混合拖入时只处理文档 |
+| 导出与复制 | 当前编辑内容 → 脱离页面的文档快照 → 嵌入本地栅格图并过滤标签与属性 → 剪贴板、独立 HTML 或 WebView 打印 |
 | 系统关闭 | Rust `CloseRequested` 拦截并 emit → 前端确认/保存 → `invoke('force_close')` 置强制标志再关闭 |
 | 外部链接 | `Ctrl/Cmd+单击` → 前端白名单 → `invoke('open_external')` → Rust 二次校验 → `open::that_detached` |
 
@@ -98,7 +100,9 @@ flowchart TB
 | `src/editor/search.ts` / `source-edit.ts` | 纯字面量查找（源码/富文本可见文本）、大小写/全词、TipTap `SearchHighlight` 扩展、高亮插件键；源码 textarea 可撤销程序化编辑 helper（原生 `insertText`、结果校验、默认拒绝或显式降级）。替换事务由查找控制器组合 |
 | `src/images/` | `image-assets.ts` 纯函数：MIME/魔数约束、base64、命名/路径/引用解析与重写、链接分类、剪贴板/DOM 收集；`image-bridge.ts` 原生命令门面；`image-asset-controller.ts` 粘贴/拖放宿主与文档身份守卫 |
 | `src/ui/find-bar.ts` / `image-manager.tsx` | 静态集成的查找替换浮条（双模式高亮、快捷键隔离）；懒加载 shadcn 图片资源管理 React 岛 |
-| `src/lib/folder.ts` / `src/ui/folder-menu.tsx` | 同目录快速选择：纯视图模型（按平台语义匹配路径、活动/已打开/未保存状态、根目录/分隔符显示名）与懒加载 Radix DropdownMenu React 岛（请求序号丢弃陈旧响应、键盘焦点移交、加载/空/错误/未保存指引） |
+| `src/lib/folder.ts` / `src/ui/folder-menu.tsx` | 同目录清单、标签状态、文件名筛选、输入法与键盘导航。Radix 浮层按请求序号丢弃过期响应 |
+| `src/ui/focus-mode.ts` | 控制专注布局，按活动标签和滚动容器保留阅读位置 |
+| `src/export/` / `src/ui/pdf-dialog.tsx` | 导出快照、富文本剪贴板、离线 HTML、页面尺寸、打印样式和按需加载的 PDF 设置 |
 | `src/lib/platform.ts` | 桌面平台检测（Windows / macOS / Linux）、`PLATFORM`、`formatShortcut`（macOS 显示 `⌘/⌥/⇧` 与 `⇧⌘Z`，其他平台原样） |
 | `src/ui/lazy-dialogs.ts` | 缓存动态 `import('./dialogs')`；加载失败清除 Promise 以允许重试 |
 | `src/bridge.ts` | `desktop` 门面：Tauri 环境检测、类型化 `invoke`（含原生分析结果）、事件、原生对话框、错误文本归一 |
@@ -117,8 +121,9 @@ flowchart TB
 | `src/styles/tokens.css` | 三层主题：原始色板 + 每套主题完整语义令牌 |
 | `src/index.css` | Tailwind 4 与 shadcn 入口、层顺序、`@theme inline` 映射 |
 | `src/styles/{base,shell,editor,overlays,highlight}.css` | 基础、桌面壳层、编辑器排版、浮层与扩展高亮，仅消费语义令牌 |
-| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 插件、`CloseState`、注册 21 个命令（`commands.rs` 20 个 + `folder.rs` 1 个）、窗口事件 |
-| `src-tauri/src/commands.rs` | 20 个 `#[tauri::command]` 薄包装；所有文件/分析/恢复/资源操作经 `run_blocking` → `spawn_blocking` |
+| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 插件和 `CloseState`，注册 24 个命令与窗口事件 |
+| `src-tauri/src/commands.rs` | 21 个命令，文件、分析、恢复和资源操作通过 `run_blocking` 调度 |
+| `src-tauri/src/printing.rs` / `printing/` | 系统保存面板、打印接口、PDF 临时文件校验及输出文件的原子写入 |
 | `src-tauri/src/folder.rs` | 只读同目录 Markdown 列举命令 `list_folder_markdown_files`（`spawn_blocking`）：取父目录单层 `read_dir`，按 `md/markdown/mdown/mkd/txt` ASCII 忽略大小写过滤普通文件，跳过符号链接/junction 等非普通项，按 Unicode 小写 + 原名排序；不解码文件内容、不写入 |
 | `src-tauri/src/file_stamp.rs` / `path_lock.rs` / `noreplace.rs` | 原始字节 FNV-1a64 指纹与带预期检查的原子写；进程内按目标共享互斥锁注册表；平台原子无覆盖重命名（Linux `renameat2`、macOS `renamex_np`、Windows `MoveFileExW` 不带替换） |
 | `src-tauri/src/recovery.rs` | 应用数据 `recovery/<id>.json` 快照 CRUD、大小/ID 校验、损坏跳过、原子写与陈旧临时清理 |
@@ -139,7 +144,7 @@ flowchart TB
 
 ### 4.1 应用初始化
 
-`main.rs` 注册 `tauri_plugin_dialog::init()`、`CloseState::new()`、21 个命令（`commands.rs` 20 个 + `folder::list_folder_markdown_files`）与 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
+`main.rs` 注册 `tauri_plugin_dialog::init()`、`CloseState::new()`、`commands`、`folder`、`printing` 中的命令和 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
 
 ### 4.2 命令契约
 
@@ -151,6 +156,9 @@ flowchart TB
 | `analyze_source` | `{ source } → { stats:{words,chars}, headings:[{level,text,line,pos}], normalized }` | 一次拉取解析 + 围栏标题扫描 + 规范化，不构建 ProseMirror；`pos` 为规范化换行后的 UTF-16 行首偏移 |
 | `read_markdown_file` | `{ path } → { path, name, content, fingerprint, modifiedMs }` | 校验路径 → 词法绝对化 → 编码识别/严格解码 → NUL 拒绝 → 换行归一；中文错误区分缺失、目录、权限/占用、非法编码 |
 | `write_markdown_file` | `{ path, content } → 最终绝对路径` | 补扩展名/绝对化/目录检查/原子写，详见 4.4 |
+| `read_export_image` | `{ documentPath, relativePath } → string` | 检查文档目录内的相对路径、普通文件、大小、扩展名及栅格魔数，返回 data URL |
+| `export_html` | `{ name, documentPath, html } → boolean` | 系统保存面板选择目标，取消返回 false。按 UTF-8 写入独立 HTML |
+| `print_document` | `{ name, documentPath, options } → boolean` | name 为空值时调用系统打印，否则保存 PDF。options 提供毫米宽高、边距和页码开关，取消选择目标返回 false |
 | `list_folder_markdown_files` | `{ documentPath } → { directory, directoryName, files:[{path,name}] }` | `folder.rs`：相对路径按当前工作目录词法绝对化并折叠 `.`/`..`；取父目录单层 `read_dir`，仅保留扩展名为 `md/markdown/mdown/mkd/txt`（ASCII 忽略大小写）且 `file_type`/元数据均为普通文件的条目，符号链接、junction 等非普通项及单个读取失败条目跳过；按 Unicode 小写后原名升序；只读、不递归、不读取文件内容；输入为目录、空/NUL、根路径无父级或父目录不可读时返回中文错误 |
 | `open_external` | `{ url } → null` | `url_policy::validate_external_url` 后 `open::that_detached`；Windows 启用 `shellexecute-on-windows` 直接 `ShellExecuteExW`，不拼 shell |
 | `get_startup_file` | `() → string \| null` | 取 `argv[1..]` 第一个非选项候选，不在 Rust 校验存在性 |
@@ -259,7 +267,8 @@ flowchart TB
 
 - 表格工具条仅在 WYSIWYG 选区祖先含 `table` 时显示，经 rAF 合并选区/更新/滚动/resize；`nodeDOM` 找表格/`.tableWrapper` 定位，先隐藏测量再在下方/上方翻转、夹在编辑区与窗口边界；`mousedown` 阻止默认以保留选区；行/列仅一个时禁用删除。
 - 菜单数据声明在 `menus.ts`，`menubar.ts` 管打开/悬停切换/方向键/Home/End/Esc/外部点击/失焦/缩放关闭与焦点恢复。对话框用 shadcn Dialog，`ModalHost` 通过 `flushSync` 让 `isOpen/close` 对控制器同步；记录打开前焦点及菜单项被卸载时的最近稳定焦点，关闭时恢复，输入校验仍同步走 `normalizeLinkHref` / `normalizeImageSrc`。
-- 全局快捷键在 window 捕获阶段、`event.code` 布局无关；跳过输入法组合（`isComposing`/`keyCode 229`）、模态或菜单打开状态；`Ctrl/Cmd` 均可用；`Ctrl+P` 被阻止打开打印；源码 textarea 保留原生剪贴板/撤销；`Alt+Shift+5` 删除线仅富文本。React 菜单与 Toast 的键盘交互由 Radix/Sonner 提供并接入同一控制器。
+- 全局快捷键在 window 捕获阶段按 `event.code` 判断。组合输入、模态、下拉菜单及同目录搜索控件优先处理各自的按键。源码 textarea 保留原生剪贴板和撤销。`Ctrl/Cmd+P` 调用打印。
+- `Ctrl/Cmd+Shift+F` 切换 `FocusMode`。通过外壳类切换布局，保留编辑器实例、选区和大纲偏好。`Esc` 优先关闭对话框或查找栏，再退出专注。
 
 ### 6.6 查找替换：统一控制器、双模式投影
 
@@ -281,6 +290,14 @@ flowchart TB
 - 仅大小写改名不能直接 rename 到同一目录项的另一拼写：先生成 `.lullquill-keep-<pid>-<seq>-<nonce>.preserved` 专用中转并 no-replace 移动，再发布目标拼写；失败尽力无覆盖回滚。陈旧清理仅识别 `fs_ops` 严格三段数字 `.lullquill-<pid>-<seq>-<nonce>.tmp` 且超 10 分钟的普通写临时文件，旧中转/受保护文件不删。崩溃余留 `.preserved` 是唯一完整原稿，由用户按错误路径手动恢复；不会自动清空。
 - 前端 `image-assets.ts` 采用共享 token/扫描模型：内联扫描跳过反斜杠转义（不把 `` \` `` 当代码段）、把 code span/HTML 注释作为整体、解析含 code span `]` 的标签；块扫描识别 0–4 空格与 Tab 缩进代码、blockquote/列表容器内围栏及缩进内容；引用定义整行（含容器前缀与 title）不作为图片语法改写。`extractImageTokens`、`replaceImageReferencesInMarkdown`、`renameRichImageReferences` 与 `planImageReferenceRewrite` 共用解析与匹配口径。规范化 `assets/<name>` 比较键保留外部 URL/data/越界路径隔离；Windows/macOS 默认大小写不敏感，但仅当已有资源在磁盘上属于唯一大小写组才匹配变体（`existingAssetPaths` + `ImageReferenceMatchOptions`），Linux/显式敏感平台精确匹配，歧义组只改精确拼写。`classifyImageAssets` 将真实图片 token、引用定义、HTML img 等判为 referenced；对 raw Markdown 中任何保守提及（包括代码示例/注释/标题字面量）也至少标为 referenced，避免误清；rename 只修改真实图片语法，不碰代码示例/title。`unused` 集合只会包含文档完全未提及的资源。
 - 重命名管理器在调用 gateway **之前**用 plan 检查 `unresolved`（可能有未建模真实引用，如多行定义/普通下载链接/自动链接/srcset）与源码适配器：不安全则 inline 报错并取消，不改磁盘；仅未引用的改名可直接进行。后端改名成功后，宿主回调接收旧/新规范化路径与匹配选项，富文本单事务改精确节点（校验更新数量）或源码经可撤销 helper 更新；管理器等待回调并独立读取 live Markdown 复核，防止静默 no-op。回调失败/残留时若文档已完整迁移则保留新名并报告回调错误；部分迁移给出明确手动指导不强行回滚；仍是旧文档则调用后端把它改回旧名。回滚成功提示已恢复；回滚失败或跳过则列表对齐磁盘新名并明确告知“图片已改名”及需手动替换的旧/新相对路径。重命名与清理期间用同步 operationRef 阻止关闭按钮、Radix X、遮罩、Esc 与刷新，`aliveRef` 只防卸载后 setState，不再跳过回调；批次完成/反馈后才解锁。清理 UI 仅提交未引用选择，后端 `trash_image_assets` 仍独立校验并尽力回滚，不覆盖新出现同名文件。
+
+### 6.9 导出、打印与复制
+
+- `outputDocument` 在第一次异步操作之前捕获路径、标题和编辑内容。富文本直接序列化 ProseMirror 片段，源码先用编辑器 schema 解析。复制优先使用选区，打印与导出使用全文。操作期间的编辑与切换标签由正常工作区流程处理。
+- 快照在独立 DOM 中保留原始图片路径。同一张相对路径图片按文档目录读取一次。对无法嵌入的图片使用替代文字。`safeArticle` 按标签和属性白名单重建快照。离线 HTML 内嵌样式和 CSP，剪贴板在用户手势中提交 HTML 与纯文本两种格式。
+- `printArticle` 在屏幕外预排版，等待图片和字体就绪后调用打印。打印媒体样式仅展示 `#print-document`，完成或异常后清理快照和动态页规则。浏览器预览及 Windows 普通打印使用 `window.print()`。
+- Windows 用 WebView2 `PrintToPdf`。macOS 11+ 通过 `WKWebView` 的异步 `NSPrintOperation` 打印，页码与系统页眉联动。Linux 用 WebKitGTK `PrintOperation`，导出时限定 GTK 文件打印后端。后两者也负责系统打印面板。
+- Rust 端保管系统保存面板返回的路径。PDF 先写入独立临时目录，检查文件头和结束标记后再写入目标。PDF 与 HTML 共用同目录临时文件和原子发布逻辑。创建时拒绝覆盖竞态目标，替换前在路径锁内复核确认时的文件指纹。
 
 ## 7. 主题令牌与组件系统
 

@@ -15,6 +15,7 @@ mod folder;
 mod fs_ops;
 mod noreplace;
 mod path_lock;
+mod printing;
 mod recovery;
 mod startup;
 mod url_policy;
@@ -47,6 +48,9 @@ fn main() {
             // 外部修改检测与带校验保存
             commands::file_stamp,
             commands::write_markdown_file_checked,
+            printing::print_document,
+            printing::export_html,
+            commands::read_export_image,
             // 图片资源管理
             commands::save_image_asset,
             commands::import_image_asset_file,

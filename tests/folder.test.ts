@@ -3,6 +3,7 @@ import type { FolderListing, FolderMarkdownFile } from '../src/bridge';
 import {
   FOLDER_FALLBACK_LABEL,
   buildFolderView,
+  filterFolderEntries,
   folderLabel,
   folderNameFromPath,
   type FolderEntryView,
@@ -31,6 +32,32 @@ const windowsListing: FolderListing = {
     { path: 'C:\\Notes\\Sub\\todo.txt', name: 'todo.txt' },
   ],
 };
+
+describe('filterFolderEntries', () => {
+  const { entries } = buildFolderView(windowsListing, [
+    tab({ id: 'guide', path: 'C:/Notes/Sub/Guide.md', title: '上手指南', isDirty: true }),
+  ], 'guide', 'windows');
+
+  it('matches only file names, preserving native order and live tab state', () => {
+    expect(filterFolderEntries(entries, '  ')).toBe(entries);
+    const markdown = filterFolderEntries(entries, ' .Md ');
+    expect(markdown.map(entry => entry.name)).toEqual(['Guide.md', '周报 2026.MD']);
+    expect(markdown[0]).toBe(entries[0]);
+    expect(markdown[0]).toMatchObject({ isActive: true, isDirty: true });
+    expect(filterFolderEntries(entries, '报 20')).toEqual([entries[1]]);
+    expect(filterFolderEntries(entries, 'TODO')).toEqual([entries[2]]);
+    expect(filterFolderEntries(entries, '上手指南')).toEqual([]);
+    expect(filterFolderEntries(entries, 'Notes')).toEqual([]);
+    expect(filterFolderEntries(entries, '.*')).toEqual([]);
+    expect(entries).toHaveLength(3);
+  });
+
+  it('matches literal punctuation and canonically equivalent Unicode without rewriting the file name', () => {
+    const entry = { ...entries[0], name: '[Cafe\u0301].md' };
+    expect(filterFolderEntries([entry], '[CAFÉ]')).toEqual([entry]);
+    expect(entry.name).toBe('[Cafe\u0301].md');
+  });
+});
 
 describe('buildFolderView: open and active state', () => {
   it('marks a clean open tab that is active and leaves closed files plain', () => {

@@ -1,0 +1,82 @@
+/* WebKit can paginate a display:none snapshot before painting its content
+   on the first print. Lay it out off-screen so fonts and images are ready. */
+@media screen {
+  #print-document {
+    position: fixed;
+    left: -150vw;
+    top: 0;
+    width: 100vw;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+@media print {
+  html.is-printing,
+  html.is-printing body {
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    color-scheme: light;
+    background: white;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  html.is-printing body > :not(#print-document) {
+    display: none !important;
+  }
+
+  #print-document {
+    display: block;
+    font-size: 10.5pt;
+    line-height: 1.75;
+    orphans: 2;
+    widows: 2;
+    --lq-code-font-family: Menlo, Consolas, 'STHeiti', monospace;
+  }
+
+  /* On macOS the system UI font can map copied characters to CJK radicals. */
+  #print-document[data-theme='github-light'] {
+    --lq-editor-font-family: Arial, 'STHeiti', 'Microsoft YaHei', sans-serif;
+  }
+
+  #print-document[data-theme='paper'] {
+    --lq-editor-font-family: Georgia, 'STHeiti', 'Noto Serif CJK SC', serif;
+    background: var(--lq-canvas);
+    padding: 1em;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+
+  #print-document :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+  }
+
+  #print-document :is(tr, pre, blockquote, img) {
+    break-inside: avoid;
+  }
+
+  #print-document pre,
+  #print-document pre code {
+    position: static;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  #print-document :is(th, td) {
+    position: static;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  #print-document img {
+    max-height: var(--print-image-height);
+  }
+
+  #print-document > :last-child {
+    margin-bottom: 0;
+  }
+}

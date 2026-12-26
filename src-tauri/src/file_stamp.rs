@@ -132,7 +132,7 @@ fn normalize_lock_key(path: &Path) -> PathBuf {
 ///   使用同一把锁；
 /// - 目标尚不存在：规范化其父目录后拼上文件名，同一目录下的同一新文件名使用同一把锁；
 /// - 极端情况下无法规范化父目录则退回词法绝对路径（仍会做平台大小写归一化）。
-fn target_lock_key(absolute: &Path) -> PathBuf {
+pub(crate) fn target_lock_key(absolute: &Path) -> PathBuf {
     if let Ok(canonical) = fs::canonicalize(absolute) {
         return normalize_lock_key(&canonical);
     }

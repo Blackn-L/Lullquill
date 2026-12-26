@@ -1250,6 +1250,93 @@ describe('ImageAssetController drag-and-drop', () => {
     ]);
   });
 
+  it('opens only native document paths, in drop order, without a saved document or editor', async () => {
+    const fixture = createHost();
+    fixture.state.docPath = null;
+    fixture.state.editor = null;
+    const open = vi.fn(async (_paths: string[]) => {});
+    const controller = track(new ImageAssetController({ ...fixture.host, openDroppedDocuments: open }));
+    await controller.importNativePaths([
+      '/notes/周报 一.MD', '/notes/./周报 一.MD', '/notes/周报 一.MD',
+      'C:\\notes\\two.markdown', '/notes/three.MDOWN', '/notes/four.mKd', '/notes/five.TXT',
+      '/notes/file.pdf', '/notes/file.md.exe', '/notes/.md', '/notes/dir.md/', '/notes/\0bad.md',
+      'https://example.com/web.md', 'file:///notes/local.txt', 'fake.md', '',
+    ]);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith([
+      '/notes/周报 一.MD', 'C:\\notes\\two.markdown', '/notes/three.MDOWN', '/notes/four.mKd', '/notes/five.TXT',
+    ]);
+    expect(fixture.state.toasts).toEqual([]);
+    expect(fixture.fakeEditor.calls).toEqual([]);
+  });
+
+  it('opens documents from a mixed drop without importing images into either tab', async () => {
+    const fixture = createHost();
+    const { gateway, calls } = createFakeGateway();
+    const open = vi.fn(async (paths: string[]) => {
+      fixture.state.docPath = paths[0];
+    });
+    const host = { ...fixture.host, openDroppedDocuments: open };
+    const controller = track(new ImageAssetController(host, { gateway }));
+    await controller.importNativePaths(['/pic.png', '/first.md', '/pic.png', '/second.txt', '/other.jpg']);
+    expect(open.mock.calls).toEqual([[['/first.md', '/second.txt']]]);
+    expect(calls.importFile).toEqual([]);
+    expect(fixture.fakeEditor.calls).toEqual([]);
+    expect(fixture.state.toasts).toEqual([{ message: expect.stringContaining('单独拖入'), kind: 'info' }]);
+
+    await controller.importNativePaths(['/pic.png', '/pic.png']);
+    expect(calls.importFile).toEqual([{ documentPath: '/first.md', sourcePath: '/pic.png' }]);
+    expect(fixture.fakeEditor.images).toEqual([{ src: 'assets/pic.png', alt: 'pic' }]);
+  });
+
+  it('serializes native drops, rechecks the modal guard and recovers from an open failure', async () => {
+    const fixture = createHost();
+    const gate = createDeferred();
+    let blocked = false;
+    const open = vi.fn(async (paths: string[]) => {
+      if (paths[0] === '/slow.md') await gate.promise;
+      if (paths[0] === '/bad.md') throw new Error('文件不可读');
+    });
+    const controller = track(new ImageAssetController({
+      ...fixture.host,
+      openDroppedDocuments: open,
+      isInteractionBlocked: () => blocked,
+    }));
+    void controller.importNativePaths(['/slow.md']);
+    void controller.importNativePaths(['/queued.md', '/queued.png']);
+    await flushMicrotasks();
+    expect(open).toHaveBeenCalledTimes(1);
+    blocked = true;
+    gate.resolve();
+    await controller.whenIdle();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(fixture.state.toasts).toEqual([]);
+
+    blocked = false;
+    await controller.importNativePaths(['/bad.md']);
+    await controller.importNativePaths(['/next.md']);
+    expect(fixture.state.toasts).toEqual([{ message: '打开失败：文件不可读', kind: 'error' }]);
+    expect(open).toHaveBeenLastCalledWith(['/next.md']);
+    expect(controller.isImporting).toBe(false);
+  });
+
+  it('prevents DOM fallback navigation without treating a DOM file name as a native path', async () => {
+    const fixture = createHost();
+    const open = vi.fn(async (_paths: string[]) => {});
+    const { gateway, calls } = createFakeGateway();
+    const host = { ...fixture.host, openDroppedDocuments: open };
+    const controller = track(new ImageAssetController(host, { gateway, enableNativeDrop: false }));
+    const drop = dispatchDrag(fixture.editorDom, 'drop', {
+      types: ['Files'],
+      files: [makeFile('paper.md', '# Draft', 'text/markdown'), makeFile('pic.png')],
+    });
+    await controller.whenIdle();
+    expect(drop.defaultPrevented).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+    expect(calls.save).toEqual([]);
+    expect(fixture.state.toasts).toEqual([{ message: expect.stringContaining('桌面版'), kind: 'info' }]);
+  });
+
   it('reports native import failures and unsaved native drops', async () => {
     const fixture = createHost();
     const { gateway, calls } = createFakeGateway({
@@ -1297,6 +1384,8 @@ describe('ImageAssetController drag-and-drop', () => {
 
   it('wires Tauri native drag-drop, imports only native events and unlistens on dispose', async () => {
     const fixture = createHost();
+    const open = vi.fn(async (_paths: string[]) => {});
+    fixture.host.openDroppedDocuments = open;
     const { gateway, calls } = createFakeGateway();
     webviewMock.handler = null;
     webviewMock.attachError = null;
@@ -1319,13 +1408,16 @@ describe('ImageAssetController drag-and-drop', () => {
       });
       expect(domDrop.defaultPrevented).toBe(false);
 
+      emitWebviewEvent({ type: 'enter', paths: ['/enter.md'], position: { x: 0, y: 0 } });
       emitWebviewEvent({ type: 'over', position: { x: 0, y: 0 } });
+      emitWebviewEvent({ type: 'drop', paths: ['/native.md'], position: { x: 0, y: 0 } });
       emitWebviewEvent({
         type: 'drop',
-        paths: ['C:\\pics\\native.png', 'C:\\notes\\skip.txt'],
+        paths: ['C:\\pics\\native.png', 'C:\\notes\\skip.pdf'],
         position: { x: 0, y: 0 },
       });
       await controller.whenIdle();
+      expect(open.mock.calls).toEqual([[['/native.md']]]);
       expect(calls.save).toHaveLength(0);
       expect(calls.importFile).toEqual([
         { documentPath: 'C:\\docs\\note.md', sourcePath: 'C:\\pics\\native.png' },
@@ -1336,8 +1428,10 @@ describe('ImageAssetController drag-and-drop', () => {
       expect(webviewMock.unlistenCalls).toBe(1);
       expect(controller.isNativeDragDropActive).toBe(false);
       emitWebviewEvent({ type: 'drop', paths: ['C:\\pics\\after.png'], position: { x: 0, y: 0 } });
+      emitWebviewEvent({ type: 'drop', paths: ['/after.md'], position: { x: 0, y: 0 } });
       await controller.whenIdle();
       expect(calls.importFile).toHaveLength(1);
+      expect(open).toHaveBeenCalledTimes(1);
     } finally {
       if (original) {
         Object.defineProperty(window, '__TAURI_INTERNALS__', original);
@@ -2618,7 +2712,8 @@ describe('ImageAssetController interaction guard (#7)', () => {
   it('ignores Tauri native drops while a modal is open and imports normally after it closes', async () => {
     const fixture = createHost();
     let blocked = true;
-    const host: ImageAssetHost = { ...fixture.host, isInteractionBlocked: () => blocked };
+    const open = vi.fn(async (_paths: string[]) => {});
+    const host: ImageAssetHost = { ...fixture.host, isInteractionBlocked: () => blocked, openDroppedDocuments: open };
     const { gateway, calls } = createFakeGateway();
     webviewMock.handler = null;
     webviewMock.attachError = null;
@@ -2633,8 +2728,10 @@ describe('ImageAssetController interaction guard (#7)', () => {
 
       // Modal open: native drop is ignored without toast, gateway call or editor access.
       emitWebviewEvent({ type: 'drop', paths: ['C:\\pics\\blocked.png'], position: { x: 0, y: 0 } });
+      emitWebviewEvent({ type: 'drop', paths: ['/blocked.md', '/pic.png'], position: { x: 0, y: 0 } });
       await settleUi();
       await controller.whenIdle();
+      expect(open).not.toHaveBeenCalled();
       expect(calls.importFile).toHaveLength(0);
       expect(calls.save).toHaveLength(0);
       expect(fixture.fakeEditor.images).toEqual([]);

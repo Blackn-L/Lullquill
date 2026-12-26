@@ -4,13 +4,16 @@ import type { EventCallback, EventTarget } from '@tauri-apps/api/event';
 import type { OpenDialogOptions, SaveDialogOptions } from '@tauri-apps/plugin-dialog';
 import type {
   CheckedWriteArgs, CheckedWriteResult, FileStamp, FolderListing, MarkdownFile,
-  NativeSourceAnalysis, NativeTextStats, RecoverySnapshot,
+  NativeSourceAnalysis, NativeTextStats, PrintLayout, RecoverySnapshot,
 } from '../../src/bridge.ts';
 
 type EmptyArgs = Record<string, never>;
 export interface CommandArgs {
   get_startup_file: EmptyArgs;
   read_markdown_file: { path: string };
+  read_export_image: { documentPath: string; relativePath: string };
+  export_html: { name: string; documentPath: string | null; html: string };
+  print_document: { name: string | null; documentPath: string | null; options: PrintLayout };
   write_markdown_file: { path: string; content: string };
   file_stamp: { path: string };
   save_recovery_snapshot: { snapshot: RecoverySnapshot };
@@ -35,7 +38,7 @@ export interface CommandArgs {
 type Command = keyof CommandArgs;
 export type NativeRequest = { [K in Command]: [cmd: K, args: CommandArgs[K]] }[Command];
 type NativeCall = { [K in Command]: { cmd: K; args: CommandArgs[K] } }[Command];
-export type NativeResponse = string | number | null | MarkdownFile | FileStamp | CheckedWriteResult
+export type NativeResponse = string | number | boolean | null | MarkdownFile | FileStamp | CheckedWriteResult
   | RecoverySnapshot[] | FolderListing | NativeSourceAnalysis | NativeTextStats;
 
 export function nativeDeferred<T = void>() {
@@ -192,6 +195,11 @@ export class NativeDesktop {
       }
       case 'write_markdown_file':
         throw new Error('legacy unchecked write must not be used for saves');
+      case 'read_export_image':
+        return this.files.get(args.relativePath) ?? null;
+      case 'export_html':
+      case 'print_document':
+        return true;
       case 'file_stamp':
         return this.stamp(args.path);
       case 'save_recovery_snapshot':

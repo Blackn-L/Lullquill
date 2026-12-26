@@ -13,7 +13,7 @@ await section('find-replace-rich', async () => {
   await openMenu('编辑');
   const editIds = await page.locator('.menu-panel [data-menu-item]').evaluateAll(items => items.map(item => item.dataset.menuItem));
   check(
-    JSON.stringify(editIds) === JSON.stringify(['edit.undo', 'edit.redo', 'edit.find', 'edit.replace', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectAll']),
+    JSON.stringify(editIds) === JSON.stringify(['edit.undo', 'edit.redo', 'edit.find', 'edit.replace', 'edit.cut', 'edit.copy', 'edit.copyRich', 'edit.paste', 'edit.selectAll']),
     'Edit menu keeps existing items and places 查找…/替换… after undo/redo',
     JSON.stringify(editIds),
   );

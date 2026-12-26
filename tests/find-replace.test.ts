@@ -1924,6 +1924,10 @@ describe('FindReplaceController keyboard isolation', () => {
       expect(outline.defaultPrevented).toBe(false);
       expect(captured).toEqual(['l']);
       captured.length = 0;
+      const focusMode = press(query, 'f', { ctrlKey: true, shiftKey: true, code: 'KeyF' });
+      expect(focusMode.defaultPrevented).toBe(false);
+      expect(captured).toEqual(['f']);
+      captured.length = 0;
       const plainL = press(query, 'l', { ctrlKey: true, code: 'KeyL' });
       expect(plainL.defaultPrevented).toBe(true);
       expect(captured).toEqual([]);
@@ -1943,7 +1947,6 @@ describe('FindReplaceController keyboard isolation', () => {
         ['o', 'KeyO'],
         ['n', 'KeyN'],
         ['p', 'KeyP'],
-        ['f', 'KeyF'],
         ['h', 'KeyH'],
       ] as const) {
         const shifted = press(query, key, { ctrlKey: true, shiftKey: true, code });

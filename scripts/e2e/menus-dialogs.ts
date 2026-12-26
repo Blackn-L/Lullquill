@@ -16,7 +16,7 @@ await section('menus-and-dialogs', async () => {
   await sleep(120);
   eq(await fileBtn.getAttribute('aria-expanded'), 'true', 'menu button expanded on click');
   eq(await page.locator('.menu-panel[role="menu"]').count(), 1, 'one role=menu panel');
-  eq(await page.locator('.menu-panel [role="menuitem"], .menu-panel [role="menuitemcheckbox"]').count(), 6, 'file menu item count');
+  eq(await page.locator('.menu-panel [role="menuitem"], .menu-panel [role="menuitemcheckbox"]').count(), 9, 'file menu item count');
   const firstFocused = await page.evaluate(() => document.activeElement?.getAttribute('data-menu-item'));
   eq(firstFocused, 'file.new', 'opening menu focuses first item');
   await page.screenshot({ path: path.join(shots, '20-menu-file-1180.png') });

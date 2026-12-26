@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MenuBar, type MenuItemState } from '../src/ui/menubar';
-import { MENUS, type MenuItemDef } from '../src/ui/menus';
+import { MENUS, SHORTCUT_GROUPS, type MenuItemDef } from '../src/ui/menus';
+import { formatShortcut } from '../src/lib/platform';
 
 /**
  * Real-instance DOM tests for the imperative menubar (D4): clicking a button
@@ -80,6 +81,34 @@ describe('MenuBar pointer and keyboard interaction', () => {
     container.remove();
     document.querySelectorAll('.menu-panel').forEach(element => element.remove());
     document.body.focus();
+  });
+
+  it.each([
+    ['file', 'file.exportPdf', '导出 PDF…', ''],
+    ['file', 'file.exportHtml', '导出 HTML…', ''],
+    ['file', 'file.print', '打印…', 'Ctrl+P'],
+    ['edit', 'edit.copyRich', '复制为富文本', ''],
+    ['view', 'view.focus', '专注写作', 'Ctrl+Shift+F'],
+  ])('exposes %s → %s as a direct action even in source mode', (menu, id, label, shortcut) => {
+    const menubar = mount(item => ({ disabled: Boolean(item.richOnly), checked: item.id === 'view.focus' }));
+    press(button(menu));
+    const item = panel()!.querySelector<HTMLButtonElement>(`[data-menu-item="${id}"]`)!;
+    expect(item.querySelector('.menu-item__label')?.textContent).toBe(label);
+    expect(item.querySelector('.menu-item__shortcut')?.textContent).toBe(formatShortcut(shortcut));
+    if (id === 'view.focus') {
+      expect(item.getAttribute('role')).toBe('menuitemcheckbox');
+      expect(item.getAttribute('aria-checked')).toBe('true');
+    }
+    press(item);
+    expect(actions).toEqual([id]);
+    expect(menubar.isOpen).toBe(false);
+  });
+
+  it('lists print, focus mode and its Escape exit in the shortcut reference', () => {
+    const shortcuts = SHORTCUT_GROUPS.flatMap(group => group.items);
+    expect(shortcuts).toContainEqual({ label: '打印', keys: 'Ctrl+P' });
+    expect(shortcuts).toContainEqual({ label: '切换专注写作', keys: 'Ctrl+Shift+F' });
+    expect(shortcuts).toContainEqual({ label: '退出专注写作', keys: 'Esc' });
   });
 
   it('keeps Edit open and focused when clicked after hover-switching from File', () => {

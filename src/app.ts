@@ -8,6 +8,7 @@ import {
 import { EditorSession, type DocumentState } from './editor/editor-session';
 import { insertMarkdownFromClipboard } from './editor/paste';
 import { replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
+import { outputDocument, type OutputCommand } from './export/output';
 import { ImageAssetController } from './images/image-asset-controller';
 import {
   renameRichImageReferences,
@@ -55,6 +56,7 @@ import {
   type WorkspaceTab,
 } from './lib/workspace';
 import { FindReplaceController } from './ui/find-bar';
+import { FocusMode } from './ui/focus-mode';
 import type { FolderOpenResult } from './ui/folder-menu';
 import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar } from './ui/menubar';
@@ -144,6 +146,8 @@ function needsRichSourceStats(source: string): boolean {
 export class LullquillApp {
   private readonly modalHost: ModalHost;
   private readonly menuBar: MenuBar;
+  private readonly focusMode: FocusMode;
+  private outputBusy = false;
 
   private readonly shell: HTMLElement;
   private readonly titlebar: HTMLElement;
@@ -308,6 +312,16 @@ export class LullquillApp {
         this.recordSelection();
       },
     });
+    this.focusMode = new FocusMode({
+      shell: this.shell,
+      titlebar: this.titlebar,
+      editorPane: this.editorPane,
+      sourceEditor: this.sourceEditor,
+      getEditor: () => this.editor,
+      getTabId: () => this.activeTabId,
+      onChange: () => this.scheduleToolbarUpdate(),
+    });
+    this.disposers.push(() => this.focusMode.dispose());
     this.files = new FileSessionController(this.workspace, {
       closing: () => this.close.active,
       monitorBlocked: tab => this.close.active || this.modalHost.isOpen ||
@@ -383,6 +397,7 @@ export class LullquillApp {
     // Image paste/drop saves next to the active document's path and inserts
     // through the real editor (WYSIWYG) or textarea input pipeline (source).
     this.imageAssets = new ImageAssetController({
+      openDroppedDocuments: paths => this.openDroppedDocuments(paths),
       getDocumentPath: () => this.workspace.active?.path ?? null,
       getDocumentId: () => this.activeTabId,
       // modalHost is assigned later in the constructor; these callbacks are
@@ -470,6 +485,24 @@ export class LullquillApp {
 
   /** Stable props handed to the lazy island; its fetch effect keys on the document path only. */
   private readonly requestFolderListing = (documentPath: string) => desktop.listFolderMarkdownFiles(documentPath);
+
+  /** A slower drop must yield to a newer selection, edit, or folder pick. */
+  private async openDroppedDocuments(paths: string[]): Promise<void> {
+    const request = ++this.folderOpenSeq;
+    for (const path of paths) {
+      const blocked = () => this.close.active || this.modalHost.isOpen || request !== this.folderOpenSeq;
+      if (blocked()) return;
+      const epoch = this.workspace.activeEpoch;
+      const revision = this.state.revision;
+      const current = () => !blocked() && this.workspace.activeEpoch === epoch && this.state.revision === revision;
+      const opened = await this.files.open(path, { shouldCommit: current });
+      if (opened) {
+        if (this.workspace.findByPath(path) !== this.workspace.active) return;
+      } else if (!current()) {
+        return;
+      }
+    }
+  }
 
   private readonly openFolderEntry = (path: string): FolderOpenResult => {
     const requestId = (this.folderOpenSeq += 1);
@@ -2341,7 +2374,7 @@ export class LullquillApp {
   }
 
   private dismissOverlayOutline(): void {
-    if (this.state.outlineOpen && getComputedStyle(this.outlineEl).position === 'absolute') {
+    if (!this.focusMode.active && this.state.outlineOpen && getComputedStyle(this.outlineEl).position === 'absolute') {
       this.setOutlineOpen(false);
     }
   }
@@ -2847,10 +2880,17 @@ export class LullquillApp {
     if (id === 'view.source') {
       return { disabled: false, checked: this.mode === 'source' };
     }
+    if (id === 'view.focus') {
+      return { disabled: false, checked: this.focusMode.active };
+    }
     return { disabled: false };
   }
 
   private async handleMenuAction(id: string): Promise<void> {
+    if (id === 'file.exportPdf' || id === 'file.exportHtml' || id === 'file.print' || id === 'edit.copyRich') {
+      await this.runOutput(id);
+      return;
+    }
     if (id.startsWith('edit.')) {
       await this.handleEditAction(id.slice(5));
       return;
@@ -2874,6 +2914,8 @@ export class LullquillApp {
         this.setOutlineOpen(!this.state.outlineOpen, true);
       } else if (id === 'view.source') {
         this.toggleSourceMode();
+      } else if (id === 'view.focus') {
+        this.focusMode.toggle();
       }
       return;
     }
@@ -2915,6 +2957,26 @@ export class LullquillApp {
       return;
     }
     await this.handleRichAction(id);
+  }
+
+  private async runOutput(command: OutputCommand): Promise<void> {
+    const editor = this.editor;
+    if (!editor || this.close.active || this.modalHost.isOpen || this.outputBusy) return;
+    this.outputBusy = true;
+    try {
+      await outputDocument(command, {
+        editor,
+        source: this.mode === 'source' ? this.sourceEditor : null,
+        path: this.state.path,
+        title: this.state.title,
+        host: this.modalHost,
+        canShowDialog: () => !this.close.active && !this.modalHost.isOpen && this.editor === editor,
+      });
+    } catch (error) {
+      this.toast(toErrorMessage(error), 'error');
+    } finally {
+      this.outputBusy = false;
+    }
   }
 
   private async handleRichAction(id: string): Promise<void> {
@@ -3436,6 +3498,13 @@ export class LullquillApp {
     if (this.modalHost.isOpen || this.menuBar.isOpen) {
       return;
     }
+    if (event.target instanceof Element && event.target.closest('.folder-menu')) return;
+    if (event.key === 'Escape' && this.focusMode.active && !this.findReplace.containsEventTarget(event.target)) {
+      event.preventDefault();
+      if (this.findReplace.isOpen) this.findReplace.close(false);
+      else this.focusMode.exit();
+      return;
+    }
 
     const ctrl = event.ctrlKey || event.metaKey;
     const shift = event.shiftKey;
@@ -3473,9 +3542,15 @@ export class LullquillApp {
       return;
     }
 
-    // Ctrl+P is never allowed to open a print dialog in the editor shell.
+    if (code === 'KeyF' && shift) {
+      event.preventDefault();
+      this.focusMode.toggle();
+      return;
+    }
+
     if (code === 'KeyP' && !shift) {
       event.preventDefault();
+      void this.runOutput('file.print');
       return;
     }
 
@@ -3502,7 +3577,7 @@ export class LullquillApp {
     }
     if (code === 'KeyL' && shift) {
       event.preventDefault();
-      this.setOutlineOpen(!this.state.outlineOpen, true);
+      if (!this.focusMode.active) this.setOutlineOpen(!this.state.outlineOpen, true);
       return;
     }
     if (code === 'KeyS') {

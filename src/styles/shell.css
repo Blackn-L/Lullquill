@@ -195,6 +195,44 @@
   color: var(--lq-window-close-fg);
 }
 
+/* Keep the draggable caption, document title and window controls. The find
+   host still owns its auto-sized row between the caption and workspace. */
+.app-shell.is-focus-mode {
+  grid-template-rows: var(--lq-titlebar-h) auto minmax(0, 1fr);
+}
+
+.is-focus-mode .titlebar__brand,
+.is-focus-mode .titlebar__outline-toggle,
+.is-focus-mode .workspace-tabs,
+.is-focus-mode .statusbar,
+.is-focus-mode .outline {
+  display: none;
+}
+
+.titlebar__focus-exit {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  margin-left: 8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--lq-text-muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.titlebar__focus-exit:hover,
+.titlebar__focus-exit:focus-visible {
+  background: var(--lq-surface-hover);
+  color: var(--lq-text);
+}
+
+.titlebar__focus-exit:focus-visible {
+  outline-offset: -2px;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Workspace + outline sidebar                                                */
 /* -------------------------------------------------------------------------- */
@@ -903,7 +941,8 @@
 /* -------------------------------------------------------------------------- */
 
 /* Include the native macOS traffic lights in the left track's minimum size. */
-.app-shell[data-platform='macos'] .titlebar__brand {
+.app-shell[data-platform='macos'] .titlebar__brand,
+.app-shell[data-platform='macos'] .titlebar__focus-exit {
   margin-left: 78px;
 }
 
@@ -929,6 +968,10 @@
   .menubar__button {
     height: 44px;
     padding: 0 12px;
+  }
+
+  .titlebar__focus-exit {
+    height: 44px;
   }
 
   .titlebar__outline-toggle {

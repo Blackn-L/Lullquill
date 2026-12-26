@@ -1,6 +1,6 @@
 import { createRoot, type Root } from 'react-dom/client';
-import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FileText, Folder, LoaderCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { Check, ChevronDown, FileText, Folder, LoaderCircle, Search } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,6 +11,7 @@ import {
 import { toErrorMessage, type FolderListing } from '@/bridge';
 import {
   buildFolderView,
+  filterFolderEntries,
   folderLabel,
   folderNameFromPath,
   type FolderTabLike,
@@ -55,12 +56,16 @@ function FolderMenu(props: FolderMenuProps) {
 
   const [open, setOpen] = useState(false);
   const [load, setLoad] = useState<FolderLoadState>({ status: 'idle' });
+  const [query, setQuery] = useState('');
   const requestSeq = useRef(0);
   const listFolderRef = useRef<FolderListLoader>(props.listFolder);
   listFolderRef.current = props.listFolder;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const openedByKeyboardRef = useRef(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+  const composingRef = useRef(false);
+  const focusFirstRowRef = useRef(false);
   const focusEditorRef = useRef(props.onFocusEditor);
   focusEditorRef.current = props.onFocusEditor;
   // A pending open normally lets mountTab focus the new editor. Only repair
@@ -88,9 +93,11 @@ function FolderMenu(props: FolderMenuProps) {
   // switching documents never flashes the previous folder's rows.
   useEffect(() => {
     const requestId = (requestSeq.current += 1);
+    composingRef.current = false;
     if (!open || !savedPath) {
       return;
     }
+    setQuery('');
     setLoad({ status: 'loading', path: savedPath });
     let request: Promise<FolderListing>;
     try {
@@ -155,17 +162,17 @@ function FolderMenu(props: FolderMenuProps) {
     ? `同目录文档：${folderName}（点击查看同一文件夹里的 Markdown 文件）`
     : '同目录文档：保存当前文档后，可在这里快速切换到同一文件夹中的 Markdown 文件';
 
-  const view = readyListing ? buildFolderView(readyListing, tabs, activeTabId) : null;
+  const view = useMemo(
+    () => readyListing ? buildFolderView(readyListing, tabs, activeTabId) : null,
+    [readyListing, tabs, activeTabId],
+  );
   const entryCount = view?.entries.length ?? 0;
-  const popupRole = entryCount > 0 ? 'menu' : 'dialog';
+  const entries = filterFolderEntries(view?.entries ?? [], query);
 
-  // Radix moves focus into the menu as it opens; while the async listing is
-  // still loading there are no rows yet, so keyboard openings land on the menu
-  // container. Once rows arrive, hand focus to the first row so the shared
-  // Radix focus ring is visible immediately. Pointer openings keep the native
-  // pointer behaviour (nothing highlighted until hover/arrow navigation).
+  // ArrowDown on the trigger keeps its direct route to the first file.
+  // Other openings let users type even while the directory is loading.
   useEffect(() => {
-    if (!open || entryCount === 0 || !openedByKeyboardRef.current) {
+    if (!open || entryCount === 0) {
       return;
     }
     const content = contentRef.current;
@@ -174,13 +181,41 @@ function FolderMenu(props: FolderMenuProps) {
     }
     const active = document.activeElement;
     if (active === content || active === document.body || active === null) {
-      const firstRow = content.querySelector<HTMLElement>('[role="menuitem"]');
-      if (firstRow) {
-        openedByKeyboardRef.current = false;
-        firstRow.focus({ preventScroll: true });
-      }
+      const target = focusFirstRowRef.current
+        ? resultsRef.current?.firstElementChild
+        : searchRef.current;
+      if (target instanceof HTMLElement) target.focus({ preventScroll: true });
     }
   }, [open, entryCount]);
+
+  const updateSearch = (value: string) => {
+    setQuery(value);
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
+  };
+
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Keep typing (including spaces) and IME candidate selection out of
+    // Radix's typeahead and roving focus handlers.
+    event.stopPropagation();
+    const { key, nativeEvent } = event;
+    if (composingRef.current || nativeEvent.isComposing || nativeEvent.keyCode === 229) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (key !== 'Enter' && key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Tab') return;
+
+    event.preventDefault();
+    const results = resultsRef.current;
+    const fromEnd = key === 'ArrowUp' || (key === 'Tab' && event.shiftKey);
+    const row = fromEnd ? results?.lastElementChild : results?.firstElementChild;
+    if (!(row instanceof HTMLElement)) return;
+    if (key === 'Enter') row.click();
+    else row.focus();
+  };
+
+  // Radix normally focuses each item on hover and the menu on pointer leave.
+  // Neither should interrupt typing or a composition in the search field.
+  const keepSearchFocus = (event: PointerEvent<HTMLDivElement>) => {
+    if (document.activeElement === searchRef.current) event.preventDefault();
+  };
 
   const directoryPath = readyListing && typeof readyListing.directory === 'string' ? readyListing.directory : '';
   const displayName = readyListing
@@ -197,16 +232,14 @@ function FolderMenu(props: FolderMenuProps) {
           type="button"
           id="folder-menu-trigger"
           className="folder-trigger"
-          aria-haspopup={popupRole}
+          aria-haspopup="dialog"
           aria-label={triggerAriaLabel}
           title={triggerTitle}
           onPointerDown={() => {
-            openedByKeyboardRef.current = false;
+            focusFirstRowRef.current = false;
           }}
           onKeyDown={event => {
-            if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-              openedByKeyboardRef.current = true;
-            }
+            focusFirstRowRef.current = event.key === 'ArrowDown';
           }}
         >
           <Folder className="folder-trigger__icon" size={15} strokeWidth={1.8} aria-hidden="true" />
@@ -216,9 +249,11 @@ function FolderMenu(props: FolderMenuProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         ref={contentRef}
-        role={popupRole}
-        aria-orientation={popupRole === 'menu' ? 'vertical' : undefined}
-        aria-describedby={popupRole === 'dialog' ? 'folder-message' : undefined}
+        role="dialog"
+        aria-modal="true"
+        aria-orientation={undefined}
+        aria-labelledby={undefined}
+        aria-describedby={entryCount === 0 ? 'folder-message' : undefined}
         className="folder-menu w-[312px] max-w-[calc(100vw-16px)]"
         style={{ maxHeight: 'min(380px, var(--radix-dropdown-menu-content-available-height))' }}
         side="bottom"
@@ -226,6 +261,16 @@ function FolderMenu(props: FolderMenuProps) {
         sideOffset={6}
         collisionPadding={8}
         aria-label="同目录文档"
+        onEscapeKeyDown={event => {
+          if (composingRef.current) event.preventDefault();
+        }}
+        onKeyDown={event => {
+          const atFirstRow = event.target === resultsRef.current?.firstElementChild;
+          if (event.key === 'Tab' || (event.key === 'ArrowUp' && atFirstRow)) {
+            event.preventDefault();
+            searchRef.current?.focus();
+          }
+        }}
         onCloseAutoFocus={event => {
           const selection = selectionRef.current;
           if (!selection) {
@@ -269,7 +314,11 @@ function FolderMenu(props: FolderMenuProps) {
                   <span className="folder-menu__title" title={displayName}>
                     {displayName}
                   </span>
-                  {view && <span className="folder-menu__count">{entryCount} 篇</span>}
+                  {view && (
+                    <span className="folder-menu__count" aria-live="polite" aria-atomic="true">
+                      {query.trim() && `${entries.length} / `}{entryCount} 篇
+                    </span>
+                  )}
                 </div>
                 {directoryPath && (
                   <div className="folder-menu__path" title={directoryPath}>
@@ -278,30 +327,86 @@ function FolderMenu(props: FolderMenuProps) {
                 )}
               </div>
             </div>
-            <DropdownMenuSeparator className="folder-menu__separator" />
+            {(entryCount > 0 || (!view && errorMessage === null)) && (
+              <div className="folder-menu__search">
+                <Search size={15} strokeWidth={1.8} aria-hidden="true" />
+                <input
+                  key={savedPath}
+                  ref={searchRef}
+                  type="search"
+                  className="folder-menu__input"
+                  aria-label="搜索文件名"
+                  placeholder="搜索文件名"
+                  aria-controls={view ? 'folder-results' : undefined}
+                  aria-describedby="folder-search-help"
+                  autoFocus={open && !focusFirstRowRef.current}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onCompositionStart={() => {
+                    composingRef.current = true;
+                  }}
+                  onCompositionEnd={event => {
+                    composingRef.current = false;
+                    updateSearch(event.currentTarget.value);
+                  }}
+                  onChange={event => {
+                    if (!composingRef.current) updateSearch(event.currentTarget.value);
+                  }}
+                  onKeyDown={handleSearchKeyDown}
+                />
+                <span id="folder-search-help" className="sr-only">
+                  按 Enter 打开首个结果，用上下方向键选择文件，按 Esc 关闭。
+                </span>
+              </div>
+            )}
+            <DropdownMenuSeparator className="folder-menu__separator shrink-0" />
             {errorMessage !== null ? (
               <p id="folder-message" className="folder-menu__error" role="alert">
                 {errorMessage}
               </p>
-            ) : readyListing && view ? (
-              view.entries.length === 0 ? (
-                <div id="folder-message" className="folder-menu__empty folder-menu__empty--folder" role="status">
-                  <FileText className="folder-menu__empty-icon" size={18} strokeWidth={1.6} aria-hidden="true" />
-                  <p className="folder-menu__empty-text">这个文件夹里暂时没有 Markdown 文件。</p>
-                </div>
-              ) : (
-                view.entries.map((entry, index) => (
+            ) : !view ? (
+              <div id="folder-message" className="folder-menu__status" role="status" aria-live="polite">
+                <LoaderCircle
+                  className="folder-menu__spinner size-[15px] motion-safe:animate-spin"
+                  size={15}
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+                <span>正在读取文件夹…</span>
+              </div>
+            ) : entries.length === 0 ? (
+              <div
+                id={entryCount ? 'folder-results' : 'folder-message'}
+                className="folder-menu__empty folder-menu__empty--folder"
+                role="status"
+              >
+                <FileText className="folder-menu__empty-icon" size={18} strokeWidth={1.6} aria-hidden="true" />
+                <p className="folder-menu__empty-text">
+                  {entryCount ? '没有匹配的文件。' : '这个文件夹里暂时没有 Markdown 文件。'}
+                </p>
+              </div>
+            ) : (
+              <div
+                ref={resultsRef}
+                id="folder-results"
+                className="folder-menu__results"
+                role="menu"
+                aria-label="同目录文件"
+              >
+                {entries.map((entry, index) => (
                   <DropdownMenuItem
                     key={`${entry.path}#${index}`}
                     className={
                       entry.isActive
                         ? 'folder-menu__item min-h-8 pointer-coarse:min-h-10 gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] leading-5 text-lq-text bg-lq-surface-hover font-medium focus:bg-lq-surface-hover'
-                        : 'folder-menu__item min-h-8 pointer-coarse:min-h-10 gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] leading-5 text-lq-text'
+                        : 'folder-menu__item min-h-8 pointer-coarse:min-h-10 gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] leading-5 text-lq-text hover:bg-lq-surface-hover-subtle'
                     }
                     data-folder-path={entry.path}
                     data-active={entry.isActive ? 'true' : 'false'}
                     data-dirty={entry.isDirty ? 'true' : 'false'}
                     aria-current={entry.isActive ? 'true' : undefined}
+                    onPointerMove={keepSearchFocus}
+                    onPointerLeave={keepSearchFocus}
                     title={entry.title !== entry.name ? entry.title : undefined}
                     onSelect={() => {
                       let result: FolderOpenResult;
@@ -374,17 +479,7 @@ function FolderMenu(props: FolderMenuProps) {
                       />
                     )}
                   </DropdownMenuItem>
-                ))
-              )
-            ) : (
-              <div id="folder-message" className="folder-menu__status" role="status" aria-live="polite">
-                <LoaderCircle
-                  className="folder-menu__spinner size-[15px] motion-safe:animate-spin"
-                  size={15}
-                  strokeWidth={1.9}
-                  aria-hidden="true"
-                />
-                <span>正在读取文件夹…</span>
+                ))}
               </div>
             )}
           </>

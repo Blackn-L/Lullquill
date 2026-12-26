@@ -4,6 +4,22 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- “文件 → 导出 PDF…”支持 A4、A5 和 Letter、横竖版、三档页边距、两种主题及页码、代码高亮、图片开关。按 `Ctrl+P`（macOS 用 `⌘P`）可直接打印。
+- “文件 → 导出 HTML…”将正文、样式和可嵌入的图片保存为一个离线文件。导出和打印均包含当前草稿的修改。
+- “编辑 → 复制为富文本”同时写入排版内容和纯文本。优先复制选区，未选择时复制全文，源码模式会先解析 Markdown。
+- 可拖入多篇 Markdown 或文本文件按顺序打开。重复文件复用已有标签，混合拖入文档和图片时只打开文档。
+- 同目录菜单支持按文件名或扩展名筛选，按方向键选择、回车打开。
+- “视图 → 专注写作”可用 `Ctrl+Shift+F`（macOS 用 `⇧⌘F`）切换，按 `Esc` 返回原布局。
+
+### Known limitations
+
+- Mac 上的 PDF 导出和打印需要 macOS 11+，页码和系统页眉同时开关。Windows 和 Linux 的页码依赖系统 WebView 支持。
+- 离线输出支持内嵌栅格图片，桌面端还支持文档目录内的相对路径图片。远程或无法嵌入的图片显示替代文字。
+
 ## [0.1.4] - 2026-12-26
 
 本版改进 Windows 原地升级、启动与退出时的草稿保护、列表编辑和长文档解析。
@@ -138,6 +154,7 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
+[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.4...HEAD
 [0.1.4]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.2

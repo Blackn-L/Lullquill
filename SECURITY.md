@@ -60,7 +60,9 @@ Lullquill 是一个本地优先的跨平台桌面 Markdown 编辑器，支持 Wi
 
 - `tauri.conf.json` 配置了内容安全策略：`default-src 'self'`、`script-src 'self'`、`style-src 'self' 'unsafe-inline'`、`object-src 'none'`、`base-uri 'self'`、`frame-src 'none'`；图片额外允许 `data:`、`blob:`、`asset:`、`http://asset.localhost` 以及 `http(s):`；字体允许自身与 `data:`；连接仅允许自身、Tauri IPC 与 asset 来源。内联样式用于表格列宽等编辑器布局，不包含 `unsafe-eval` 或内联脚本。
 - Tauri capabilities 仅为主窗口授予 `core:default` 与 `dialog:default`，原生打开/保存对话框通过官方 dialog 插件调用。没有启用 shell、任意 fs 或 HTTP 等额外插件权限。
-- 对外暴露 21 个自定义命令：文本统计与源码分析、文件读写与内容指纹、只读的同目录 Markdown 列举 `list_folder_markdown_files`、恢复快照增删查、外部链接、启动文件、窗口操作与关闭，以及受管图片资源保存/导入/列表/重命名/移入回收目录。新增命令、放宽 CSP 或扩大 asset scope 都需要专门的安全评审。
+- 对外暴露 24 个自定义命令，涵盖文本统计与源码分析、文件读写与内容指纹、只读的同目录 Markdown 列举、恢复快照、外部链接、启动文件、窗口操作、图片资源管理和文档导出。新增命令、放宽 CSP 或扩大 asset scope 都需要专门的安全评审。
+- `read_export_image` 以传入文档的父目录为根，逐级校验相对路径，并检查文件类型、大小和栅格图片魔数。离线输出将远程或无法嵌入的图片转成替代文字。前端按标签和属性白名单重建内容，独立 HTML 带有禁用脚本和外部资源加载的 CSP。
+- `export_html` 与 `print_document` 通过系统对话框选择导出位置。原生打印引擎只向临时目录生成 PDF。写入选定目标前检查 PDF 头尾标记，替换已有文件前复核内容指纹。
 - 粘贴/拖入的资源按魔数校验为受支持栅格图像（PNG/JPEG/GIF/WebP/BMP，单张≤20 MiB）；SVG/HTML 等主动内容不接受为资源。资源重命名不会自动修改其他文档；受保护中转、回收目录及声明式搜索高亮不执行文档内容。
 
 ### Windows 安装器与文件关联注册表

@@ -10,6 +10,7 @@ try {
   // Each module runs its sections in order against the shared browser session.
   await import('./e2e/layout.ts');
   await import('./e2e/menus-dialogs.ts');
+  await import('./e2e/focus-mode.ts');
   await import('./e2e/input-rules.ts');
   await import('./e2e/formatting.ts');
   await import('./e2e/shortcuts.ts');
@@ -24,6 +25,8 @@ try {
   await import('./e2e/find-link-contrast.ts');
   await import('./e2e/desktop-tabs.ts');
   await import('./e2e/folder-menu.ts');
+  await import('./e2e/document-drop.ts');
+  await import('./e2e/document-output.ts');
   await import('./e2e/accessibility.ts');
   await import('./e2e/reflow.ts');
   await import('./e2e/outline-scroll.ts');

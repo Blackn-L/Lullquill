@@ -113,8 +113,8 @@ function isAppLevelShortcut(event: KeyboardEvent): boolean {
     }
   }
 
-  // Outline toggle is bound to Ctrl+Shift+L only.
-  if (shift && (code === 'KeyL' || key === 'l')) return true;
+  // Outline and focus mode are view commands even while editing a query.
+  if (shift && (code === 'KeyL' || key === 'l' || code === 'KeyF' || key === 'f')) return true;
   return false;
 }
 
@@ -867,9 +867,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const key = event.key.toLowerCase();
 
     if (mod && !event.altKey) {
-      // Ctrl/Cmd+F / H without Shift are handled by the bar itself. Their
-      // shifted variants are not app bindings: block (and cancel default) so
-      // they can never reach editor formatting or browser chrome.
+      // Ctrl/Cmd+F / H without Shift are handled by the bar itself.
       if (!event.shiftKey && (key === 'f' || key === 'h')) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -889,7 +887,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
       if (isNativeFieldEditingShortcut(event)) return;
 
       // Editor formatting chords (Ctrl+B/I/E/K/T/1…6, Alt+Shift+5, shifted
-      // variants such as Ctrl+Shift+Q/K/X/I, Ctrl+Shift+W, Ctrl+Shift+F/H…)
+      // variants such as Ctrl+Shift+Q/K/X/I, Ctrl+Shift+W, Ctrl+Shift+H…)
       // have no useful default in a text field and could trigger browser/WebView
       // actions (close window, new tab, print, …), so cancel them explicitly.
       event.preventDefault();
@@ -943,7 +941,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
       return;
     }
 
-    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
       const key = event.key.toLowerCase();
       if (key === 'f' || key === 'h') {
         event.preventDefault();

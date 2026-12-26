@@ -18,7 +18,7 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 | `Lullquill_<版本>_linux-x86_64.AppImage` | Linux x86_64 便携可执行文件（已设置可执行位）。 |
 | `SHA256SUMS.txt` | 以上全部分发文件的 SHA-256 校验值。 |
 
-**系统要求**：Windows 10/11 x64 + WebView2；macOS 10.15+（Apple Silicon 或 Intel）；Ubuntu 22.04 或兼容的 GTK3/WebKitGTK 4.1 发行版。macOS 与 Linux 的首次实机体验仍建议在对应设备上验收。
+**系统要求**：Windows 10/11 x64 + WebView2；macOS（Apple Silicon 或 Intel，v0.1.4 支持 10.15+，开发版 PDF 导出与打印需要 macOS 11+）；Ubuntu 22.04 或兼容的 GTK3/WebKitGTK 4.1 发行版。macOS 与 Linux 的首次实机体验仍建议在对应设备上验收。
 
 **未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
 
@@ -37,7 +37,7 @@ npm run build
 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-只预览前端可运行 `npm run dev` 并打开 `http://127.0.0.1:1420/`；浏览器预览不支持原生文件对话框、写盘、外部程序打开与窗口控制，并会自动使用纯 TypeScript 的统计/规范化回退。
+只预览前端可运行 `npm run dev` 并打开 `http://127.0.0.1:1420/`；浏览器预览不支持原生文件对话框、指定路径写盘、外部程序打开与窗口控制，并会自动使用纯 TypeScript 的统计/规范化回退。开发版可通过浏览器打印对话框另存为 PDF，或直接下载 HTML。
 
 ## 第一次打开
 
@@ -54,8 +54,10 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-本指南适用于 v0.1.4。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
+本指南适用于 v0.1.4，标注“开发版”的功能尚未发布。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
 :::
+
+开发版可将 Markdown 文件拖入桌面窗口打开，或在标签栏右侧的文件夹中搜索文件名。“文件”菜单提供 PDF 导出、打印和离线单文件 HTML 导出。“编辑 → 复制为富文本”可复制选区或全文，“视图 → 专注写作”可暂时隐藏菜单、标签、大纲和状态栏。
 
 ## 常用快捷键速览
 
@@ -68,6 +70,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 | 段落 | `Ctrl+Shift+Q` 引用 · `Ctrl+Shift+K` 代码块 · `Ctrl+Shift+[` 有序列表 · `Ctrl+Shift+]` 无序列表 · `Ctrl+Shift+X` 任务列表 · `Ctrl+T` 插入 3×3 表格 |
 | 行内格式 | `Ctrl+B` 加粗 · `Ctrl+I` 斜体 · `Alt+Shift+5` 删除线 · `Ctrl+E` 行内代码 · `Ctrl+K` 超链接 · `Ctrl+Shift+I` 图片 |
 | 视图 | `Ctrl+Shift+L` 大纲 · `Ctrl+/` 源码模式 |
+| 开发版 | `Ctrl+P` 打印 · `Ctrl+Shift+F` 切换专注写作 · `Esc` 退出专注写作 |
 | 查找替换 | `Ctrl+F` 查找 · `Ctrl+H` 替换 · `Enter` / `Shift+Enter` 下一个 / 上一个匹配 · `Esc` 关闭查找栏 |
 | 通用 | `Ctrl+Z` 撤销 · `Ctrl+Y` 重做 · `Esc` 关闭菜单或对话框 |
 

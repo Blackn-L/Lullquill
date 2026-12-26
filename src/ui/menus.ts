@@ -33,6 +33,10 @@ export const MENUS: MenuDef[] = [
       { kind: 'item', id: 'file.save', label: '保存', shortcut: 'Ctrl+S', icon: 'save' },
       { kind: 'item', id: 'file.saveAs', label: '另存为…', shortcut: 'Ctrl+Shift+S', icon: 'saveAs' },
       separator,
+      { kind: 'item', id: 'file.exportPdf', label: '导出 PDF…', icon: 'exportFile' },
+      { kind: 'item', id: 'file.exportHtml', label: '导出 HTML…', icon: 'exportFile' },
+      { kind: 'item', id: 'file.print', label: '打印…', shortcut: 'Ctrl+P', icon: 'print' },
+      separator,
       { kind: 'item', id: 'file.quit', label: '退出', shortcut: 'Ctrl+Q', icon: 'quit' },
     ],
   },
@@ -48,6 +52,7 @@ export const MENUS: MenuDef[] = [
       separator,
       { kind: 'item', id: 'edit.cut', label: '剪切', shortcut: 'Ctrl+X', icon: 'cut' },
       { kind: 'item', id: 'edit.copy', label: '复制', shortcut: 'Ctrl+C', icon: 'copy' },
+      { kind: 'item', id: 'edit.copyRich', label: '复制为富文本', icon: 'copy' },
       { kind: 'item', id: 'edit.paste', label: '粘贴', shortcut: 'Ctrl+V', icon: 'paste' },
       { kind: 'item', id: 'edit.selectAll', label: '全选', shortcut: 'Ctrl+A', icon: 'selectAll' },
     ],
@@ -99,6 +104,7 @@ export const MENUS: MenuDef[] = [
     items: [
       { kind: 'item', id: 'view.outline', label: '大纲', shortcut: 'Ctrl+Shift+L', icon: 'outline', checkable: true },
       { kind: 'item', id: 'view.source', label: '源代码模式', shortcut: 'Ctrl+/', icon: 'source', checkable: true },
+      { kind: 'item', id: 'view.focus', label: '专注写作', shortcut: 'Ctrl+Shift+F', icon: 'focus', checkable: true },
     ],
   },
   {
@@ -124,6 +130,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: '打开', keys: 'Ctrl+O' },
       { label: '保存', keys: 'Ctrl+S' },
       { label: '另存为', keys: 'Ctrl+Shift+S' },
+      { label: '打印', keys: 'Ctrl+P' },
       { label: '关闭标签页', keys: 'Ctrl+W' },
       { label: '下一个标签页', keys: 'Ctrl+Tab' },
       { label: '上一个标签页', keys: 'Ctrl+Shift+Tab' },
@@ -177,6 +184,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: '切换大纲', keys: 'Ctrl+Shift+L' },
       { label: '源码模式', keys: 'Ctrl+/' },
+      { label: '切换专注写作', keys: 'Ctrl+Shift+F' },
+      { label: '退出专注写作', keys: 'Esc' },
     ],
   },
   {

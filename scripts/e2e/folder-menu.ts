@@ -199,7 +199,8 @@ await section('folder-menu', async () => {
     eq(menu.menu.maxHeight, '380px', 'menu height is capped at 380px on a tall viewport');
     eq(menu.menu.overflowY, 'auto', 'menu content scrolls vertically');
     eq(menu.menu.separator, true, 'header is separated from rows');
-    check(menu.menu.ariaLabel === '同目录文档' && menu.menu.role === 'menu', 'menu exposes an accessible menu name and role');
+    check(menu.menu.ariaLabel === '同目录文档' && menu.menu.role === 'dialog', 'picker exposes a named dialog for search and results');
+    eq(await p.getByRole('menu', { name: '同目录文件' }).count(), 1, 'file rows belong to a separate named menu');
     eq(menu.menu.x, 858, 'menu aligns its trailing edge with the trigger');
     eq(menu.menu.right, menu.trigger.right, 'menu right edge matches trigger right edge');
     eq(menu.title, 'notes', 'header shows the actual folder name from the listing');
@@ -548,5 +549,112 @@ await section('folder-menu', async () => {
     } finally {
       await mock.close();
     }
+  }
+});
+
+await section('folder-menu-search', async () => {
+  const mock = await createNativeDesktop();
+  const listing = nativeDeferred();
+  try {
+    const p = mock.page;
+    const dir = path.join(mockRoot, 'notes');
+    const original = path.join(dir, 'alpha.md');
+    const report = path.join(dir, '周报 12月.MD');
+    mock.setFile(original, 'Alpha body.\n');
+    mock.setFile(report, 'Report body.\n');
+    mock.setFile(path.join(dir, 'Beta one.mdown'), 'One.\n');
+    mock.setFile(path.join(dir, 'beta two.txt'), 'Two.\n');
+    for (let i = 0; i < 20; i++) mock.setFile(path.join(dir, `draft-${i}.md`), 'Draft.\n');
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.openFileByDialog(original);
+    await p.setViewportSize({ width: 320, height: 360 });
+    const trigger = p.locator('#folder-menu-trigger');
+    const search = p.getByRole('searchbox', { name: '搜索文件名' });
+    const names = p.locator('.folder-menu__file-name');
+    const inSearch = () => search.evaluate(el => document.activeElement === el);
+    mock.calls = [];
+    mock.beforeInvoke = async (...[cmd]) => {
+      if (cmd === 'list_folder_markdown_files') await listing.promise;
+    };
+    await trigger.click();
+    await search.waitFor();
+    eq(await inSearch(), true, 'search accepts typing while the folder is loading');
+    await p.keyboard.type('Beta');
+    listing.resolve();
+    await p.locator('#folder-results').waitFor({ timeout: 5000 });
+    eq(await names.count(), 2, 'the first listing already reflects the pending query');
+    eq(await search.getAttribute('aria-controls'), 'folder-results', 'file name search identifies its results');
+    await search.fill('');
+    eq(await names.count(), 24, 'clearing the query restores all siblings');
+
+    await p.keyboard.press('ArrowUp');
+    await p.waitForFunction(() => document.activeElement === document.querySelector('#folder-results')?.lastElementChild);
+    const narrow = await p.evaluate(() => {
+      const input = window.__lqTest.rect('.folder-menu__input');
+      const popup = window.__lqTest.rect('.folder-menu');
+      const last = window.__lqTest.rect(window.__lqTest.active);
+      const list = window.__lqTest.element('#folder-results');
+      return { input, popup, last, scroll: list.scrollTop, overflow: list.scrollWidth > list.clientWidth };
+    });
+    check(
+      narrow.scroll > 0 && !narrow.overflow && narrow.popup.l >= 0 && narrow.popup.r <= 320 &&
+        narrow.input.t >= narrow.popup.t && narrow.input.b <= narrow.last.t && narrow.last.b <= 360,
+      '320px: the file list scrolls to the last row while search stays visible', JSON.stringify(narrow),
+    );
+    await p.keyboard.press('Tab');
+    eq(await inSearch(), true, 'Tab returns from a file to the search field');
+
+    await p.keyboard.type('x');
+    await p.keyboard.press('ControlOrMeta+z');
+    eq(await inSearch(), true, 'undo in search keeps focus out of the editor');
+    eq(await search.inputValue(), '', 'native undo edits the query');
+    await p.keyboard.type('bEtA ');
+    eq((await names.allTextContents()).join(','), 'Beta one.mdown,beta two.txt', 'live search accepts mixed case and spaces');
+    eq(await p.locator('.folder-menu__count').innerText(), '2 / 24 篇', 'search reports matches and total');
+    await names.first().hover();
+    await search.hover();
+    eq(await inSearch(), true, 'hovering over files preserves the search caret');
+    await p.keyboard.type('missing');
+    eq(await names.count(), 0, 'unmatched search hides all rows');
+    eq(await p.locator('#folder-results[role="status"]').innerText(), '没有匹配的文件。', 'empty search has a live status');
+    await p.keyboard.press('Enter');
+    eq(await inSearch(), true, 'Enter with no results stays in search');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger');
+    await p.keyboard.press('Enter');
+    await search.waitFor();
+    eq(await search.inputValue(), '', 'closing clears the query');
+    await p.locator('#folder-results').waitFor({ timeout: 5000 });
+    eq(await names.count(), 24, 'keyboard reopening restores the full listing');
+    eq(await inSearch(), true, 'Enter on the trigger focuses search');
+
+    await search.dispatchEvent('compositionstart');
+    await p.keyboard.insertText('周报');
+    await p.keyboard.press('ArrowDown');
+    await p.keyboard.press('Enter');
+    await p.keyboard.press('Escape');
+    eq(await inSearch(), true, 'IME candidate navigation, confirmation and cancellation keep the picker open');
+    eq(await names.count(), 24, 'IME preedit leaves committed results intact');
+    await search.dispatchEvent('compositionend');
+    eq((await names.allTextContents()).join(','), '周报 12月.MD', 'Chinese search applies on composition end');
+    await p.keyboard.press('ArrowDown');
+    eq(await p.locator('#folder-results [role="menuitem"]:focus').innerText(), '周报 12月.MD', 'ArrowDown focuses the first match');
+    await p.keyboard.press('ArrowUp');
+    eq(await inSearch(), true, 'ArrowUp on the first result returns to search');
+    await p.keyboard.press('Tab');
+    eq(await inSearch(), false, 'Tab moves into the results');
+    await p.keyboard.press('Shift+Tab');
+    eq(await inSearch(), true, 'Shift+Tab returns from a result to search');
+    eq(mock.calls.filter(call => call.cmd === 'list_folder_markdown_files').length, 2, 'search only lists once per opening');
+    eq(mock.calls.filter(call => call.cmd === 'read_markdown_file').length, 0, 'search and IME confirmation read no files');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => window.__lqTest.api.getState().title === '周报 12月.MD');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu') && document.activeElement?.matches('.tiptap'));
+    eq((await mock.workspace()).tabs.filter(tab => tab.path === report).length, 1, 'Enter in search opens exactly the matching file');
+    eq((await mock.workspace()).tabs.find(tab => tab.path === original)?.isDirty, false, 'search typing leaves the original document clean');
+  } finally {
+    listing.resolve();
+    await mock.close();
   }
 });
