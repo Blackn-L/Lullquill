@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PLATFORM, formatShortcut } from '@/lib/platform';
 import { formatRecoveryPreview } from '@/lib/recovery-preview';
-import { normalizeImageSrc, normalizeLinkHref } from '@/lib/url';
+import { isExternalOpenableUrl, normalizeImageSrc, normalizeLinkHref } from '@/lib/url';
 import type { ModalApi, ModalHost } from './modal';
 import { SHORTCUT_GROUPS } from './menus';
 
@@ -23,6 +23,17 @@ export type UnsavedChoice = 'save' | 'discard' | 'cancel';
 
 function modalStyle(width: number): CSSProperties {
   return { '--lq-modal-width': `${width}px` } as CSSProperties;
+}
+
+function focusAddress(input: HTMLInputElement | null) {
+  if (!input) return;
+  input.focus({ preventScroll: true });
+  // Wait for validation text to take up space before scrolling the modal body.
+  requestAnimationFrame(() => {
+    if (document.activeElement === input) {
+      input.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -123,7 +134,10 @@ export interface LinkDialogOptions {
   focus: 'text' | 'href';
 }
 
-export type LinkDialogResult = { action: 'submit'; values: LinkDialogValues } | { action: 'remove' };
+export type LinkDialogResult =
+  | { action: 'submit'; values: LinkDialogValues }
+  | { action: 'open' }
+  | { action: 'remove' };
 
 function LinkDialog({
   options,
@@ -136,6 +150,7 @@ function LinkDialog({
 }) {
   const [text, setText] = useState(options.initialText);
   const [href, setHref] = useState(options.initialHref);
+  const linkChanged = href !== options.initialHref || text !== options.initialText;
   const [error, setError] = useState<string | null>(null);
   const textRef = useRef<HTMLInputElement>(null);
   const hrefRef = useRef<HTMLInputElement>(null);
@@ -145,7 +160,7 @@ function LinkDialog({
     const normalized = normalizeLinkHref(href);
     if (!normalized.ok) {
       setError(normalized.error ?? '请输入有效的链接地址');
-      hrefRef.current?.focus();
+      focusAddress(hrefRef.current);
       return;
     }
     const displayText = text.trim();
@@ -179,7 +194,7 @@ function LinkDialog({
             if (textInput) {
               textInput.setSelectionRange(textInput.value.length, textInput.value.length);
             }
-            hrefRef.current?.focus({ preventScroll: true });
+            focusAddress(hrefRef.current);
           } else {
             textRef.current?.focus({ preventScroll: true });
           }
@@ -216,6 +231,7 @@ function LinkDialog({
                 id="link-href"
                 name="href"
                 type="text"
+                required
                 autoComplete="off"
                 spellCheck={false}
                 inputMode="url"
@@ -235,6 +251,19 @@ function LinkDialog({
           </form>
         </div>
         <DialogFooter>
+          {options.editing && isExternalOpenableUrl(options.initialHref) && (
+            <Button
+              type="button"
+              variant="outline"
+              className="btn"
+              data-action="open"
+              disabled={linkChanged}
+              title={linkChanged ? '请先确认链接修改' : options.initialHref}
+              onClick={() => onFinish({ action: 'open' })}
+            >
+              打开链接
+            </Button>
+          )}
           {options.editing && (
             <Button
               type="button"
@@ -247,12 +276,14 @@ function LinkDialog({
             </Button>
           )}
           <span className="modal-footer__spacer" aria-hidden="true" />
-          <Button type="button" variant="outline" className="btn" data-action="cancel" onClick={() => onFinish(null)}>
-            取消
-          </Button>
-          <Button type="submit" form="link-form" variant="default" className="btn btn--primary">
-            确定
-          </Button>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" className="btn" data-action="cancel" onClick={() => onFinish(null)}>
+              取消
+            </Button>
+            <Button type="submit" form="link-form" variant="default" className="btn btn--primary">
+              确定
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -306,7 +337,7 @@ function ImageDialog({
     const normalized = normalizeImageSrc(src);
     if (!normalized.ok) {
       setError(normalized.error ?? '请输入有效的图片地址');
-      srcRef.current?.focus();
+      focusAddress(srcRef.current);
       return;
     }
     onFinish({ alt: alt.trim(), src: normalized.value });
@@ -328,7 +359,7 @@ function ImageDialog({
         onCloseAutoFocus={api.handleCloseAutoFocus}
         onOpenAutoFocus={event => {
           event.preventDefault();
-          srcRef.current?.focus({ preventScroll: true });
+          focusAddress(srcRef.current);
         }}
       >
         <DialogHeader>
@@ -355,6 +386,7 @@ function ImageDialog({
                 id="image-src"
                 name="src"
                 type="text"
+                required
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="https://… 或 ./images/a.png"
@@ -366,11 +398,11 @@ function ImageDialog({
                   setError(null);
                 }}
               />
-              <p id="image-hint" className="field-hint">
-                支持 https://、http://、data:image/ 以及 ./images/a.png、assets/a.png 这样的本地相对路径。
-              </p>
               <p id="image-error" className="field-error" role="alert" hidden={error === null}>
                 {error ?? ''}
+              </p>
+              <p id="image-hint" className="field-hint">
+                支持 https://、http://、data:image/ 以及 ./images/a.png、assets/a.png 这样的本地相对路径。
               </p>
             </div>
           </form>
@@ -436,7 +468,7 @@ function ShortcutsDialog({ api }: { api: ModalApi }) {
         <DialogHeader>
           <DialogTitle>快捷键速查</DialogTitle>
         </DialogHeader>
-        <div className="modal-body">
+        <div className="modal-body" role="region" aria-label="快捷键列表" tabIndex={0}>
           <div className="shortcut-groups">
             {SHORTCUT_GROUPS.map(group => (
               <section className="shortcut-group" key={group.title}>

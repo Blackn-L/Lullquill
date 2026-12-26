@@ -124,6 +124,41 @@ await section('find-replace-source-soft-wrap-scroll', async () => {
   await sleep(90);
 });
 
+await section('find-replace-source-pane-bounds', async () => {
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await resetClean();
+  await page.locator('#source-toggle').click();
+  await page.locator('#source-editor').fill('# 标题\n\nhello\nhello\nhello\nhello\nhello\n');
+  await page.locator('#source-editor').evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+  await press('Control+h');
+  await page.locator('#find-query').fill('hello');
+  await page.waitForSelector('.find-source-match--active');
+  await page.locator('#outline-toggle').click();
+  await sleep(300);
+  const aligned = await page.evaluate(() => {
+    const { rect } = window.__lqTest;
+    return Math.abs(rect('.find-source-overlay').l - rect('#source-editor').l) <= 1;
+  });
+  check(aligned, 'source highlights follow the centred textarea when the outline shifts it');
+
+  await page.setViewportSize({ width: 380, height: 260 });
+  await sleep(320);
+  eq(await page.locator('#outline').getAttribute('aria-hidden'), 'true', 'narrowing a search hides the overlapping outline');
+  await page.locator('#find-query').focus();
+  for (let i = 0; i < 5; i += 1) {
+    await press('Enter');
+    await page.waitForFunction(() => {
+      const { rect } = window.__lqTest;
+      const pane = rect('#editor-pane');
+      const active = rect('.find-source-match--active');
+      return active.t >= pane.t - 1 && active.b <= pane.b + 1;
+    });
+    eq(await page.locator('#find-count').textContent(), `${(i + 1) % 5 + 1}/5`, 'compact source match is visible and advances');
+  }
+  await press('Escape');
+  await page.setViewportSize({ width: 1180, height: 800 });
+});
+
 await section('find-replace-shortcuts', async () => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await resetClean();

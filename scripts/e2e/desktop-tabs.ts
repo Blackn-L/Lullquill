@@ -183,6 +183,19 @@ await section('tab-overflow-reveal-native', async () => {
     check(dirty.closesAligned, 'after dirty width change: all close overlays remain aligned inside their tabs', JSON.stringify(dirty.closes));
     check(Math.abs(dirty.docSW - dirty.innerW) <= 0.6 && dirty.innerW === 360, 'dirty rightmost tab adds no document horizontal overflow', JSON.stringify({ docSW: dirty.docSW, innerW: dirty.innerW }));
 
+    const strip = await p.evaluateHandle(() => {
+      let changes = 0;
+      const observer = new MutationObserver(records => { changes += records.length; });
+      observer.observe(window.__lqTest.element('#tab-viewport'), { subtree: true, childList: true, attributes: true });
+      return () => {
+        observer.disconnect();
+        return changes;
+      };
+    });
+    await p.keyboard.type('more');
+    eq(await strip.evaluate(stop => stop()), 0, 'typing into an already dirty file leaves the tab strip intact');
+    await strip.dispose();
+
     // Resize after a manual scroll-away must bring the widened active tab back.
     await p.evaluate(() => { window.__lqTest.element('#tab-viewport').scrollLeft = 0; });
     await mock.sleep(80);

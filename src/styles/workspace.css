@@ -4,7 +4,9 @@
 
 .app-shell {
   --lq-tabbar-h: 38px;
-  grid-template-rows: var(--lq-titlebar-h) var(--lq-tabbar-h) minmax(0, 1fr) var(--lq-status-h);
+  /* The search row collapses when closed and reserves its actual height when
+     controls wrap. Both editors then scroll within the unobscured viewport. */
+  grid-template-rows: var(--lq-titlebar-h) var(--lq-tabbar-h) auto minmax(0, 1fr) var(--lq-status-h);
 }
 
 /* Strip layout: [scrollable tablist viewport][+ new]. The viewport shrinks
@@ -168,6 +170,21 @@
 
 .tab-item.is-dirty .tab-dirty {
   display: inline-block;
+}
+
+@media (forced-colors: active) {
+  .tab-item:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+
+  .tab-item.is-active .tab-title {
+    text-decoration: underline;
+  }
+
+  .tab-dirty {
+    border: 3px solid ButtonText;
+  }
 }
 
 /* 24x24 hit target at every width. Always opaque: inactive icons use the

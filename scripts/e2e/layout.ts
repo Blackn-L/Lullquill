@@ -140,11 +140,12 @@ await section('source-mode', async () => {
   const st2 = await state();
   eq(st2.isDirty, true, 'editing source marks dirty');
   eq(st2.headings.length, 2, 'source headings extracted');
-  eq(await page.locator('.outline__link').count(), 2, 'outline rendered from source headings');
+  eq(await page.locator('.outline__link', { hasText: '源码标题' }).count(), 0, 'editing with the outline closed defers new rows');
   check(/^字数 \d+ · 字符 \d+$/.test(await page.locator('#word-stats').textContent() ?? ''), 'source stats update live');
   await press('ControlOrMeta+Shift+L');
   await sleep(320);
   eq(await page.locator('#outline').getAttribute('aria-hidden'), 'false', 'Ctrl+Shift+L opens outline in source mode');
+  eq(await page.locator('.outline__link').count(), 2, 'opening the outline renders the latest source headings');
   await page.screenshot({ path: path.join(shots, '16-source-outline-1180.png') });
   await press('ControlOrMeta+Shift+L');
   await sleep(280);

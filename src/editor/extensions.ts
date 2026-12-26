@@ -89,7 +89,8 @@ const ResolvedImage = Image.extend({
         // Markdown-compatible even if the asset protocol is unavailable.
       }
     }
-    return ['img', mergeAttributes(this.options.HTMLAttributes, attrs)];
+    // ProseMirror sets attributes in order, so apply loading hints before src.
+    return ['img', mergeAttributes({ loading: 'lazy', decoding: 'async' }, this.options.HTMLAttributes, attrs)];
   },
 });
 

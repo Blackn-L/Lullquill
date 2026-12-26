@@ -125,7 +125,7 @@ await section('narrow-reflow-and-targets', async () => {
           query: rect('#find-query'),
         };
       });
-      check(findNarrow.bar.l >= -0.5 && findNarrow.bar.r <= 320.5 && findNarrow.query.w >= 60, '@320 find: floating bar and query input stay on-screen', JSON.stringify(findNarrow));
+      check(findNarrow.bar.l >= -0.5 && findNarrow.bar.r <= 320.5 && findNarrow.query.w >= 60, '@320 find: search row and query input stay on-screen', JSON.stringify(findNarrow));
       const replaceToggle = findNarrow.buttons.find(b => b.action === 'toggle-replace');
       check(replaceToggle && replaceToggle.w >= 24 && replaceToggle.h >= 24, '@320 find: replace disclosure is >=24x24 in the narrow layout', JSON.stringify(replaceToggle));
       check(findNarrow.buttons.every(b => b.l >= -0.5 && b.r <= 320.5 && b.w >= 24 && b.h >= 24), '@320 find: every narrow query-row button is on-screen and >=24px', JSON.stringify(findNarrow.buttons));
@@ -136,12 +136,14 @@ await section('narrow-reflow-and-targets', async () => {
         const bar = window.__lqTest.element('#find-bar');
         return {
           bar: rect(bar),
+          pane: rect('#editor-pane'),
           expanded: window.__lqTest.element('[data-find-action="toggle-replace"]').getAttribute('aria-expanded'),
           row: rect('#find-replace-row'),
           controls: Array.from(document.querySelectorAll<HTMLElement>('#find-replace-row input, #find-replace-row button')).map(el => ({ action: el.dataset.findAction || el.id, ...rect(el) })),
         };
       });
       eq(replaceNarrow.expanded, 'true', '@320 find: replace row expands');
+      check(replaceNarrow.bar.b <= replaceNarrow.pane.t && replaceNarrow.pane.h > 0, '@320 find: wrapped controls reserve space above the editor', JSON.stringify(replaceNarrow));
       check(replaceNarrow.bar.l >= -0.5 && replaceNarrow.bar.r <= 320.5 && replaceNarrow.controls.every(c => c.l >= -0.5 && c.r <= 320.5 && c.w >= 24 && c.h >= 24), '@320 find: expanded replace controls stay on-screen and >=24px', JSON.stringify(replaceNarrow));
       await page.screenshot({ path: path.join(shots, 'a11y-find-replace-320.png') });
       await page.keyboard.press('Escape');

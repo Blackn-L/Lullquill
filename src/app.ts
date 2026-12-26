@@ -59,6 +59,7 @@ import type { FolderOpenResult } from './ui/folder-menu';
 import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar } from './ui/menubar';
 import { ModalHost } from './ui/modal';
+import { measureSourceHeadings } from './ui/source-layout';
 import { mountToaster, notify, type NoticeKind } from './ui/toaster';
 
 type EditorMode = TabEditorMode;
@@ -182,7 +183,7 @@ export class LullquillApp {
   private readonly sourceToggleIcon: HTMLElement;
   private readonly sourceToggleLabel: HTMLElement;
   private readonly tableToolbar: HTMLElement;
-  /** Floating find/replace bar; its keyboard shield is installed at import time. */
+  /** Find/replace row; its keyboard shield is installed at import time. */
   private readonly findReplace: FindReplaceController;
   /** Local image asset paste/drop pipeline bound to the live document. */
   private readonly imageAssets: ImageAssetController;
@@ -210,9 +211,11 @@ export class LullquillApp {
   private analysisGeneration = 0;
   private headings: OutlineHeading[] = [];
   private sourceHeadings: SourceHeading[] = [];
-  private outlineSignature = '';
+  private sourceLayout?: { headings: SourceHeading[]; width: number; height: number; theme?: string; tops: number[] };
+  private sourceTabExit = false;
+  private renderedHeadings: readonly OutlineHeading[] | null = null;
   private activeOutlineIndex = -1;
-  private cursorHeadingPos: number | null = null;
+  private cursorHeadingIndex = -1;
   private outlineLockUntil = 0;
   private toolbarRaf = 0;
   private unlisteners: Array<() => void> = [];
@@ -371,7 +374,7 @@ export class LullquillApp {
     // Find/replace reads the live editor, mode and source textarea through
     // getters so it survives editor remounts, tab switches and mode switches.
     this.findReplace = new FindReplaceController({
-      mount: document.body,
+      mount: this.must('#find-host'),
       getEditor: () => this.editor,
       getMode: () => this.mode,
       getSourceTextarea: () => this.sourceEditor,
@@ -609,7 +612,8 @@ export class LullquillApp {
     <div class="folder-menu-root" id="folder-menu-root"></div>
   </div>
 
-  <div class="workspace">
+  <div id="find-host"></div>
+  <main class="workspace">
     <aside class="outline" id="outline" aria-label="大纲" aria-hidden="true" inert>
       <div class="outline__inner">
         <div class="outline__header">
@@ -623,17 +627,18 @@ export class LullquillApp {
       </div>
     </aside>
 
-    <main class="editor-pane" id="editor-pane" role="tabpanel">
+    <div class="editor-pane" id="editor-pane" role="tabpanel">
       <div class="editor-column">
         <div class="editor-surface" id="editor-mount"></div>
-        <textarea class="source-editor" id="source-editor" aria-label="Markdown 源码" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" placeholder="开始写作，或直接粘贴 Markdown…" hidden></textarea>
+        <textarea class="source-editor" id="source-editor" aria-label="Markdown 源码" aria-describedby="source-keyboard-help" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" placeholder="开始写作，或直接粘贴 Markdown…" hidden></textarea>
+        <span id="source-keyboard-help" hidden>Tab 缩进，Shift+Tab 取消缩进。按 Esc 后再按 Tab 或 Shift+Tab 可移出编辑区。</span>
       </div>
-    </main>
-  </div>
+    </div>
+  </main>
 
   <footer class="statusbar" role="contentinfo">
     <div class="statusbar__left">
-      <span class="save-state" id="save-state" data-state="saved" role="status" aria-live="polite">
+      <span class="save-state" id="save-state" data-state="saved" role="status" aria-live="polite" aria-label="保存状态：已保存">
         <span class="save-state__dot" aria-hidden="true"></span><span id="save-state-text">已保存</span>
       </span>
       <span class="statusbar__sep" aria-hidden="true"></span>
@@ -1109,6 +1114,7 @@ export class LullquillApp {
   private bindEvents(): void {
     this.on(window, 'keydown', this.onGlobalKeyDown, true);
     this.on(window, 'resize', () => {
+      if (this.findReplace.isOpen) this.dismissOverlayOutline();
       this.scheduleToolbarUpdate();
       this.layoutTabClosers();
       this.revealActiveTab();
@@ -1151,6 +1157,7 @@ export class LullquillApp {
 
     this.on(this.outlineToggle, 'click', () => this.setOutlineOpen(!this.state.outlineOpen, true));
     this.on(this.outlineClose, 'click', () => this.setOutlineOpen(false, true));
+    this.on(this.must('#find-host'), 'focusin', () => this.dismissOverlayOutline());
     if (this.winMin) {
       this.on(this.winMin, 'click', () => void this.minimizeWindow());
     }
@@ -1172,11 +1179,13 @@ export class LullquillApp {
 
     this.on(this.sourceEditor, 'input', () => this.handleSourceInput());
     this.on(this.sourceEditor, 'keydown', event => this.onSourceKeyDown(event));
+    this.on(this.sourceEditor, 'blur', () => { this.sourceTabExit = false; });
     this.on(this.sourceEditor, 'keyup', () => {
       this.updateOutlineActiveByCaret();
       this.recordSelection();
     });
     this.on(this.sourceEditor, 'click', () => {
+      this.sourceTabExit = false;
       this.updateOutlineActiveByCaret();
       this.recordSelection();
     });
@@ -1263,7 +1272,6 @@ export class LullquillApp {
         this.editorPane.scrollTop = Math.max(0, tab.scrollTop);
       }
     }
-    this.syncActiveTabItem();
   }
 
   private recordSelection(): void {
@@ -1436,6 +1444,7 @@ export class LullquillApp {
 
     for (const tab of this.tabs) {
       const active = tab.id === this.activeTabId;
+      const titleText = active ? this.state.title : tab.title;
       const dirty = active ? this.state.isDirty || tab.forceDirty : tab.isDirty || tab.forceDirty;
       // The tab is the only interactive element owned by role=tablist: a
       // native button with role=tab and presentational spans as its only
@@ -1449,8 +1458,8 @@ export class LullquillApp {
       item.setAttribute('aria-selected', active ? 'true' : 'false');
       item.setAttribute('aria-controls', 'editor-pane');
       item.tabIndex = active ? 0 : -1;
-      item.title = `${tab.title}${dirty ? ' · 未保存' : ''}`;
-      item.setAttribute('aria-label', `${tab.title}${dirty ? '，未保存' : ''}`);
+      item.title = `${titleText}${dirty ? ' · 未保存' : ''}`;
+      item.setAttribute('aria-label', `${titleText}${dirty ? '，未保存' : ''}`);
 
       const dirtyDot = document.createElement('span');
       dirtyDot.className = 'tab-dirty';
@@ -1459,7 +1468,7 @@ export class LullquillApp {
 
       const title = document.createElement('span');
       title.className = 'tab-title';
-      title.textContent = tab.title;
+      title.textContent = titleText;
       item.appendChild(title);
 
       // The close button is an independent native button in the sibling
@@ -1470,7 +1479,7 @@ export class LullquillApp {
       close.className = `tab-close${active ? ' is-active' : ''}`;
       close.dataset.tabId = tab.id;
       close.dataset.active = active ? 'true' : 'false';
-      close.setAttribute('aria-label', `关闭 ${tab.title}`);
+      close.setAttribute('aria-label', `关闭 ${titleText}`);
       close.title = `关闭标签页 (${formatShortcut('Ctrl+W')})`;
       close.innerHTML = icon('close', 12);
       // Middle click closes a tab like its close button. Suppressing the
@@ -1601,16 +1610,16 @@ export class LullquillApp {
     // closer layer itself: the scroll viewport has a 3px padding/clip bleed for
     // the active pill's shadow, while absolute children originate at its edge.
     const layerLeft = this.tabClosers.getBoundingClientRect().left;
-    for (const tab of this.tabBar.querySelectorAll<HTMLElement>('.tab-item')) {
-      const tabId = tab.dataset.tabId;
-      if (!tabId) {
-        continue;
-      }
-      const close = Array.from(closes).find(candidate => candidate.dataset.tabId === tabId);
-      if (close) {
-        close.style.left = `${tab.getBoundingClientRect().right - layerLeft}px`;
-      }
-    }
+    // renderTabs creates the two lists in lockstep. Read all geometry before
+    // moving any buttons so a write cannot force layout for the next read.
+    const edges = Array.from(
+      this.tabBar.querySelectorAll('.tab-item'),
+      tab => tab.getBoundingClientRect().right - layerLeft,
+    );
+    closes.forEach((close, index) => {
+      const left = `${edges[index]}px`;
+      if (close.style.left !== left) close.style.left = left;
+    });
   }
 
   /** Track title/width changes (rename, fonts, breakpoints) and re-pin the closers. */
@@ -1632,43 +1641,25 @@ export class LullquillApp {
     }
   }
 
-  /** Patch live dirty/title/selection state into the existing tab strip without rebuilding it. */
+  /** Selection and membership changes go through renderTabs. Edits only affect the active pair. */
   private syncActiveTabItem(): void {
-    const items = Array.from(this.tabBar.querySelectorAll<HTMLElement>('.tab-item'));
-    const closes = Array.from(this.tabClosers.querySelectorAll<HTMLButtonElement>('.tab-close'));
-    for (const tab of this.tabs) {
-      const item = items.find(candidate => candidate.dataset.tabId === tab.id);
-      if (!item) {
-        continue;
-      }
-      const active = tab.id === this.activeTabId;
-      const titleText = active ? this.state.title : tab.title;
-      const dirty = active ? this.state.isDirty || tab.forceDirty : tab.isDirty || tab.forceDirty;
-      item.id = this.tabElementId(tab.id);
-      item.classList.toggle('is-active', active);
-      item.classList.toggle('is-dirty', dirty);
-      item.setAttribute('aria-selected', active ? 'true' : 'false');
-      item.setAttribute('aria-controls', 'editor-pane');
-      item.tabIndex = active ? 0 : -1;
-      item.title = `${titleText}${dirty ? ' · 未保存' : ''}`;
-      item.setAttribute('aria-label', `${titleText}${dirty ? '，未保存' : ''}`);
-      const titleEl = item.querySelector<HTMLElement>('.tab-title');
-      if (titleEl) {
-        titleEl.textContent = titleText;
-      }
-      const close = closes.find(candidate => candidate.dataset.tabId === tab.id);
-      if (close) {
-        close.id = this.tabCloseElementId(tab.id);
-        close.classList.toggle('is-active', active);
-        close.dataset.active = active ? 'true' : 'false';
-        close.setAttribute('aria-label', `关闭 ${titleText}`);
-      }
+    const tab = this.workspace.active;
+    const item = this.tabBar.querySelector<HTMLElement>('.tab-item.is-active');
+    if (!tab || !item || item.dataset.tabId !== tab.id) return;
+
+    const { title } = this.state;
+    const dirty = this.state.isDirty || tab.forceDirty;
+    item.classList.toggle('is-dirty', dirty);
+    item.title = `${title}${dirty ? ' · 未保存' : ''}`;
+    item.setAttribute('aria-label', `${title}${dirty ? '，未保存' : ''}`);
+    const label = item.querySelector('.tab-title');
+    if (label && label.textContent !== title) {
+      label.textContent = title;
+      this.tabClosers.querySelector('.tab-close.is-active')?.setAttribute('aria-label', `关闭 ${title}`);
     }
-    this.syncTabPanelLabel();
-    this.layoutTabClosers();
-    // Dirty-dot visibility and title changes happen here without a renderTabs
-    // rebuild; reveal after the width has changed so the active tab and its
-    // sibling close button stay inside the scroller.
+    // The observer repositions the close buttons before paint if the tab
+    // actually grew. Avoid an extra full-strip measurement on the first edit.
+    if (!this.tabLayoutObserver) this.layoutTabClosers();
     this.revealActiveTab();
     this.pushFolderMenu();
   }
@@ -2196,6 +2187,14 @@ export class LullquillApp {
   }
 
   private onSourceKeyDown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) {
+      this.sourceTabExit = false;
+      return;
+    }
+    if (event.key === 'Shift') return;
+    const exit = this.sourceTabExit;
+    this.sourceTabExit = event.key === 'Escape' && !event.defaultPrevented;
+    if (exit && event.key === 'Tab') return;
     if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
@@ -2228,20 +2227,27 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private renderTitle(): void {
-    this.docTitle.textContent = this.state.title;
-    this.dirtyDot.hidden = !this.state.isDirty;
-    this.titlebarDoc.classList.toggle('is-dirty', this.state.isDirty);
-    this.titlebarDoc.title = this.state.isDirty ? `${this.state.title} · 未保存` : this.state.title;
-    document.title = `${this.state.isDirty ? '● ' : ''}${this.state.title} — Lullquill`;
+    const { title, isDirty } = this.state;
+    const tooltip = isDirty ? `${title} · 未保存` : title;
+    if (this.titlebarDoc.title === tooltip && this.dirtyDot.hidden === !isDirty) return;
+    this.docTitle.textContent = title;
+    this.dirtyDot.hidden = !isDirty;
+    this.titlebarDoc.classList.toggle('is-dirty', isDirty);
+    this.titlebarDoc.title = tooltip;
+    document.title = `${isDirty ? '● ' : ''}${title} — Lullquill`;
     this.syncActiveTabItem();
   }
 
   private renderStatus(): void {
-    const dirty = this.state.isDirty;
-    this.saveState.dataset.state = dirty ? 'unsaved' : 'saved';
-    this.saveStateText.textContent = dirty ? '未保存' : '已保存';
-    this.saveState.setAttribute('aria-label', dirty ? '保存状态：未保存' : '保存状态：已保存');
-    this.wordStats.textContent = formatStats(this.state.stats);
+    const status = this.state.isDirty ? 'unsaved' : 'saved';
+    if (this.saveState.dataset.state !== status) {
+      const label = this.state.isDirty ? '未保存' : '已保存';
+      this.saveState.dataset.state = status;
+      this.saveStateText.textContent = label;
+      this.saveState.setAttribute('aria-label', `保存状态：${label}`);
+    }
+    const stats = formatStats(this.state.stats);
+    if (this.wordStats.textContent !== stats) this.wordStats.textContent = stats;
   }
 
   private restoreOutlinePreference(): void {
@@ -2326,6 +2332,12 @@ export class LullquillApp {
     this.outlineCloseCleanup = finish;
   }
 
+  private dismissOverlayOutline(): void {
+    if (this.state.outlineOpen && getComputedStyle(this.outlineEl).position === 'absolute') {
+      this.setOutlineOpen(false);
+    }
+  }
+
   private setOutlineOpen(open: boolean, userInitiated = false): void {
     if (this.state.outlineOpen === open) {
       if (userInitiated) {
@@ -2362,7 +2374,13 @@ export class LullquillApp {
     }
 
     if (open) {
-      this.updateOutlineActiveByCursor();
+      this.refreshOutline();
+      if (this.mode === 'source') {
+        this.updateOutlineActiveBySourceScroll();
+      } else {
+        this.updateOutlineActiveByCursor();
+        this.updateOutlineActiveByScroll();
+      }
       this.scrollActiveOutlineIntoView(false);
     }
     this.scheduleToolbarUpdate();
@@ -2374,12 +2392,19 @@ export class LullquillApp {
   }
 
   private refreshOutline(): void {
+    if (!this.state.outlineOpen) return;
     const headings = this.headingList();
-    const signature = `${this.mode}:${headings.map(h => `${h.level}:${h.pos}:${h.text}`).join('\u001f')}`;
-    if (signature !== this.outlineSignature) {
-      this.outlineSignature = signature;
-      this.renderOutlineList();
+    const rendered = this.renderedHeadings;
+    // A body edit can move every heading. Buttons resolve the current
+    // position by index on click, so their labels and focus stay valid.
+    if (
+      rendered && headings.length === rendered.length &&
+      headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text)
+    ) {
+      return;
     }
+    this.renderedHeadings = headings;
+    this.renderOutlineList();
   }
 
   private renderOutlineList(): void {
@@ -2394,6 +2419,7 @@ export class LullquillApp {
     }
     this.outlineEmpty.hidden = true;
 
+    const rows = document.createDocumentFragment();
     headings.forEach((heading, index) => {
       const item = document.createElement('li');
       item.className = 'outline__item';
@@ -2407,33 +2433,30 @@ export class LullquillApp {
       button.title = heading.text;
       button.addEventListener('click', () => this.onOutlineItemClick(index));
       item.appendChild(button);
-      this.outlineList.appendChild(item);
+      rows.appendChild(item);
     });
+    this.outlineList.appendChild(rows);
   }
 
   private setActiveOutline(index: number, scrollIntoView = false): void {
     if (index === this.activeOutlineIndex) {
       return;
     }
-    const buttons = this.outlineList.querySelectorAll<HTMLButtonElement>('.outline__link');
+    const previous = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
+    previous?.classList.remove('is-active');
+    previous?.removeAttribute('aria-current');
     this.activeOutlineIndex = index;
-    buttons.forEach((button, i) => {
-      const active = i === index;
-      button.classList.toggle('is-active', active);
-      if (active) {
-        button.setAttribute('aria-current', 'location');
-      } else {
-        button.removeAttribute('aria-current');
-      }
-    });
+    const current = this.outlineList.children[index]?.firstElementChild;
+    current?.classList.add('is-active');
+    current?.setAttribute('aria-current', 'location');
     if (index >= 0 && scrollIntoView && this.state.outlineOpen) {
       this.scrollActiveOutlineIntoView(true);
     }
   }
 
   private scrollActiveOutlineIntoView(smooth: boolean): void {
-    const button = this.outlineList.querySelector<HTMLButtonElement>('.outline__link.is-active');
-    if (!button) {
+    const button = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
+    if (!(button instanceof HTMLElement)) {
       return;
     }
     const nav = this.outlineNav;
@@ -2454,61 +2477,66 @@ export class LullquillApp {
     }
   }
 
-  private updateOutlineActiveByCursor(): void {
-    if (this.mode !== 'wysiwyg' || !this.editor) {
-      return;
-    }
-    const selectionFrom = this.editor.state.selection.from;
-    let index = -1;
-    for (let i = 0; i < this.headings.length; i += 1) {
-      if (this.headings[i].pos <= selectionFrom) {
-        index = i;
+  /** Heading positions and rendered tops are ordered in document flow. */
+  private headingAtOrBefore(count: number, position: number, positionAt: (index: number) => number): number {
+    let start = 0;
+    let end = count;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (positionAt(mid) <= position) {
+        start = mid + 1;
       } else {
-        break;
+        end = mid;
       }
     }
-    this.cursorHeadingPos = index >= 0 ? this.headings[index].pos : null;
-    this.setActiveOutline(index, true);
+    return start - 1;
+  }
+
+  private updateOutlineActiveByCursor(): void {
+    if (!this.state.outlineOpen || this.mode !== 'wysiwyg' || !this.editor) return;
+    const selectionFrom = this.editor.state.selection.from;
+    this.cursorHeadingIndex = this.headingAtOrBefore(this.headings.length, selectionFrom, i => this.headings[i].pos);
+    this.setActiveOutline(this.cursorHeadingIndex, true);
   }
 
   private updateOutlineActiveByCaret(): void {
-    if (this.mode !== 'source') {
-      return;
-    }
+    if (!this.state.outlineOpen || this.mode !== 'source') return;
     const caret = this.sourceEditor.selectionStart;
-    const line = this.sourceText.slice(0, caret).split('\n').length - 1;
-    let index = -1;
-    for (let i = 0; i < this.sourceHeadings.length; i += 1) {
-      if (this.sourceHeadings[i].line <= line) {
-        index = i;
-      } else {
-        break;
-      }
-    }
+    const index = this.headingAtOrBefore(this.sourceHeadings.length, caret, i => this.sourceHeadings[i].pos);
     this.setActiveOutline(index, true);
   }
 
+  private sourceHeadingTops(): number[] {
+    const width = this.sourceEditor.clientWidth;
+    const height = this.sourceEditor.clientHeight;
+    const theme = document.documentElement.dataset.theme;
+    const layout = this.sourceLayout;
+    if (layout && layout.headings === this.sourceHeadings && layout.width === width &&
+        layout.height === height && layout.theme === theme) {
+      return layout.tops;
+    }
+    const tops = measureSourceHeadings(this.sourceEditor, this.sourceHeadings);
+    this.sourceLayout = { headings: this.sourceHeadings, width, height, theme, tops };
+    return tops;
+  }
+
   private updateOutlineActiveBySourceScroll(): void {
-    if (this.mode !== 'source' || performance.now() < this.outlineLockUntil) {
+    if (this.mode !== 'source' || !this.state.outlineOpen || performance.now() < this.outlineLockUntil) {
       return;
     }
     const textarea = this.sourceEditor;
-    const style = window.getComputedStyle(textarea);
-    const lineHeight = Number.parseFloat(style.lineHeight) || 14 * 1.7;
-    const paddingTop = Number.parseFloat(style.paddingTop) || 48;
-    const readingLine = (textarea.scrollTop + textarea.clientHeight * SOURCE_READING_POSITION - paddingTop) / lineHeight;
-    let index = -1;
-    for (let i = 0; i < this.sourceHeadings.length; i += 1) {
-      if (this.sourceHeadings[i].line <= readingLine) {
-        index = i;
-      } else {
-        break;
-      }
-    }
-    if (index < 0 && this.sourceHeadings.length > 0) {
-      index = 0;
-    }
-    this.setActiveOutline(index, true);
+    const tops = this.sourceHeadingTops();
+    const readingLine = textarea.scrollTop + textarea.clientHeight * SOURCE_READING_POSITION;
+    const index = this.headingAtOrBefore(tops.length, readingLine, i => tops[i]);
+    this.setActiveOutline(tops.length ? Math.max(0, index) : -1, true);
+  }
+
+  private scrollToHeading(pane: HTMLElement, target: number): void {
+    const top = Math.max(0, Math.min(target, pane.scrollHeight - pane.clientHeight));
+    // A long smooth jump can outlast the selection lock and activate every
+    // intermediate heading. Animate only nearby destinations.
+    const nearby = Math.abs(top - pane.scrollTop) <= 2 * pane.clientHeight;
+    pane.scrollTo({ top, behavior: nearby && !prefersReducedMotion() ? 'smooth' : 'auto' });
   }
 
   private onOutlineItemClick(index: number): void {
@@ -2524,19 +2552,13 @@ export class LullquillApp {
       const caret = heading.pos + Math.max(0, textOffset);
       textarea.focus({ preventScroll: true });
       textarea.setSelectionRange(caret, caret);
-      const style = window.getComputedStyle(textarea);
-      const lineHeight = Number.parseFloat(style.lineHeight) || 14 * 1.7;
-      const paddingTop = Number.parseFloat(style.paddingTop) || 48;
       // Land on the same reading line used by the scroll handler. Round up
       // so a fractional pixel cannot select the preceding heading.
-      const target = Math.ceil(paddingTop + heading.line * lineHeight - textarea.clientHeight * SOURCE_READING_POSITION);
-      const max = Math.max(0, textarea.scrollHeight - textarea.clientHeight);
+      const target = Math.ceil(this.sourceHeadingTops()[index] - textarea.clientHeight * SOURCE_READING_POSITION);
       this.outlineLockUntil = performance.now() + 550;
-      textarea.scrollTo({
-        top: Math.min(max, Math.max(0, target)),
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      });
+      this.scrollToHeading(textarea, target);
       this.setActiveOutline(index, false);
+      this.dismissOverlayOutline();
       return;
     }
 
@@ -2546,7 +2568,7 @@ export class LullquillApp {
       return;
     }
     this.outlineLockUntil = performance.now() + 700;
-    this.cursorHeadingPos = heading.pos;
+    this.cursorHeadingIndex = index;
     this.setActiveOutline(index, true);
     editor.commands.focus(heading.pos + 1, { scrollIntoView: false });
 
@@ -2557,12 +2579,9 @@ export class LullquillApp {
       const domRect = dom.getBoundingClientRect();
       const absoluteTop = pane.scrollTop + (domRect.top - paneRect.top);
       const centered = absoluteTop - (pane.clientHeight - domRect.height) / 2;
-      const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
-      pane.scrollTo({
-        top: Math.min(max, Math.max(0, centered)),
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      });
+      this.scrollToHeading(pane, centered);
     }
+    this.dismissOverlayOutline();
   }
 
   private onSourceScroll(): void {
@@ -2583,9 +2602,12 @@ export class LullquillApp {
       this.workspace.schedulePersist();
     }
     this.scheduleToolbarUpdate();
-    if (this.mode !== 'wysiwyg' || !this.editor) {
-      return;
-    }
+    this.updateOutlineActiveByScroll();
+  }
+
+  private updateOutlineActiveByScroll(): void {
+    const editor = this.editor;
+    if (!this.state.outlineOpen || this.mode !== 'wysiwyg' || !editor) return;
     if (performance.now() < this.outlineLockUntil) {
       return;
     }
@@ -2595,37 +2617,25 @@ export class LullquillApp {
     }
 
     const paneRect = this.editorPane.getBoundingClientRect();
-    const cursorPos = this.cursorHeadingPos;
-    if (cursorPos !== null) {
-      const cursorIndex = this.headings.findIndex(h => h.pos === cursorPos);
-      const dom = cursorIndex >= 0 ? this.editor.view.nodeDOM(cursorPos) : null;
-      if (cursorIndex >= 0 && dom instanceof HTMLElement) {
+    const cursorHeading = this.headings[this.cursorHeadingIndex];
+    if (cursorHeading) {
+      const dom = editor.view.nodeDOM(cursorHeading.pos);
+      if (dom instanceof HTMLElement) {
         const rect = dom.getBoundingClientRect();
         const visible = rect.bottom > paneRect.top + 8 && rect.top < paneRect.bottom - 8;
         if (visible) {
-          this.setActiveOutline(cursorIndex, true);
+          this.setActiveOutline(this.cursorHeadingIndex, true);
           return;
         }
       }
     }
 
     const readingLine = paneRect.top + Math.min(170, Math.max(90, this.editorPane.clientHeight * 0.28));
-    let index = -1;
-    for (let i = 0; i < this.headings.length; i += 1) {
-      const dom = this.editor.view.nodeDOM(this.headings[i].pos);
-      if (!(dom instanceof HTMLElement)) {
-        continue;
-      }
-      if (dom.getBoundingClientRect().top <= readingLine) {
-        index = i;
-      } else {
-        break;
-      }
-    }
-    if (index < 0) {
-      index = 0;
-    }
-    this.setActiveOutline(index, true);
+    const index = this.headingAtOrBefore(this.headings.length, readingLine, i => {
+      const node = editor.view.nodeDOM(this.headings[i].pos);
+      return node instanceof HTMLElement ? node.getBoundingClientRect().top : Infinity;
+    });
+    this.setActiveOutline(Math.max(0, index), true);
   }
 
   private toast(message: string, kind: ToastKind = 'success'): void {
@@ -2651,7 +2661,7 @@ export class LullquillApp {
       return;
     }
     // Never let the WebView navigate away from the document. Plain clicks only
-    // move the caret; Ctrl/Cmd+Click is the single path that opens the link.
+    // move the caret. Modified clicks and the edit dialog use the same bridge.
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) {
       const href = anchor.getAttribute('href') ?? '';
@@ -3214,8 +3224,9 @@ export class LullquillApp {
     if (!currentEditor) {
       return;
     }
-    if (!result) {
+    if (!result || result.action === 'open') {
       currentEditor.commands.focus();
+      if (result && existing) await this.openExternalLink(existing.href);
       return;
     }
     if (result.action === 'remove') {
@@ -3395,7 +3406,7 @@ export class LullquillApp {
    */
   private notifyImageReferenceEditFallback(info: TextareaEditFallbackInfo): void {
     if (info.action === 'applied-non-undoable') {
-      this.toast('引用已更新，但当前环境不支持原生撤销，无法用 Ctrl+Z 撤回', 'info');
+      this.toast(`引用已更新，但当前环境不支持原生撤销，无法用 ${formatShortcut('Ctrl+Z')} 撤回`, 'info');
       return;
     }
     if (info.reason === 'read-only' || info.reason === 'disabled') {

@@ -16,6 +16,8 @@ import {
   type TextareaEditFallbackInfo,
   type TextareaEditResult,
 } from '../editor/source-edit';
+import { formatShortcut } from '../lib/platform';
+import { copySourceStyles } from './source-layout';
 import '../styles/find.css';
 
 type FindMode = 'wysiwyg' | 'source';
@@ -31,7 +33,7 @@ type FindAction =
   | 'replace-all';
 
 export interface FindReplaceOptions {
-  /** Host element for the floating bar. `null` / omitted mounts on document.body. */
+  /** Host element for the search row. `null` / omitted mounts on document.body. */
   mount?: HTMLElement | null;
   /** Always returns the *current* editor (it may be remounted between documents). */
   getEditor: () => Editor | null;
@@ -161,42 +163,6 @@ const ICON_CHEVRON_RIGHT = ['m9 5.5 6.5 6.5L9 18.5'] as const;
 const ICON_CHEVRON_UP = ['m5.5 14.5 6.5-6.5 6.5 6.5'] as const;
 const ICON_CHEVRON_DOWN = ['m5.5 9.5 6.5 6.5 6.5-6.5'] as const;
 const ICON_CLOSE = ['m6 6 12 12M18 6 6 18'] as const;
-
-/** Computed text metrics copied to the source-mode mirror so lines wrap identically. */
-const MIRROR_STYLE_PROPERTIES = [
-  'font-family',
-  'font-size',
-  'font-weight',
-  'font-style',
-  'font-variant',
-  'font-stretch',
-  'font-kerning',
-  'font-feature-settings',
-  'font-variation-settings',
-  'font-optical-sizing',
-  'line-height',
-  'letter-spacing',
-  'word-spacing',
-  'text-align',
-  'text-transform',
-  'text-indent',
-  'text-rendering',
-  'white-space',
-  'text-wrap',
-  'text-wrap-mode',
-  'text-wrap-style',
-  'overflow-wrap',
-  'word-break',
-  'line-break',
-  'tab-size',
-  'hyphens',
-  'direction',
-  'unicode-bidi',
-  'padding-top',
-  'padding-right',
-  'padding-bottom',
-  'padding-left',
-] as const;
 
 function createButton(action: FindAction, className: string): HTMLButtonElement {
   const button = document.createElement('button');
@@ -373,7 +339,6 @@ export class FindReplaceController implements FindBarWindowParticipant {
 
     this.replaceToggleBtn = createButton('toggle-replace', 'find-bar__replace-toggle');
     this.replaceToggleBtn.setAttribute('aria-label', '显示替换');
-    this.replaceToggleBtn.setAttribute('title', '替换 (Ctrl+H)');
     this.replaceToggleBtn.setAttribute('aria-expanded', 'false');
     this.replaceToggleBtn.setAttribute('aria-controls', 'find-replace-row');
     appendIcon(this.replaceToggleBtn, ICON_CHEVRON_RIGHT, 14);
@@ -1070,7 +1035,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     this.root.dataset.replaceOpen = String(this.replaceVisible);
     this.replaceToggleBtn.setAttribute('aria-expanded', String(this.replaceVisible));
     this.replaceToggleBtn.setAttribute('aria-label', this.replaceVisible ? '隐藏替换' : '显示替换');
-    this.replaceToggleBtn.setAttribute('title', this.replaceVisible ? '隐藏替换栏' : '替换 (Ctrl+H)');
+    this.replaceToggleBtn.setAttribute('title', this.replaceVisible ? '隐藏替换栏' : `替换 (${formatShortcut('Ctrl+H')})`);
   }
 
   private setReplaceVisible(visible: boolean, focusField: boolean): void {
@@ -1083,6 +1048,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     }
 
     if (visible) {
+      this.handleViewportResize();
       if (focusField) this.focusReplace();
       return;
     }
@@ -1544,7 +1510,15 @@ export class FindReplaceController implements FindBarWindowParticipant {
   // -------------------------------------------------------------------------
 
   private handleViewportResize = (): void => {
+    if (!this.openState) return;
     this.refreshSourceOverlayMetrics();
+    if (this.activeIndex < 0 || !this.root.contains(document.activeElement)) return;
+    if (this.activeMode === 'source' && this.overlayTextarea) {
+      this.scrollSourceMatchIntoView(this.overlayTextarea, this.activeIndex);
+    } else if (this.activeMode === 'wysiwyg') {
+      const editor = this.resolveEditor();
+      if (editor) this.scrollRichMatchIntoView(editor);
+    }
   };
 
   private handleSourceOverlayScroll = (): void => {
@@ -1555,7 +1529,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     const textarea = this.overlayTextarea;
     const mirror = this.sourceOverlayMirror;
     if (!textarea || !mirror) return;
-    this.copySourceOverlayStyles(textarea, mirror);
+    copySourceStyles(textarea, mirror);
     this.syncSourceOverlayGeometry(textarea);
   }
 
@@ -1605,10 +1579,12 @@ export class FindReplaceController implements FindBarWindowParticipant {
     textarea.addEventListener('scroll', this.handleSourceOverlayScroll, { passive: true });
     try {
       if (typeof ResizeObserver !== 'undefined') {
-        this.overlayResizeObserver = new ResizeObserver(() => {
-          this.refreshSourceOverlayMetrics();
-        });
+        this.overlayResizeObserver = new ResizeObserver(this.handleViewportResize);
         this.overlayResizeObserver.observe(textarea);
+        // Toggling the outline can shift a centred, max-width column without
+        // resizing the textarea. Its containing pane still changes width.
+        const pane = textarea.closest('.editor-pane');
+        if (pane) this.overlayResizeObserver.observe(pane);
       }
     } catch {
       this.overlayResizeObserver = null;
@@ -1626,19 +1602,6 @@ export class FindReplaceController implements FindBarWindowParticipant {
       }
     } catch {
       // `document.fonts` is unavailable in some embedded WebViews.
-    }
-  }
-
-  /** Copy every metric that influences line wrapping from the live textarea. */
-  private copySourceOverlayStyles(textarea: HTMLTextAreaElement, mirror: HTMLDivElement): void {
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
-    try {
-      const computed = window.getComputedStyle(textarea);
-      for (const property of MIRROR_STYLE_PROPERTIES) {
-        mirror.style.setProperty(property, computed.getPropertyValue(property));
-      }
-    } catch {
-      // Without computed styles the overlay simply remains empty-looking; typing is unaffected.
     }
   }
 
@@ -1680,7 +1643,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
     if (!overlay || !mirror) return;
 
     this.bindSourceOverlayTextarea(textarea);
-    this.copySourceOverlayStyles(textarea, mirror);
+    copySourceStyles(textarea, mirror);
 
     const value = textarea.value;
     const fragment = document.createDocumentFragment();
@@ -1773,7 +1736,7 @@ export class FindReplaceController implements FindBarWindowParticipant {
    */
   private notifySourceEditFallback(info: TextareaEditFallbackInfo): void {
     if (info.action === 'applied-non-undoable') {
-      this.emitToast('源码已替换，但当前环境不支持原生撤销，无法用 Ctrl+Z 撤回');
+      this.emitToast(`源码已替换，但当前环境不支持原生撤销，无法用 ${formatShortcut('Ctrl+Z')} 撤回`);
       return;
     }
     if (info.reason === 'read-only' || info.reason === 'disabled') {

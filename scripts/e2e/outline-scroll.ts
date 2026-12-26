@@ -148,6 +148,9 @@ await section('outline-composited-animation', async () => {
   eq(await page.locator('.outline__link.is-active').textContent(), '为代码而生', 'narrow outline click still sets the active heading');
   const narrowSel = await page.evaluate(() => { const e = window.__lqTest.editor; const { $from } = e.state.selection; return { type: $from.parent.type.name, text: $from.parent.textContent, scrollTop: window.__lqTest.element('#editor-pane').scrollTop }; });
   check(narrowSel.type === 'heading' && narrowSel.text === '为代码而生' && narrowSel.scrollTop > 100, 'narrow outline click still moves the caret and scrolls the editor to the heading', JSON.stringify(narrowSel));
+  eq(await page.locator('#outline').getAttribute('aria-hidden'), 'true', 'the narrow overlay closes to expose the destination');
+  await page.locator('#outline-toggle').click();
+  await sleep(300);
   await page.locator('#outline-close').click();
   await sleep(80);
   const narrowClosing = await page.evaluate(() => { const outer = window.__lqTest.element('#outline'); const pane = window.__lqTest.element('#editor-pane').getBoundingClientRect(); return { cls: outer.className, w: outer.getBoundingClientRect().width, paneX: pane.x, paneW: pane.width, aria: outer.getAttribute('aria-hidden'), inert: outer.hasAttribute('inert') }; });

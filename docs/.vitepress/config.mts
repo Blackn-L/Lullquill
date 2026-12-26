@@ -17,6 +17,20 @@ export default defineConfig({
   // outside docs/ (SECURITY.md, CONTRIBUTING.md, …). Keep those links as
   // written instead of failing the docs build on paths VitePress does not own.
   ignoreDeadLinks: true,
+  markdown: {
+    shikiSetup(shiki) {
+      // Match the editor's GitHub palette for comments, operators and list markers.
+      for (const name of shiki.getLoadedThemes()) {
+        const theme = shiki.getTheme(name)
+        theme.colorReplacements ??= {}
+        theme.colorReplacements['#6a737d'] = theme.type === 'dark' ? '#8b949e' : '#59636e'
+        if (theme.type === 'light') {
+          theme.colorReplacements['#d73a49'] = '#cf222e'
+          theme.colorReplacements['#e36209'] = '#953800'
+        }
+      }
+    },
+  },
   themeConfig: {
     logo: '/favicon.svg',
     siteTitle: 'Lullquill',
@@ -69,7 +83,7 @@ export default defineConfig({
           },
         },
         translations: {
-          button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
+          button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档 ⌘K / Ctrl+K' },
           modal: {
             displayDetails: '显示详细结果',
             resetButtonTitle: '清除搜索',
@@ -77,8 +91,8 @@ export default defineConfig({
             noResultsText: '没有找到结果',
             footer: {
               selectText: '选择', selectKeyAriaLabel: '回车键',
-              navigateText: '切换', navigateUpAriaLabel: '上方向键',
-              navigateDownAriaLabel: '下方向键', closeText: '关闭', closeKeyAriaLabel: '退出键',
+              navigateText: '切换', navigateUpKeyAriaLabel: '上方向键',
+              navigateDownKeyAriaLabel: '下方向键', closeText: '关闭', closeKeyAriaLabel: '退出键',
             },
           },
         },

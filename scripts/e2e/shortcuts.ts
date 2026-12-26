@@ -56,7 +56,8 @@ await section('shortcuts-commands-and-source-outline', async () => {
   await press('ControlOrMeta+/');
   await sleep(120);
   const filler = Array.from({ length: 32 }, (_, i) => `这是第 ${i + 1} 行用于撑开文档的普通段落。`).join('\n\n');
-  const longSource = `# 开始章节\n\n${filler}\n\n## 目标章节\n\n目标段落内容。\n\n${filler}\n\n### 末尾章节\n\n最后内容。\n`;
+  const wrapped = '同一行的长段落应当按视觉行定位。'.repeat(120);
+  const longSource = `# 开始章节\n\n${wrapped}\n\n## 目标章节\n\n目标段落内容。\n\n${filler}\n\n### 末尾章节\n\n最后内容。\n`;
   await page.locator('#source-editor').fill(longSource);
   await sleep(180);
   await press('ControlOrMeta+Shift+l');
@@ -77,6 +78,14 @@ await section('shortcuts-commands-and-source-outline', async () => {
   check(sourceJump.focused && sourceJump.caretText === '目标章节', 'source outline click places caret on heading text', JSON.stringify(sourceJump));
   check(sourceJump.scrollTop > 100, 'source outline click scrolls textarea', JSON.stringify(sourceJump));
   eq(sourceJump.active, '目标章节', 'clicked source heading becomes active');
+  await press('Escape');
+  await press('Tab');
+  eq(await page.evaluate(() => document.activeElement?.id), 'theme-tag', 'Escape then Tab leaves the source field');
+  await press('Shift+Tab');
+  await press('Escape');
+  await press('Shift+Tab');
+  check(await page.evaluate(() => document.activeElement?.classList.contains('outline__link')), 'Escape then Shift+Tab reaches the outline');
+  eq(await page.inputValue('#source-editor'), longSource, 'leaving the source field does not indent the document');
   await press('ControlOrMeta+Shift+l');
   await sleep(220);
   await press('ControlOrMeta+/');

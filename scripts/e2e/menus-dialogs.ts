@@ -80,6 +80,13 @@ await section('menus-and-dialogs', async () => {
   const kbdBg = await page.locator('.shortcut-row kbd').first().evaluate(el => getComputedStyle(el).backgroundColor);
   eq(kbdBg, 'rgb(246, 248, 250)', 'kbd pill background #f6f8fa');
   await page.screenshot({ path: path.join(shots, '22-shortcuts-modal-1180.png') });
+  await press('Shift+Tab');
+  check(await page.locator('.modal-body:focus').count(), 'keyboard reaches the shortcut list');
+  await press('End');
+  await page.waitForFunction(() => {
+    const body = window.__lqTest.element('.modal-body');
+    return body.scrollTop + body.clientHeight >= body.scrollHeight - 1;
+  }, null, { timeout: 2000 });
   // Focus trap: shift+tab repeatedly stays inside dialog.
   for (let i = 0; i < 12; i += 1) await press('Shift+Tab');
   check(await page.locator('.modal-card').evaluate(el => el.contains(document.activeElement)), 'Tab focus stays trapped in dialog');

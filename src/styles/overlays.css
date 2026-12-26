@@ -251,6 +251,10 @@
   min-width: 0;
 }
 
+.modal--form input[required] {
+  scroll-margin-block-end: 24px;
+}
+
 .field-hint {
   margin: 0;
   color: var(--lq-text-muted);
@@ -272,6 +276,11 @@
 .modal--shortcuts .modal-body {
   padding-top: 10px;
   padding-bottom: 8px;
+}
+
+.modal--shortcuts .modal-body:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: -2px;
 }
 
 .modal--shortcuts .modal-footer {

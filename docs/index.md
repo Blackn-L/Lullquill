@@ -4,10 +4,11 @@ title: 落笔无声
 hero:
   name: Lullquill
   text: 落笔无声
-  tagline: 本地优先、轻量、所见即所得的 Markdown 编辑器。三套令牌化主题，原生 Rust 文本引擎与原子保存，让写作保持安静、跟手、可靠。
+  tagline: 一款轻量的 Markdown 编辑器。边写边看排版，文件保存在本机。
   image:
-    src: /screenshots/overview.png
-    alt: Lullquill 默认浅色主题的欢迎页
+    light: /screenshots/overview.png
+    dark: /screenshots/github-dark.png
+    alt: Lullquill 编辑器中的 Markdown 排版
   actions:
     - theme: brand
       text: 开始使用
@@ -15,42 +16,53 @@ hero:
     - theme: alt
       text: 下载 Windows 版
       link: https://github.com/Blackn-L/Lullquill/releases/latest
-    - theme: alt
-      text: GitHub 仓库
-      link: https://github.com/Blackn-L/Lullquill
-features:
-  - icon: ✍️
-    title: 所见即所得
-    details: 直接书写 Markdown，标题、强调、任务、引用、代码高亮、GFM 表格与图片在同一张纸面上实时排版；支持 Markdown 粘贴解析与双向源模式。
-  - icon: 🎨
-    title: 三套完整主题
-    details: GitHub 浅色、GitHub 深色与暖纸。原始色板、113 项语义令牌与 Tailwind / shadcn 映射分层，正文、代码高亮、菜单、对话框、懒加载浮层与 Toast 一同切换。
-  - icon: ⚡
-    title: 为长文保留跟手
-    details: 修订号与不可变节点指纹即时跟踪未保存状态，不再逐键序列化全文；字数、大纲与源码分析去抖后由 TypeScript 或 Rust 原生引擎一次计算。
-  - icon: 🛡️
-    title: 写入可靠
-    details: 保存先写同目录临时文件、落盘后原子替换；失败清理临时文件并保留原稿。UTF-8 / UTF-16 严格解码，外部链接白名单与最小权限边界。
-  - icon: 🧩
-    title: 可扩展的组件基础
-    details: 对话框、表单、主题菜单与 Toast 由 shadcn/ui（Radix）驱动，全部消费自有主题令牌；新增主题或通用控件都有清晰入口。
-  - icon: 🌿
-    title: 本地优先
-    details: 标准 Markdown 文件留在本机，无账号、无遥测、无云同步。内置搜索与键盘导航，尊重系统“减少动态效果”偏好。
 ---
 
-## 看看不同光线下的 Lullquill
+<script setup>
+import { useData, withBase } from 'vitepress'
 
-| GitHub 浅色（默认） | GitHub 深色 |
-| --- | --- |
-| ![GitHub 浅色主题](/screenshots/overview.png) | ![GitHub 深色主题的代码块、表格与大纲](/screenshots/github-dark.png) |
-| **暖纸（Paper）** | **大纲、代码与表格** |
-| ![暖纸主题](/screenshots/paper.png) | ![浅色主题下的大纲、代码与表格](/screenshots/outline.png) |
+const { isDark } = useData()
+const lightImage = withBase('/screenshots/overview.png')
+const darkImage = withBase('/screenshots/github-dark.png')
+const paperImage = withBase('/screenshots/paper.png')
+const outlineImage = withBase('/screenshots/outline.png')
+</script>
 
-## 从这里继续
+<nav class="lq-guide-links" aria-label="使用指南">
 
-- 第一次使用：阅读[快速开始](/guide/)。
-- 想了解每个快捷键与编辑技巧：查看[编辑与快捷键](/guide/editing)。
-- 想换主题或设计新主题：查看[主题与界面](/guide/themes)。
-- 关心文件安全、未保存判定与原子写：阅读[文件与可靠性](/guide/files)。
-- 了解各平台现状与扩展方向：查看[平台与边界](/guide/platforms)及[架构](/ARCHITECTURE)。
+[编辑与快捷键](/guide/editing)
+[主题与界面](/guide/themes)
+[保存与恢复](/guide/files)
+[平台支持](/guide/platforms)
+[架构与扩展](/ARCHITECTURE)
+
+</nav>
+
+## 编辑示例
+
+<div class="lq-examples">
+  <figure v-if="isDark">
+    <a :href="lightImage">
+      <img :src="lightImage" width="1180" height="800" loading="lazy" decoding="async" alt="GitHub 浅色主题下的欢迎页，包含标题、引用和任务清单">
+    </a>
+    <figcaption>用标题和引用组织正文</figcaption>
+  </figure>
+  <figure v-else>
+    <a :href="darkImage">
+      <img :src="darkImage" width="1180" height="800" loading="lazy" decoding="async" alt="GitHub 深色主题下的 Rust 代码块和快捷键表格">
+    </a>
+    <figcaption>查看代码的语法高亮</figcaption>
+  </figure>
+  <figure>
+    <a :href="paperImage">
+      <img :src="paperImage" width="1180" height="800" loading="lazy" decoding="async" alt="暖纸主题下的任务清单，前两项已勾选">
+    </a>
+    <figcaption>用任务清单记录进度</figcaption>
+  </figure>
+  <figure>
+    <a :href="outlineImage">
+      <img :src="outlineImage" width="1180" height="800" loading="lazy" decoding="async" alt="左侧大纲选中“为代码而生”，右侧显示对应章节">
+    </a>
+    <figcaption>从大纲跳转到章节</figcaption>
+  </figure>
+</div>

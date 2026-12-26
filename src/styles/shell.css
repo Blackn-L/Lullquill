@@ -21,11 +21,13 @@
 .titlebar {
   position: relative;
   z-index: 100;
-  display: flex;
+  display: grid;
+  /* Equal side tracks centre the title until the menus or controls need
+     more space. Their intrinsic widths include touch padding and text zoom. */
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
   min-width: 0;
   height: var(--lq-titlebar-h);
-  padding-left: 12px;
   background: var(--lq-canvas);
   border-bottom: 1px solid transparent;
   transition: border-color 0.18s ease;
@@ -39,10 +41,11 @@
 
 .titlebar__brand {
   display: flex;
+  justify-self: start;
   align-items: center;
   gap: 8px;
   height: 100%;
-  flex-shrink: 0;
+  margin-left: 12px;
 }
 
 .brand-mark {
@@ -97,16 +100,14 @@
 }
 
 .titlebar__doc {
-  position: absolute;
-  left: 50%;
-  top: 0;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   max-width: min(34vw, 380px);
   min-width: 0;
   height: 100%;
-  transform: translateX(-50%);
+  margin: 0 8px;
   color: var(--lq-text-muted);
   font-size: 13px;
   font-weight: 400;
@@ -130,11 +131,11 @@
 }
 
 .titlebar__actions {
+  grid-column: 3;
+  justify-self: end;
   display: flex;
   align-items: center;
   height: 100%;
-  margin-left: auto;
-  flex-shrink: 0;
 }
 
 .titlebar__outline-toggle {
@@ -348,17 +349,16 @@
 
 .outline__link.is-active::before {
   content: '';
-  position: absolute;
-  top: 5px;
-  bottom: 5px;
-  left: 0;
-  width: 2.5px;
-  border-radius: 0 3px 3px 0;
-  background: var(--lq-accent);
+  display: inline-block;
+  /* Use the level's existing indent. The solid dot also survives forced colors. */
+  margin: 0 6px 2px -12px;
+  border: 3px solid currentColor;
+  border-radius: 50%;
 }
 
 .outline__link.is-active:hover {
   background: var(--lq-surface-active);
+  color: var(--lq-accent-hover);
 }
 
 .outline__empty {
@@ -412,6 +412,7 @@
 .editor-pane.is-source .editor-column {
   display: flex;
   flex-direction: column;
+  container-type: size;
   height: 100%;
   min-height: 0;
   padding-top: 0;
@@ -426,6 +427,8 @@
   min-height: 0;
   margin: 0;
   padding: 48px 0 35vh;
+  /* Leave room for text even when the search controls occupy several rows. */
+  padding-block: min(48px, 20cqh) min(35vh, 40cqh);
   overflow-x: hidden;
   overflow-y: auto;
   border: 0;
@@ -725,11 +728,8 @@
     --lq-column-pad: 30px;
   }
 
-  .titlebar {
-    padding-left: 10px;
-  }
-
   .titlebar__brand {
+    margin-left: 10px;
     gap: 6px;
   }
 
@@ -847,8 +847,8 @@
     --lq-column-pad: 16px;
   }
 
-  .titlebar {
-    padding-left: 4px;
+  .titlebar__brand {
+    margin-left: 4px;
   }
 
   .titlebar__brand,
@@ -902,28 +902,14 @@
 /* Platform-aware desktop chrome                                              */
 /* -------------------------------------------------------------------------- */
 
-/* macOS uses Tauri's native Overlay titlebar: the traffic lights sit over the
-   top-left corner, so the in-app brand/menu start after their reserved gutter.
-   This selector is more specific than the narrow-window padding overrides so
-   the clearance is kept at every width. */
-.app-shell[data-platform='macos'] .titlebar {
-  min-width: 0;
-  padding-left: 78px;
+/* Include the native macOS traffic lights in the left track's minimum size. */
+.app-shell[data-platform='macos'] .titlebar__brand {
+  margin-left: 78px;
 }
 
-/* At the default 1180px width the document title stays absolutely centred and
-   still clears the brand. Between the compact breakpoints there is not enough
-   room for both, so the title joins the flex row and ellipsises between brand
-   and outline toggle instead of overlapping either side. */
 @media (max-width: 1168px) {
   .app-shell[data-platform='macos'] .titlebar__doc {
-    position: static;
-    flex: 1 1 0%;
-    justify-content: center;
     max-width: none;
-    min-width: 0;
-    margin: 0 8px;
-    transform: none;
   }
 }
 

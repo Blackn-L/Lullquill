@@ -157,6 +157,7 @@ function FolderMenu(props: FolderMenuProps) {
 
   const view = readyListing ? buildFolderView(readyListing, tabs, activeTabId) : null;
   const entryCount = view?.entries.length ?? 0;
+  const popupRole = entryCount > 0 ? 'menu' : 'dialog';
 
   // Radix moves focus into the menu as it opens; while the async listing is
   // still loading there are no rows yet, so keyboard openings land on the menu
@@ -196,6 +197,7 @@ function FolderMenu(props: FolderMenuProps) {
           type="button"
           id="folder-menu-trigger"
           className="folder-trigger"
+          aria-haspopup={popupRole}
           aria-label={triggerAriaLabel}
           title={triggerTitle}
           onPointerDown={() => {
@@ -214,6 +216,9 @@ function FolderMenu(props: FolderMenuProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         ref={contentRef}
+        role={popupRole}
+        aria-orientation={popupRole === 'menu' ? 'vertical' : undefined}
+        aria-describedby={popupRole === 'dialog' ? 'folder-message' : undefined}
         className="folder-menu w-[312px] max-w-[calc(100vw-16px)]"
         style={{ maxHeight: 'min(380px, var(--radix-dropdown-menu-content-available-height))' }}
         side="bottom"
@@ -246,7 +251,7 @@ function FolderMenu(props: FolderMenuProps) {
         }}
       >
         {savedPath === null ? (
-          <div className="folder-menu__empty folder-menu__empty--unsaved" role="status">
+          <div id="folder-message" className="folder-menu__empty folder-menu__empty--unsaved" role="status">
             <Folder className="folder-menu__empty-icon" size={21} strokeWidth={1.6} aria-hidden="true" />
             <p className="folder-menu__empty-title">保存后可查看同目录文档</p>
             <p className="folder-menu__empty-text">
@@ -275,12 +280,12 @@ function FolderMenu(props: FolderMenuProps) {
             </div>
             <DropdownMenuSeparator className="folder-menu__separator" />
             {errorMessage !== null ? (
-              <p className="folder-menu__error" role="alert">
+              <p id="folder-message" className="folder-menu__error" role="alert">
                 {errorMessage}
               </p>
             ) : readyListing && view ? (
               view.entries.length === 0 ? (
-                <div className="folder-menu__empty folder-menu__empty--folder" role="status">
+                <div id="folder-message" className="folder-menu__empty folder-menu__empty--folder" role="status">
                   <FileText className="folder-menu__empty-icon" size={18} strokeWidth={1.6} aria-hidden="true" />
                   <p className="folder-menu__empty-text">这个文件夹里暂时没有 Markdown 文件。</p>
                 </div>
@@ -372,7 +377,7 @@ function FolderMenu(props: FolderMenuProps) {
                 ))
               )
             ) : (
-              <div className="folder-menu__status" role="status" aria-live="polite">
+              <div id="folder-message" className="folder-menu__status" role="status" aria-live="polite">
                 <LoaderCircle
                   className="folder-menu__spinner size-[15px] motion-safe:animate-spin"
                   size={15}

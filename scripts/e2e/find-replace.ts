@@ -20,13 +20,14 @@ await section('find-replace-rich', async () => {
   const findItem = menuItem('edit.find');
   const replaceItem = menuItem('edit.replace');
   const findKey = isMac ? '⌘F' : 'Ctrl+F';
-  const replaceKey = isMac ? '⌘H' : 'Ctrl+H';
+  const replaceKey = isMac ? '⌃H' : 'Ctrl+H';
   check((await findItem.innerText()).includes('查找…') && (await findItem.locator('kbd').innerText()) === findKey, `edit.find shows 查找… with ${findKey}`);
   check((await replaceItem.innerText()).includes('替换…') && (await replaceItem.locator('kbd').innerText()) === replaceKey, `edit.replace shows 替换… with ${replaceKey}`);
   await findItem.click();
   await sleep(140);
   let ui = await findUi();
   check(ui.present && !ui.hidden && ui.activeId === 'find-query' && ui.replaceOpen === 'false', 'menu 编辑 → 查找… opens the find bar focused on the query', JSON.stringify(ui));
+  eq(await page.locator('[data-find-action="toggle-replace"]').getAttribute('title'), `替换 (${replaceKey})`, 'replace disclosure matches the Edit menu shortcut');
   await press('Escape');
   await sleep(70);
   ui = await findUi();
@@ -183,7 +184,7 @@ await section('find-replace-rich', async () => {
   eq(cleanState.isDirty, false, 'welcome document starts clean before replace');
   eq(await page.locator('#dirty-dot').isVisible(), false, 'dirty dot hidden before replace');
   eq(await page.locator('.tab-item.is-active').evaluate(el => el.classList.contains('is-dirty')), false, 'active tab starts without dirty indicator');
-  await press('ControlOrMeta+h');
+  await press('Control+h');
   await sleep(90);
   ui = await findUi();
   check(!ui.hidden && ui.replaceOpen === 'true' && ui.activeId === 'find-query', 'Ctrl+H opens the rich find bar with replace row', JSON.stringify(ui));

@@ -44,7 +44,10 @@ await section('links-and-images', async () => {
   eq(await page.locator('#link-href').inputValue(), 'https://example.com/docs', 'existing href prefilled');
   eq(await page.locator('[data-action="remove"]').isVisible(), true, 'remove link button visible when editing');
   eq(await page.evaluate(() => document.activeElement?.id), 'link-href', 'focus on href when editing');
+  await press('Tab');
+  eq(await page.locator('[data-action="open"]:focus').count(), 1, 'Tab reaches Open for an existing external link');
   await page.locator('#link-href').fill('example.org/new page');
+  check(await page.locator('[data-action="open"]').isDisabled(), 'a pending address edit cannot open the old link');
   await press('Enter');
   await sleep(200);
   const edited = await page.evaluate(() => ({

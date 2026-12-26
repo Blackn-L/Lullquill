@@ -154,8 +154,8 @@
   --lq-control-border: var(--lq-raw-ghl-gray-450);
   --lq-control-hover-bg: var(--lq-raw-ghl-gray-50);
   --lq-input-bg: var(--lq-raw-ghl-white);
-  --lq-input-border: var(--lq-raw-ghl-gray-250);
-  --lq-input-border-hover: var(--lq-raw-ghl-gray-400);
+  --lq-input-border: var(--lq-raw-ghl-gray-500);
+  --lq-input-border-hover: var(--lq-raw-ghl-gray-600);
   --lq-input-placeholder: var(--lq-raw-ghl-gray-550);
   --lq-button-bg: var(--lq-raw-ghl-white);
   --lq-button-text: var(--lq-raw-ghl-ink);
@@ -346,8 +346,8 @@
   --lq-control-border: var(--lq-raw-ghd-gray-control-border);
   --lq-control-hover-bg: var(--lq-raw-ghd-surface);
   --lq-input-bg: var(--lq-raw-ghd-canvas);
-  --lq-input-border: var(--lq-raw-ghd-border);
-  --lq-input-border-hover: var(--lq-raw-ghd-border-strong);
+  --lq-input-border: var(--lq-control-border);
+  --lq-input-border-hover: var(--lq-raw-ghd-fg-faint);
   --lq-input-placeholder: var(--lq-raw-ghd-fg-faint);
   --lq-button-bg: var(--lq-raw-ghd-button);
   --lq-button-text: var(--lq-raw-ghd-fg);
@@ -439,6 +439,7 @@
   --lq-raw-paper-border-soft: #eae0cd;
   --lq-raw-paper-border-subtle: #e4d8c2;
   --lq-raw-paper-border-strong: #b09c7d;
+  --lq-raw-paper-border-field: #927b60;
   --lq-raw-paper-border-button-hover: #b7a383;
   --lq-raw-paper-rust: #a4471f;
   --lq-raw-paper-rust-hover: #8f3b17;
@@ -539,8 +540,8 @@
   --lq-control-border: var(--lq-raw-paper-ink-faint);
   --lq-control-hover-bg: var(--lq-raw-paper-linen);
   --lq-input-bg: var(--lq-raw-paper-raised);
-  --lq-input-border: var(--lq-raw-paper-border);
-  --lq-input-border-hover: var(--lq-raw-paper-border-strong);
+  --lq-input-border: var(--lq-raw-paper-border-field);
+  --lq-input-border-hover: var(--lq-raw-paper-ink-faint);
   --lq-input-placeholder: var(--lq-raw-paper-ink-faint);
   --lq-button-bg: var(--lq-raw-paper-raised);
   --lq-button-text: var(--lq-raw-paper-ink);

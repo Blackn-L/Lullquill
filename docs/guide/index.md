@@ -54,12 +54,12 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-使用文档描述当前 v0.1.4 实现（2026-12-25 版本准备中）。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`；也可从当前源码构建体验最新改动。
+本指南适用于 v0.1.4。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
 :::
 
 ## 常用快捷键速览
 
-Windows / Linux 桌面使用 `Ctrl`，macOS 习惯使用 `Cmd`；界面目前统一显示 `Ctrl` 文案。应用内“帮助 → 快捷键速查”列出完整列表。
+下表使用 Windows 和 Linux 键位。macOS 上大多数命令使用 `⌘`（Command），切换标签、替换和引用使用 `⌃`（Control）。在“帮助 → 快捷键速查”中查看当前系统的按键。
 
 | 场景 | 快捷键 |
 | --- | --- |
