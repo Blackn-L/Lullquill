@@ -15,7 +15,7 @@ import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight';
 import { Image } from '@tiptap/extension-image';
 import { Link } from '@tiptap/extension-link';
 import { Placeholder } from '@tiptap/extension-placeholder';
-import { TableKit } from '@tiptap/extension-table';
+import { Table, TableKit } from '@tiptap/extension-table';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Markdown } from '@tiptap/markdown';
 import { TextSelection } from '@tiptap/pm/state';
@@ -90,6 +90,42 @@ const ResolvedImage = Image.extend({
       }
     }
     return ['img', mergeAttributes(this.options.HTMLAttributes, attrs)];
+  },
+});
+
+// Marked offers the entire remaining document at every block. Reuse TipTap's
+// anchored marker check before parseIndentedBlocks splits it into lines.
+const taskListTokenizer = TaskList.config.markdownTokenizer!;
+const MarkdownTaskList = TaskList.extend({
+  markdownTokenizer: {
+    ...taskListTokenizer,
+    tokenize(src, tokens, lexer) {
+      if (typeof taskListTokenizer.start === 'function' && taskListTokenizer.start(src) < 0) {
+        return undefined;
+      }
+      return taskListTokenizer.tokenize(src, tokens, lexer);
+    },
+  },
+});
+
+// TipTap only needs two lines for its start probe. The delimiter must contain
+// a pipe, but a single-column table can have a header without one.
+const TABLE_HEAD_RE = /^[^\n]*\n[ \t:-]*\|[ \t|:-]*(?=\n|$)/;
+const tableTokenizer = Table.config.markdownTokenizer!;
+const MarkdownTable = Table.extend({
+  markdownTokenizer: {
+    ...tableTokenizer,
+    start(src) {
+      const head = TABLE_HEAD_RE.exec(src);
+      return head && typeof tableTokenizer.start === 'function' ? tableTokenizer.start(head[0]) : -1;
+    },
+    tokenize(src, tokens, lexer) {
+      if (!TABLE_HEAD_RE.test(src)) return undefined;
+      // Match TipTap's candidate boundary so restoring raw after escaping code
+      // pipes only splits the candidate, even when more blocks follow.
+      const end = src.indexOf('\n\n');
+      return tableTokenizer.tokenize(end < 0 ? src : src.slice(0, end), tokens, lexer);
+    },
   },
 });
 
@@ -314,15 +350,14 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       exitOnTripleEnter: true,
       exitOnArrowDown: true,
     }),
-    TableKit.configure({
-      table: {
-        resizable: false,
-        lastColumnResizable: false,
-        renderWrapper: true,
-        allowTableNodeSelection: true,
-      },
+    MarkdownTable.configure({
+      resizable: false,
+      lastColumnResizable: false,
+      renderWrapper: true,
+      allowTableNodeSelection: true,
     }),
-    TaskList,
+    TableKit.configure({ table: false }),
+    MarkdownTaskList,
     TaskItemWithoutBuiltInRule.configure({
       nested: true,
       a11y: {

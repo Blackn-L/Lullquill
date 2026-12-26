@@ -1,6 +1,6 @@
 import { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { clampSourceScrollTop, normalizeSourceViewRange, type SourceViewSnapshot } from '../lib/close-active';
+import { clampSourceScrollTop, normalizeSourceViewRange, type SourceViewRange, type SourceViewSnapshot } from '../lib/close-active';
 import { normalizeMarkdown } from '../lib/markdown';
 import { RevisionTracker } from '../lib/revision';
 import type { TextStats } from '../lib/text';
@@ -64,9 +64,9 @@ export class EditorSession {
     return this.state.mode;
   }
 
-  mount(tab: WorkspaceTab, sourceView: SourceViewSnapshot | null): void {
-    const draft = sourceView?.rawText ?? normalizeMarkdown(tab.draftMarkdown);
-    this.state.mode = sourceView ? 'source' : 'wysiwyg';
+  mount(tab: WorkspaceTab, sourceView: SourceViewSnapshot | null): SourceViewRange | null {
+    const raw = sourceView?.rawText ?? tab.draftMarkdown;
+    const draft = normalizeMarkdown(raw);
     this.state.tabId = tab.id;
     this.state.path = tab.path;
     this.state.title = tab.title || UNTITLED_TITLE;
@@ -77,17 +77,31 @@ export class EditorSession {
 
     const editor = this.mountEditor(draft);
     const dirty = tab.isDirty || tab.forceDirty;
-    // A clean rich load adopts the parser's canonical serialization. Raw drafts
-    // and dirty tabs keep their saved baseline independent of the live draft.
-    const canonical = sourceView ? normalizeMarkdown(draft) : this.getRichMarkdown();
-    tab.draftMarkdown = canonical;
-    tab.baselineMarkdown = dirty || sourceView ? normalizeMarkdown(tab.baselineMarkdown) : canonical;
+    const rich = sourceView ? draft : this.getRichMarkdown();
+    const baseline = dirty ? this.docFromMarkdown(tab.baselineMarkdown) : editor.state.doc;
+    if (baseline) this.revisions.markSaved(baseline);
+
+    // Legacy recovery snapshots carry only text. A reference definition, for
+    // example, can disappear in the rich tree and make a real edit look clean.
+    const selection = tab.selection?.mode === 'source' ? tab.selection : null;
+    const losesDraft = dirty && (
+      rich !== raw || (draft !== tab.baselineMarkdown && baseline?.eq(editor.state.doc))
+    );
+    const useSource = Boolean(sourceView || losesDraft || (selection && rich !== draft));
+    this.state.mode = useSource ? 'source' : 'wysiwyg';
+    tab.draftMarkdown = useSource ? raw : rich;
+    tab.baselineMarkdown = dirty || useSource ? normalizeMarkdown(tab.baselineMarkdown) : tab.draftMarkdown;
     tab.isDirty = dirty;
     this.state.isDirty = dirty;
     this.state.baselineMarkdown = tab.baselineMarkdown;
-    const baseline = dirty ? this.docFromMarkdown(tab.baselineMarkdown) : editor.state.doc;
-    if (baseline) this.revisions.markSaved(baseline);
-    this.setSource(sourceView?.rawText ?? null);
+    this.setSource(useSource ? raw : null);
+    if (!useSource) return null;
+    return sourceView ?? {
+      selectionStart: selection?.from ?? 0,
+      selectionEnd: selection?.to ?? 0,
+      selectionDirection: 'none',
+      scrollTop: tab.scrollTop,
+    };
   }
 
   private setSource(raw: string | null): void {
@@ -247,7 +261,7 @@ export class EditorSession {
     };
   }
 
-  restoreSourceView(tab: WorkspaceTab, snapshot: SourceViewSnapshot): void {
+  restoreSourceView(tab: WorkspaceTab, snapshot: SourceViewRange, focus = true): void {
     const range = normalizeSourceViewRange(snapshot, this.sourceText.length);
     const editor = this.sourceEditor;
     editor.setSelectionRange(range.selectionStart, range.selectionEnd, range.selectionDirection);
@@ -264,7 +278,7 @@ export class EditorSession {
       mode: 'source',
     };
     tab.scrollTop = appliedScroll;
-    editor.focus({ preventScroll: true });
+    if (focus) editor.focus({ preventScroll: true });
   }
 
   getRichMarkdown(): string {
@@ -279,6 +293,11 @@ export class EditorSession {
       return normalizeMarkdown(this.sourceText);
     }
     return this.getRichMarkdown();
+  }
+
+  /** Recovery and tab switches keep the text the user can still edit. */
+  getDraftMarkdown(): string {
+    return this.mode === 'source' ? this.sourceText : this.getRichMarkdown();
   }
 
   plainTextOf(doc: ProseMirrorNode): string {

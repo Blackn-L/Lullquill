@@ -94,7 +94,6 @@ export class NativeDesktop {
   beforeInvoke: ((...args: [...NativeRequest, mock: NativeDesktop]) => void | Promise<void>) | null = null;
   listOverride: RecoverySnapshot[] | null = null;
   folderOverride: FolderListing | null = null;
-  writeOverride: CheckedWriteResult | null = null;
 
   constructor(page: Page) {
     this.page = page;
@@ -139,11 +138,6 @@ export class NativeDesktop {
   }
 
   private checkedWrite(args: CheckedWriteArgs): CheckedWriteResult {
-    if (this.writeOverride) {
-      const override = this.writeOverride;
-      this.writeOverride = null;
-      return override;
-    }
     const current = this.stamp(args.path);
     const expected = args.expectedFingerprint ?? null;
     const mayWrite = current.exists
@@ -191,7 +185,10 @@ export class NativeDesktop {
       case 'read_markdown_file': {
         const content = this.files.get(args.path);
         if (content === undefined) throw `无法读取文件“${args.path}”：文件不存在。`;
-        return { path: args.path, name: this.basename(args.path), content };
+        return {
+          path: args.path, name: this.basename(args.path), content,
+          fingerprint: this.fp(content), modifiedMs: this.mtimes.get(args.path) ?? null,
+        };
       }
       case 'write_markdown_file':
         throw new Error('legacy unchecked write must not be used for saves');

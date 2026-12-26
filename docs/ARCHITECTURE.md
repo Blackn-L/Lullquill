@@ -6,7 +6,7 @@
 
 ## 1. 设计原则与边界
 
-- **本地优先、单窗口多标签、共享一个编辑器**：没有账号、云同步、遥测或远程服务。窗口内可以打开多个文档标签，但 ProseMirror/源码 textarea 仍是单实例：切换时先捕获草稿、选区/滚动、恢复副本，再重挂载目标标签；撤销历史和显示模式不按标签保留。会话清单不含正文，未保存内容只进入独立恢复区。
+- **本地优先、单窗口多标签、共享一个编辑器**：没有账号、云同步、遥测或远程服务。窗口内可以打开多个文档标签，但 ProseMirror/源码 textarea 仍是单实例：切换时先捕获草稿、选区/滚动、恢复副本，再重挂载目标标签；撤销历史按当前编辑器实例维护。切回标签时优先使用富文本，可能丢失源码的草稿会回到源码模式。会话清单不含正文，未保存内容只进入独立恢复区。
 - **原生引擎与外壳 + Web 技术编辑体验**：Rust 不实现富文本编辑器；它负责窗口、原生对话框插件、字节与编码、异步原子文件读写、外部链接白名单、启动参数、窗口事件，以及可移植的文本分析。TipTap / ProseMirror 负责文档模型、输入规则、粘贴、序列化、高亮与表格。
 - **响应式与可扩展界面**：React 岛采用 shadcn/ui（Radix）原语承载浮层、表单、主题菜单与 Toast；桌面强交互壳层与文档控制器保留原生 TypeScript。全部视觉消费同一套语义令牌，组件不散落硬编码颜色。
 - **正确性优先于表面流畅**：脏状态必须即时且能识别“回到基线”；派生统计允许短暂去抖但过期结果必须丢弃；保存失败必须保留原文件。
@@ -21,6 +21,8 @@ flowchart TB
     Theme["主题令牌<br/>themes.ts → tokens.css → Tailwind 映射"]
     App["界面与文件操作 app.ts"]
     Workspace["WorkspaceController<br/>标签与工作区恢复"]
+    Files["FileSessionController<br/>读取、重载与外部变更"]
+    Saves["SaveController<br/>保存队列与冲突处理"]
     Close["CloseController<br/>确认与退出检查"]
     Session["EditorSession<br/>文档与源码视图"]
     Rev["RevisionTracker<br/>不可变节点指纹 + 修订号"]
@@ -29,6 +31,14 @@ flowchart TB
     Bridge["类型化桥接 bridge.ts"]
     UI --> Theme
     App --> Workspace
+    App --> Files
+    App --> Saves
+    Saves --> Files
+    Saves --> Session
+    Files --> Workspace
+    Saves --> Workspace
+    Files --> Bridge
+    Saves --> Bridge
     App --> Close
     Close --> Workspace
     Close --> Session
@@ -60,7 +70,7 @@ flowchart TB
 | 所见即所得键入 | 键盘/命令 → ProseMirror 事务 → `onUpdate` → `handleEditorUpdate()`：修订号 +1、节点指纹判脏、更新标题/状态栏、安排 120 ms 去抖；不序列化全文 |
 | 富文本派生统计 | 去抖到期 → 提取可见纯文本与标题位置 → 桌面端 `invoke('count_text_stats')`（Rust 阻塞池）或浏览器 TS 回退 → 修订号未变则应用 → 刷新大纲/状态栏 |
 | 源码输入 | `input` → 更新文本、修订号、保守脏标记 → 140 ms 去抖 → 桌面端 `invoke('analyze_source')` 或 TS 回退 → 校验修订号 → 应用统计/大纲/规范化脏判定 |
-| 保存 | `saveTab()` 按标签去重并捕获 Markdown/修订号/代数 → `invoke('write_markdown_file_checked', expectedFingerprint, overwrite)` → Rust 每目标进程锁内校验指纹、同目录临时文件 + `sync_all` + 原子替换 → 成功按快照/代数更新基线与删除草稿；冲突返回最新 `FileStamp` 由前端询问重新载入/覆盖/另存为/取消 |
+| 保存 | `SaveController.save()` 按修订号和保存意图去重，逐标签排队 → `invoke('write_markdown_file_checked', expectedFingerprint, overwrite)` → Rust 每目标进程锁内校验指纹、同目录临时文件 + `sync_all` + 原子替换 → 成功按快照/代数更新基线与删除草稿；冲突返回最新 `FileStamp` 由前端询问重新载入/覆盖/另存为/取消 |
 | 打开/标签切换 | 记录当前标签正文和视图 → 排队写入脏稿 → 挂载目标文档并恢复选区及滚动位置。读取期间用户转到查找框时保留输入焦点 |
 | 恢复草稿 | 输入停止约 1.2 秒后排队保存，桌面写入原子 JSON，浏览器使用本地存储。启动逐份询问恢复、丢弃或稍后处理。延后的快照独立保留 |
 | 外部修改 | 定时约 3 s + 聚焦 → `invoke('file_stamp')` → 对照 `diskFingerprint`；干净标签重载或标为缺失脏文档，脏标签提示冲突选择；保存时 checked write 再验证 |
@@ -79,6 +89,8 @@ flowchart TB
 | `src/editor/editor-session.ts` | `EditorSession` 管理单个 TipTap 实例和源码输入框，维护编辑修订号、保存基线、模式切换、选区与源码视图 |
 | `src/editor/ordered-list-markdown.ts` | 首行筛选有序列表，只扫描当前块。混合任务列表按层解析，单字母序号依据后续字母和相邻任务判断 |
 | `src/lib/workspace-controller.ts` | `WorkspaceController` 管理标签、最近文件、启动恢复合并、待处理草稿 ID 和会话清单持久化 |
+| `src/lib/file-session-controller.ts` | `FileSessionController` 负责文件读取、打开、外部变更检测和按修订号校验的重载 |
+| `src/lib/save-controller.ts` | `SaveController` 管理每个标签的保存队列、另存为、冲突确认和写入后的基线 |
 | `src/lib/close-controller.ts` | `CloseController` 处理单标签与窗口关闭，等待保存、逐个确认、恢复视图并在退出前检查新输入 |
 | `src/lib/workspace.ts` | 纯工作区模型：`WorkspaceTab`、稳定标签 ID、路径相等、最多 10 条最近文件、会话清单校验/读写；不存正文 |
 | `src/lib/recovery.ts` | 串行恢复存储门面、桌面原生适配与浏览器 `localStorage` 回退、内存测试实现 |
@@ -137,7 +149,7 @@ flowchart TB
 | --- | --- | --- |
 | `count_text_stats` | `{ text } → { words, chars }` | 纯 Rust 统计；与 JS `countTextStats` 同口径 |
 | `analyze_source` | `{ source } → { stats:{words,chars}, headings:[{level,text,line,pos}], normalized }` | 一次拉取解析 + 围栏标题扫描 + 规范化，不构建 ProseMirror；`pos` 为规范化换行后的 UTF-16 行首偏移 |
-| `read_markdown_file` | `{ path } → { path, name, content }` | 校验路径 → 词法绝对化 → 编码识别/严格解码 → NUL 拒绝 → 换行归一；中文错误区分缺失、目录、权限/占用、非法编码 |
+| `read_markdown_file` | `{ path } → { path, name, content, fingerprint, modifiedMs }` | 校验路径 → 词法绝对化 → 编码识别/严格解码 → NUL 拒绝 → 换行归一；中文错误区分缺失、目录、权限/占用、非法编码 |
 | `write_markdown_file` | `{ path, content } → 最终绝对路径` | 补扩展名/绝对化/目录检查/原子写，详见 4.4 |
 | `list_folder_markdown_files` | `{ documentPath } → { directory, directoryName, files:[{path,name}] }` | `folder.rs`：相对路径按当前工作目录词法绝对化并折叠 `.`/`..`；取父目录单层 `read_dir`，仅保留扩展名为 `md/markdown/mdown/mkd/txt`（ASCII 忽略大小写）且 `file_type`/元数据均为普通文件的条目，符号链接、junction 等非普通项及单个读取失败条目跳过；按 Unicode 小写后原名升序；只读、不递归、不读取文件内容；输入为目录、空/NUL、根路径无父级或父目录不可读时返回中文错误 |
 | `open_external` | `{ url } → null` | `url_policy::validate_external_url` 后 `open::that_detached`；Windows 启用 `shellexecute-on-windows` 直接 `ShellExecuteExW`，不拼 shell |
@@ -148,7 +160,7 @@ flowchart TB
 | `list_recovery_snapshots` | `() → RecoverySnapshot[]` | 按 `updatedAt` 降序、同时间按 ID 稳定排序；缺失目录为空；跳过损坏/超大/错误命名文件，不跟随目录外内容 |
 | `delete_recovery_snapshot` | `{ id } → null` | 校验 ID；不存在也成功（幂等） |
 | `file_stamp` | `{ path } → FileStamp {path,exists,fingerprint,size,modifiedMs}` | 目标不存在返回 `exists:false` 其余为空；拒绝目录/空路径；FNV-1a64 依据原始字节，不以 mtime 判内容相同 |
-| `write_markdown_file_checked` | `{ path, content, expectedFingerprint, overwrite } → {status:"written",path,fingerprint} \| {status:"conflict",current:FileStamp}` | 进程内按目标锁内读取指纹—比较—原子写；预期不匹配返回最新状态不写；缺文件且预期存在仍 conflict，即使 overwrite；显式 overwrite 才允许替换已存在的预期版本；扩展名/权限/目录检查复用 `fs_ops` |
+| `write_markdown_file_checked` | `{ path, content, expectedFingerprint, overwrite } → {status:"written",path,fingerprint} \| {status:"conflict",current:FileStamp}` | 进程内按目标锁内读取指纹—比较—原子写；预期不匹配返回最新状态不写；缺文件且预期存在仍 conflict，即使 overwrite；编辑器始终使用 `overwrite=false`，覆盖时提交确认过的指纹；扩展名/权限/目录检查复用 `fs_ops` |
 | `save_image_asset` | `{ documentPath, dataBase64, suggestedName? } → ImageAsset {relativePath,fileName,bytes,mime}` | 文档必须已保存且父目录真实；解码/大小/魔数校验 → 原子发布到 `assets/`；不覆盖、不触碰文档 |
 | `import_image_asset_file` | `{ documentPath, sourcePath } → ImageAsset` | 读取本地普通文件，按大小/魔数校验后发布副本到同一受管 `assets/`；源文件不改动 |
 | `list_image_assets` | `{ documentPath } → ImageAsset[]` | 无目录返回空；只列真实可管理栅格文件，按文件名排序；按魔数给 MIME，跳过未知/错配；清理陈旧可丢弃写临时文件 |
@@ -181,7 +193,7 @@ flowchart TB
 
 边界：不复制 ACL/所有主/xattr；符号链接保留且更新真实目标，硬链接会被新文件替换而解除链接关系；进程强杀可能残留 `.lullquill-*.tmp`，正式文件仍是完整旧版本。`read_markdown` / `write_markdown` 同步签名保留供单测与阻塞池调用；旧 `write_markdown_file` 命令仍在注册表中兼容，但前端实际保存走下方 checked 封装。
 
-**条件保存与跨平台原语**：`file_stamp::write_markdown_file_checked` 取得 `path_lock` 中规范化目标的进程内互斥锁；在锁内读当前字节指纹、判定是否与 `expectedFingerprint` 一致（或显式强制覆盖），调用 `fs_ops` 的原子写并返回新指纹，发现变化时以 `{status:"conflict",current}` 返回而不写。锁按目标路径合并（Windows/macOS 不区分大小写），引用计数在无等待者时回收。外部程序仍可在指纹读取与重命名间写入，这是有意承认的边界，不宣称跨进程 CAS。资源发布优先 `hard_link` 独占创建最终名（已有目标失败），不可用时回退到已落盘的隐藏临时文件 + 平台 no-replace 重命名；Linux `renameat2(RENAME_NOREPLACE)`、macOS `renamex_np(RENAME_EXCL)`、Windows `MoveFileExW` 不带 `REPLACE_EXISTING`，不支持/失败时明确报错并清理，不退化为覆盖。
+**条件保存与跨平台原语**：`file_stamp::write_markdown_checked` 取得 `path_lock` 中规范化目标的进程内互斥锁；在锁内校验 `expectedFingerprint`，调用 `fs_ops` 的原子写并返回新指纹，发现变化时以 `{status:"conflict",current}` 返回而不写。锁按目标路径合并（Windows/macOS 不区分大小写），引用计数在无等待者时回收。新建与重建文件使用无覆盖重命名，平台不支持时通过硬链接独占发布。替换已有文件时，外部程序仍可在最后一次指纹检查与重命名之间写入。资源发布优先 `hard_link` 独占创建最终名（已有目标失败），不可用时回退到已落盘的隐藏临时文件 + 平台 no-replace 重命名；Linux `renameat2(RENAME_NOREPLACE)`、macOS `renamex_np(RENAME_EXCL)`、Windows `MoveFileExW` 不带 `REPLACE_EXISTING`，不支持/失败时明确报错并清理，不退化为覆盖。
 
 ## 5. Markdown 编辑、序列化与规范化
 
@@ -228,11 +240,13 @@ flowchart TB
 ### 6.3 加载、保存与并发编辑
 
 - `mountTab` 取消旧分析并调用 `EditorSession.mount`。干净的富文本以解析后稳定的文档为基线，脏标签使用已保存的正文作为基线。`editRevision` 随用户输入递增，跨挂载保留。`generation` 在放弃修改、重新加载或替换文档时使旧异步操作失效。
-- `saveTab(tabId, forceDialog, overwriteStamp)` 按标签去重；活动标签由编辑器/源码捕获不可变快照与 `markdown`，后台标签使用已刷新到 `tab.draftMarkdown` 的快照。非 Tauri 提示并返回 false。`saveTabInternal` 每轮记录实际尝试目标 `targetPath`，另存为选路径后消费 `forceDialog` 不重复弹框；同路径普通保存传标签 `diskFingerprint` 且 `overwrite=false`，新目标选择前即时 `fileStamp` 学习其身份（不存在预期 `null`），绝不把另一路径的指纹误用于新目标。明确覆盖/重建进入 `PendingForcedWrite{path,stamp,mode}` 固定目标与已确认基线；真正写入前再次 `fileStamp`，若状态已偏离确认值则不再写并重新询问；后端强制写若因竞态返回新 conflict 同样重新询问，不把覆盖升级成重建。只有用户明确选择 `recreate` 且当前缺失才发 `expectedFingerprint:null, overwrite:true`。写成功调用 `applyWriteSuccess`：校验标签仍存在且 `generation` 未变（关闭、放弃、重载或替换后的迟到结果不应用）；用提交的 `markdown`/修订号更新基线、路径、标题、权威新指纹与 UI；活动标签若期间继续编辑则按当前文档/源码重新判脏。后台标签的规范化草稿若仍不同则保持脏。成功写盘记录最近文件并持久化会话；干净则取消定时器并删除恢复快照，脏则安排下一次恢复写入；随后读取元数据只用于补 `diskModifiedMs`，不会用较新的外部指纹替换保存返回的预期指纹。失败仅报错，不改路径/基线/草稿。
-- **冲突与目标绑定**：checked write 返回 `conflict` 时以当前磁盘指纹再次核对代数，弹窗处理结果：取消保留未保存状态；重新载入调用 `reloadTabFromDisk(tab,current,{path: attemptedTarget,allowDirty,expectedGeneration,expectedFingerprint,...})`，通过 `readDiskFileStable` 读取目标 B 并核对内容/指纹前后稳定，不会读取原 `tab.path` A。显式重载成功后原子重绑标签为 B 的路径、标题、基线、草稿、指纹并清理旧 recovery、更新最近文件/会话；读取不稳定或失败不改文档。仅原路径冲突才写 `lastConflictKey` 节流。另存为错误绑定已由 `desktop-saveas-conflict-bind` 实测；覆盖/重建竞态由 `desktop-overwrite-recreate-race` 覆盖。重载/覆盖后自增代数，旧保存与分析回调失效。
+- `FileSessionController.read` 使用 Rust 从同一份原始字节生成的正文和指纹。普通打开、工作区恢复、草稿比对与重新载入共用这个入口。重载前记录标签身份、路径、代数、磁盘指纹和编辑修订号。任一项在读取期间发生变化时保留本地内容和恢复快照。
+- `SaveController.save` 在收到操作时捕获正文。相同修订、内容与保存意图的连续请求共用一次写入。其余请求按标签对象排队，草稿 ID 变更时继续使用同一队列。后续保存使用上一笔写入完成后的路径和指纹。若目标写入失败或用户取消，依赖该目标的普通保存会停止，用户可再次选择保存位置。成功后按写入快照更新基线，后续编辑仍然保留脏标记并安排恢复写入。关闭时等待队尾。
+- 另存为会在写入前预留目标路径。冲突时覆盖只授权对话框对应的指纹，重建只授权缺失的目标。Rust 在锁内检查这两个条件，目标再次变化会重新询问。选择重新载入时读取本次尝试的目标文件。
+- `EditorSession.mount` 比较富文本往返结果和草稿。遇到未引用的链接定义等富文本会改写的内容时，直接使用源码文本。旧版恢复快照同样适用。
 - `switchTab` 记录选区和滚动位置，并在切换前将脏稿排入恢复队列。窗口关闭期间单独记录源码输入框的原文，保证选区偏移量对应完整空行。若用户已转回富文本或继续输入，旧视图失效。明确丢弃或重载后只沿用选区范围，并按新的正文长度截断。
 - `AutosaveScheduler` 在输入停止约 1.2 秒后保存，连续输入时每个周期最多等待约 5 秒。`runAutosave` 捕获 `{id,path,title,content,updatedAt}`。`createSerializedRecoveryStore` 按入队顺序执行写入和删除。保存成功、放弃更改或重载时清理该标签的当前草稿。操作失败时提示用户并继续处理队列。
-- `WorkspaceController.restoreDesktop` 完成文件读取和最后一次快照扫描后，同步捕获当前编辑内容，再用 `mergeStartupTabs` 合并实时标签和磁盘会话。相同 ID 或路径优先保留实时标签。选择“稍后处理”或关闭恢复弹窗会保留快照。若同一标签开始新编辑，控制器为新稿分配独立 ID。
+- `WorkspaceController.restoreDesktop` 完成文件读取和最后一次快照扫描后，同步捕获当前编辑内容，再用 `mergeStartupTabs` 合并实时标签和磁盘会话。相同 ID 或路径优先保留实时标签。选择“稍后处理”或关闭恢复弹窗会保留快照。若同一标签开始新编辑，控制器为新稿分配独立 ID。恢复时原路径已由其他标签占用，旧稿会打开为独立的恢复副本，保存时需另选位置。
 
 ### 6.4 源码模式与派生分析时序
 

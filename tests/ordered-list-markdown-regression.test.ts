@@ -108,7 +108,14 @@ describe('N1/N4/N5: ordinary ordered-list inputs keep TipTap stock tokenizer beh
     const { tokenize } = LullquillOrderedListMarkdown.config.markdownTokenizer!;
     const lexer = { inlineTokens: () => [], blockTokens: () => [] };
     const tail = '\n\nOrdinary paragraph.'.repeat(4000);
-    const blocks = ['Paragraph', '1. item', 'i. one\nj. two'].map(prefix => prefix + tail);
+    const blocks = [
+      'Paragraph',
+      '1. item',
+      'i. one\nj. two',
+      'i. P\n   ~~~md\n   9. B\n   ~~~\nii. Q',
+      'c. A\n\n- [x] B\n\ne. C',
+      'c. A\n\n- [x] B',
+    ].map(prefix => prefix + tail);
     // Count whole-suffix splits directly so slower CI machines use the same budget.
     const split = vi.spyOn(String.prototype, 'split');
     try {
@@ -207,11 +214,52 @@ describe('N1/N4/N5: ordinary ordered-list inputs keep TipTap stock tokenizer beh
   });
 });
 
+describe('Roman parents with nested Markdown', () => {
+  it.each(['ii. Q\n', ''])('keeps ordered-looking fence contents literal with suffix %j', suffix => {
+    const editor = make(`i. P\n   ~~~md\n   1. A\n   9. B\n   ~~~\n${suffix}`);
+    const outer = editor.state.doc.child(0);
+    expect(outer.attrs).toMatchObject({ type: 'i', start: 1 });
+    expect(childTypes(outer.child(0))).toEqual(['paragraph', 'codeBlock']);
+    const code = outer.child(0).child(1);
+    expect(code.attrs.language).toBe('md');
+    expect(code.textContent).toBe('1. A\n9. B');
+    expect(md(editor)).toBe('i. P\n   ```md\n   1. A\n   9. B\n   ```\n' + suffix);
+    expectCleanRoundTrip(editor);
+  });
+
+  it('keeps the nested alpha list and plain bullet as siblings', () => {
+    const source = 'i. P\n   c. A\n   d. B\n   - C\nii. Q\n';
+    const editor = make(source);
+    const outer = editor.state.doc.child(0);
+    expect(outer.attrs).toMatchObject({ type: 'i', start: 1 });
+    expect(listItems(outer).map(item => item.text)).toEqual(['P', 'Q']);
+    const parent = outer.child(0);
+    expect(childTypes(parent)).toEqual(['paragraph', 'orderedList', 'bulletList']);
+    expect(parent.child(1).attrs).toMatchObject({ type: 'a', start: 3 });
+    expect(listItems(parent.child(1)).map(item => item.text)).toEqual(['A', 'B']);
+    expect(parent.child(2).textContent).toBe('C');
+    expect(md(editor)).toBe(source);
+    expectCleanRoundTrip(editor);
+  });
+
+  it('preserves a Roman item with a fence below a decimal parent', () => {
+    const source = '1. P\n   i. A\n      ```md\n      1. X\n      9. Y\n      ```\n   ii. B\n2. Q\n';
+    const editor = make(source);
+    const nested = editor.state.doc.child(0).child(0).child(1);
+    expect(nested.attrs).toMatchObject({ type: 'i', start: 1 });
+    expect(childTypes(nested.child(0))).toEqual(['paragraph', 'codeBlock']);
+    expect(nested.child(0).child(1).textContent).toBe('1. X\n9. Y');
+    expect(md(editor)).toBe(source);
+    expectCleanRoundTrip(editor);
+  });
+});
+
 describe('N2: generated alpha tails keep their type without hijacking genuine Roman lists', () => {
   it.each([
     ['i', 'ii'],
     ['I', 'II'],
     ['x', 'xi'],
+    ['c', 'ci'],
   ])('continues a standalone %s. as a Roman list', (first, next) => {
     const input = first + '. one\n';
     const editor = make(input);
@@ -228,6 +276,50 @@ describe('N2: generated alpha tails keep their type without hijacking genuine Ro
     placeCaretInParagraph(editor, 'second', 0);
     typeText(editor, '[ ] ');
     expect(editor.state.doc.firstChild?.attrs).toMatchObject({ start: 1, type: 'i' });
+    expectCleanRoundTrip(editor);
+  });
+
+  it('continues a split c. prefix with d. after converting the middle item and reopening', () => {
+    const editor = make('c. A\nd. B\ne. C\n');
+    placeCaretInParagraph(editor, 'B');
+    typeText(editor, '[x] ');
+    expect(childTypes(editor.state.doc)).toEqual(['orderedList', 'taskList', 'orderedList', 'paragraph']);
+    expect(editor.state.doc.child(0).attrs).toMatchObject({ type: 'a', start: 3 });
+    expect(editor.state.doc.child(2).attrs).toMatchObject({ type: 'a', start: 5 });
+    expect(md(editor)).toBe('c. A\n\n- [x] B\n\ne. C\n');
+
+    const fresh = expectCleanRoundTrip(editor);
+    placeCaretInParagraph(fresh, 'A', 1);
+    pressEnter(fresh);
+    typeText(fresh, 'next');
+    expect(md(fresh)).toBe('c. A\nd. next\n\n- [x] B\n\ne. C\n');
+    expectCleanRoundTrip(fresh);
+  });
+
+  it.each([
+    ['I', 'II'],
+    ['1', '2'],
+  ])('counts converted siblings under %s. when resolving an uppercase alpha prefix', (first, second) => {
+    const editor = make(`${first}. P\n   C. A\n   D. B\n   E. C\n   F. D\n${second}. Q\n`);
+    placeCaretInParagraph(editor, 'B');
+    typeText(editor, '[x] ');
+    placeCaretInParagraph(editor, 'C');
+    typeText(editor, '[ ] ');
+    const parent = editor.state.doc.child(0).child(0);
+    expect(childTypes(parent)).toEqual(['paragraph', 'orderedList', 'taskList', 'orderedList']);
+    expect(parent.child(1).attrs).toMatchObject({ type: 'A', start: 3 });
+    expect(parent.child(3).attrs).toMatchObject({ type: 'A', start: 6 });
+    expect(md(editor)).toBe(`${first}. P\n   C. A\n   - [x] B\n   - [ ] C\n   F. D\n${second}. Q\n`);
+    expectCleanRoundTrip(editor);
+  });
+
+  it.each([
+    'c. A\n\n- [x] task\n\nf. unrelated\n',
+    'c. A\n\n- [x] task\n  e. nested\n',
+    'c. A\n\n- [x] task\n\nparagraph\n\ne. unrelated\n',
+  ])('keeps a Roman prefix without a matching continuation at its level in %j', source => {
+    const editor = make(source);
+    expect(editor.state.doc.child(0).attrs).toMatchObject({ type: 'i', start: 100 });
     expectCleanRoundTrip(editor);
   });
 

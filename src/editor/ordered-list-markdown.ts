@@ -3,11 +3,12 @@ import {
   type MarkdownLexerConfiguration,
   type MarkdownToken,
 } from '@tiptap/core';
-import { detectMarkerType, markerToStart, ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list';
+import { detectMarkerType, getListMarker, markerToStart, ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list';
 
 interface OrderedLineMatch {
   indent: string;
   marker: string;
+  typeMarker: string | undefined;
   content: string;
 }
 
@@ -28,10 +29,11 @@ function matchOrderedLine(line: string): OrderedLineMatch | null {
     return null;
   }
   const [, indent, marker, content] = match;
-  if (!/^\d+$/.test(marker) && !detectMarkerType(marker)) {
+  const typeMarker = detectMarkerType(marker);
+  if (!typeMarker && !/^\d+$/.test(marker)) {
     return null;
   }
-  return { indent, marker, content };
+  return { indent, marker, typeMarker, content };
 }
 
 function leadingIndent(line: string): number {
@@ -112,6 +114,10 @@ function isAmbiguous(marker: string): boolean {
   return /^[ivxlcdm]$/i.test(marker);
 }
 
+function isRoman(line: OrderedLineMatch): boolean {
+  return line.typeMarker === 'i' || line.typeMarker === 'I';
+}
+
 function alphaAttributes(marker: string) {
   return {
     typeMarker: marker === marker.toLowerCase() ? 'a' : 'A',
@@ -154,14 +160,18 @@ function closingFence(trimmed: string, fence: { char: string; length: number }):
 }
 
 /**
- * Only scan the current list. Marked offers the entire remaining document at
- * each block boundary, so even splitting that string into lines is quadratic.
+ * Scan only the list and its possible continuation after a task conversion.
+ * Marked offers the entire remaining document at each block boundary, so
+ * even splitting that string into lines is quadratic.
  */
-function inspectList(src: string, offset: number, baseIndent: number) {
+function inspectList(src: string, offset: number, first: OrderedLineMatch) {
+  const baseIndent = first.indent.length;
+  const roman = isRoman(first);
   let fence: { char: string; length: number } | null = null;
   const perIndent = new Map<number, 'ordered' | 'task'>();
   let nextMarker: string | null = null;
-  let mixed = false;
+  let skippedTasks = 0;
+  let needsNestedLexer = false;
   while (offset < src.length) {
     const { text, end } = readLine(src, offset);
     offset = end;
@@ -172,33 +182,45 @@ function inspectList(src: string, offset: number, baseIndent: number) {
     }
     if (!trimmed) continue;
     const indent = text.length - trimmed.length;
-    if (indent <= baseIndent) {
-      const sibling = indent === baseIndent && matchOrderedLine(text);
+    if (indent < baseIndent) break;
+    if (indent === baseIndent) {
+      // A conversion can leave just one marker before a run of sibling tasks.
+      // Count those items for numbering, without consuming them into the list.
+      if (!nextMarker && TASK_LINE_RE.test(trimmed) && isAmbiguous(first.marker)) {
+        skippedTasks += 1;
+        continue;
+      }
+      const sibling = matchOrderedLine(text);
       if (!sibling) break;
       nextMarker ??= sibling.marker;
+      if (skippedTasks || needsNestedLexer) break;
       perIndent.clear();
-      if (mixed) break;
       continue;
     }
+    if (skippedTasks) continue;
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
     if (fenceMatch) {
+      if (roman) needsNestedLexer = true;
       const marker = fenceMatch[1];
       fence = { char: marker[0], length: marker.length };
       continue;
     }
-    const kind = TASK_LINE_RE.test(trimmed) ? 'task' : matchOrderedLine(trimmed) ? 'ordered' : null;
+    const child = matchOrderedLine(trimmed);
+    const kind = child ? 'ordered' : TASK_LINE_RE.test(trimmed) ? 'task' : null;
     if (!kind) continue;
-    if (perIndent.has(indent) && perIndent.get(indent) !== kind) mixed = true;
+    // A nested Roman marker also needs its own lookahead: c./d. is alpha.
+    if (child && (roman || isRoman(child))) needsNestedLexer = true;
+    if (perIndent.has(indent) && perIndent.get(indent) !== kind) needsNestedLexer = true;
     perIndent.set(indent, kind);
-    if (mixed && nextMarker) break;
+    if (needsNestedLexer && nextMarker) break;
   }
-  return { mixed, nextMarker };
+  return { needsNestedLexer, nextMarker, skippedTasks };
 }
 
 /**
- * Leave ordinary lists to TipTap. Its tokenizer flattens nested ordered/task
- * siblings, so in a mixed block parse one level and delegate each child's
- * dedented blocks back to the regular lexer.
+ * TipTap flattens ordered markers before parsing fences and sibling blocks.
+ * Parse affected lists one level at a time and let the block lexer handle
+ * each item's dedented children.
  */
 function tokenizeOrderedList(
   src: string,
@@ -210,16 +232,19 @@ function tokenizeOrderedList(
   if (!first) return undefined;
 
   const baseIndent = first.indent.length;
-  const { mixed, nextMarker } = inspectList(src, opening.end, baseIndent);
-  // An isolated Roman marker keeps its stock meaning. Only a preceding task
-  // or an explicit alpha sequence (i, j) identifies a split alphabetic list.
-  const alpha = isAmbiguous(first.marker) && (nextMarker === null
-    ? previousSiblingIsTaskList(tokens)
-    : nextMarker === String.fromCharCode(first.marker.charCodeAt(0) + 1));
-  if (!mixed && !alpha) return undefined;
-  const attrs = alpha
-    ? alphaAttributes(first.marker)
-    : { typeMarker: detectMarkerType(first.marker), start: markerToStart(first.marker) };
+  const { needsNestedLexer, nextMarker, skippedTasks } = inspectList(src, opening.end, first);
+  const alpha = isAmbiguous(first.marker) ? alphaAttributes(first.marker) : null;
+  // A single marker stays Roman unless it is a task tail or the sequence
+  // proves it is alphabetic (c, d or c, checkbox, e). getListMarker is zero-based.
+  const singleItem = nextMarker === null || skippedTasks > 0;
+  const useAlpha = alpha && (
+    (singleItem && previousSiblingIsTaskList(tokens)) ||
+    nextMarker === getListMarker(alpha.typeMarker, alpha.start + skippedTasks, '')
+  );
+  if (!needsNestedLexer && !useAlpha) return undefined;
+  const attrs = useAlpha
+    ? alpha
+    : { typeMarker: first.typeMarker, start: markerToStart(first.marker) };
 
   const items: MarkdownToken[] = [];
   let offset = 0;

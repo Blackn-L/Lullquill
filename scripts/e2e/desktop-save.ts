@@ -67,9 +67,9 @@ await section('desktop-saveas-conflict-bind', async () => {
       await p.waitForFunction(() => window.__lqTest.api.getState().isDirty === false && window.__lqTest.api.getState().path === 'C:\\mock\\B.md', null, { timeout: 5000 });
       await mock.sleep(340);
       writes = mock.writeCalls();
-      eq(writes.length, 2, 'overwrite performs exactly one forced retry');
+      eq(writes.length, 2, 'overwrite performs exactly one checked retry');
       eq(writes[1].args.path, B, 'overwrite retry writes B, never the original A');
-      eq(writes[1].args.overwrite, true, 'overwrite retry is explicitly forced');
+      eq(writes[1].args.overwrite, false, 'overwrite retry checks the confirmed fingerprint');
       eq(writes[1].args.expectedFingerprint, mock.fp(bChangedAtConflict), 'overwrite retry expects the disk state shown in the dialog');
       check(writes.every(call => call.args.path === B), 'every write in the Save As resolution targets B only', JSON.stringify(writes.map(call => call.args.path)));
       eq(mock.files.get(A), savedA, 'Save As overwrite never modifies original file A');
@@ -160,7 +160,7 @@ await section('desktop-saveas-conflict-bind', async () => {
 
 await section('desktop-overwrite-recreate-race', async () => {
   {
-    // B exists at dialog; it is deleted before the overwrite retry's precheck.
+    // B exists at dialog; it is deleted before the checked overwrite retry.
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
@@ -197,7 +197,7 @@ await section('desktop-overwrite-recreate-race', async () => {
       }, null, { timeout: 5000 });
       await mock.sleep(180);
       const writes = mock.writeCalls();
-      eq(writes.length, 1, 'vanished target is NOT silently recreated after choosing overwrite');
+      eq(writes.length, 2, 'checked retry detects the target vanished');
       check(writes.every(call => call.args.path === B && call.args.overwrite === false), 'no forced write was issued before re-asking', JSON.stringify(writes));
       check((await p.locator('.modal-card').innerText()).includes(B), 're-asked missing dialog still names target B');
       eq(mock.files.has(B), false, 'B remains missing until an explicit recreate choice');
@@ -209,14 +209,14 @@ await section('desktop-overwrite-recreate-race', async () => {
       await mock.sleep(220);
       eq(await p.locator('.modal-card').count(), 0, 'cancel closes re-asked missing dialog');
       eq(mock.files.has(B), false, 'cancel after target vanished does not create B');
-      eq(mock.writeCalls().length, 1, 'cancel after target vanished performs no forced write');
+      eq(mock.writeCalls().length, 2, 'cancel after target vanished stops retries');
     } finally {
       await mock.close();
     }
   }
 
   {
-    // Forced write itself returns a new missing conflict (deleted after precheck): must re-ask, then explicit recreate creates.
+    // A deletion during the retry must trigger another prompt before recreation.
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
@@ -239,34 +239,32 @@ await section('desktop-overwrite-recreate-race', async () => {
       await p.waitForSelector('.modal-card', { timeout: 5000 });
       await mock.sleep(140);
       eq((await p.locator('.modal-title').textContent())?.trim(), '文件已在外部修改', 'ordinary save against changed A opens modified conflict');
-      let forcedIntercepted = false;
       mock.beforeInvoke = async (cmd, args, m) => {
-        if (cmd === 'write_markdown_file_checked' && args.overwrite === true && !forcedIntercepted) {
-          forcedIntercepted = true;
-          m.deleteFile(A); // simulate deletion racing between precheck and atomic write
-          m.writeOverride = { status: 'conflict', current: m.stamp(A) };
+        if (cmd === 'write_markdown_file_checked' && args.path === A) {
+          m.beforeInvoke = null;
+          m.deleteFile(A);
         }
       };
       await p.locator('.modal-footer [data-action="overwrite"]').click();
       await p.waitForFunction(() => document.querySelector('.modal-title')?.textContent?.trim() === '文件已在外部删除或移动', null, { timeout: 5000 });
       await mock.sleep(200);
       let writes = mock.writeCalls();
-      eq(writes.length, 2, 'forced overwrite that meets a new conflict does not write or silently retry');
+      eq(writes.length, 2, 'checked overwrite that meets a new conflict does not write or silently retry');
       eq(writes[0].args.overwrite, false, 'first attempt was normal checked save');
       eq(writes[0].args.expectedFingerprint, mock.fp(originalA), 'first attempt expected original A fingerprint');
-      eq(writes[1].args.overwrite, true, 'second attempt was the explicitly confirmed overwrite');
+      eq(writes[1].args.overwrite, false, 'confirmed overwrite remains conditional');
       eq(writes[1].args.path, A, 'confirmed overwrite targeted original A');
-      eq(mock.files.has(A), false, 'A is still missing after forced conflict; no recreate happened silently');
+      eq(mock.files.has(A), false, 'A is still missing after checked conflict; no recreate happened silently');
       const missingButtons = (await p.locator('.modal-footer .btn').allTextContents()).map(text => text.trim());
       check(missingButtons.includes('重新创建文件') && missingButtons.includes('另存为…') && missingButtons.includes('取消') && !missingButtons.includes('覆盖磁盘文件'), 'new missing conflict asks recreate/saveAs/cancel', JSON.stringify(missingButtons));
-      eq((await mock.state()).isDirty, true, 'tab remains dirty after forced conflict re-prompt');
+      eq((await mock.state()).isDirty, true, 'tab remains dirty after checked conflict re-prompt');
       check((await mock.markdown()).includes('local survives deletion'), 'local content intact while re-prompted');
       await p.locator('.modal-footer [data-action="recreate"]').click();
       await p.waitForFunction(() => window.__lqTest.api.getState().isDirty === false, null, { timeout: 5000 });
       await mock.sleep(320);
       writes = mock.writeCalls();
       eq(writes.length, 3, 'only explicit recreate adds the third write');
-      eq(writes[2].args.overwrite, true, 'explicit recreate uses overwrite=true');
+      eq(writes[2].args.overwrite, false, 'explicit recreate refuses an unexpected existing file');
       eq(writes[2].args.expectedFingerprint, null, 'explicit recreate of missing target sends expectedFingerprint=null');
       eq(writes[2].args.path, A, 'explicit recreate targets A');
       eq(mock.files.get(A), localMarkdown, 'explicit recreate writes local draft to recreated A');
@@ -281,7 +279,7 @@ await section('desktop-overwrite-recreate-race', async () => {
   }
 
   {
-    // Existing target changes again during dialog: overwrite precheck re-asks instead of forcing unseen state.
+    // Existing target changes again during dialog: the checked write must reject the unseen state.
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
@@ -317,16 +315,16 @@ await section('desktop-overwrite-recreate-race', async () => {
       await mock.sleep(280);
       eq(await p.locator('.modal-title').textContent().then(t => t?.trim()), '文件已在外部修改', 'changed B re-opens modified conflict for same target');
       check((await p.locator('.modal-card').innerText()).includes(B), 're-asked dialog still names B');
-      eq(mock.writeCalls().length, 1, 'no forced write occurs against changed B before second confirmation');
+      eq(mock.writeCalls().length, 2, 'the changed B rejected the first retry');
       eq(mock.files.get(B), thirdState, 'B third state untouched before second confirmation');
       await p.locator('.modal-footer [data-action="overwrite"]').click();
       await p.waitForFunction(() => window.__lqTest.api.getState().path === 'C:\\mock\\B.md' && window.__lqTest.api.getState().isDirty === false, null, { timeout: 5000 });
       await mock.sleep(320);
       const writes = mock.writeCalls();
-      eq(writes.length, 2, 'second explicit overwrite confirmation performs the forced write');
-      eq(writes[1].args.path, B, 'confirmed overwrite still targets B only');
-      eq(writes[1].args.overwrite, true, 'confirmed overwrite sets overwrite true');
-      eq(writes[1].args.expectedFingerprint, mock.fp(thirdState), 'confirmed overwrite expects third state shown to user');
+      eq(writes.length, 3, 'second explicit confirmation performs one more checked retry');
+      eq(writes[2].args.path, B, 'confirmed overwrite still targets B only');
+      eq(writes[2].args.overwrite, false, 'confirmed overwrite remains conditional');
+      eq(writes[2].args.expectedFingerprint, mock.fp(thirdState), 'confirmed overwrite expects third state shown to user');
       eq(mock.files.get(B), localMarkdownForB, 'B receives local draft after second confirmation');
       eq(mock.files.get(A), '# A\n\ndisk A original\n', 'original A remains untouched');
     } finally {

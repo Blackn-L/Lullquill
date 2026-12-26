@@ -6,6 +6,9 @@ export interface MarkdownFile {
   path: string;
   name: string;
   content: string;
+  /** Fingerprint of the exact bytes decoded into content, before newline conversion. */
+  fingerprint: string;
+  modifiedMs: number | null;
 }
 
 /** One Markdown document directly inside a folder (native listing entry). */

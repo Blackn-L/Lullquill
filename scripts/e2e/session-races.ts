@@ -36,6 +36,7 @@ function pauseCommand(mock: NativeDesktop, command: keyof CommandArgs, occurrenc
       if (!(await mock.waitUntil(() => calls >= occurrence))) throw new Error('Expected IPC ' + command);
     },
     release: () => gate.resolve(),
+    fail: (message: string) => gate.reject(new Error(message)),
   };
 }
 
@@ -87,6 +88,253 @@ await regression('edit-with-deferred-draft', async (mock, page) => {
     'New edit is recoverable after switching tabs');
   eq(mock.recovery.get('draft-0')?.content, oldDraft, 'Editing the same file preserves deferred recovery');
 });
+
+async function saveAndWait(mock: NativeDesktop, saveAs = false) {
+  await mock.page.keyboard.press(saveAs ? 'ControlOrMeta+Shift+s' : 'ControlOrMeta+s');
+  check(await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length), 'Save finished');
+}
+
+await regression('file-deferred-copy', async (mock, page) => {
+  const content = 'Deferred recovery\n';
+  mock.recovery.set('draft-0', { id: 'draft-0', title: 'a.md', path: firstFile, content, updatedAt: 1000 });
+  await seed(mock, [firstFile]);
+  await page.waitForSelector('.recovery-summary__preview');
+  await page.keyboard.press('Escape');
+  await page.locator('.modal-card').waitFor({ state: 'detached' });
+  await page.locator('.tiptap').click();
+  await page.keyboard.insertText('Newer edit');
+  const saved = await mock.markdown();
+  await saveAndWait(mock);
+  await page.reload();
+  await page.locator('.modal-footer [data-action="restore"]').click();
+  check(await mock.waitUntil(async () => (await mock.markdown()) === content), 'Restored the older draft');
+  const { tabs } = await mock.workspace();
+  eq(tabs.filter(tab => tab.path === firstFile).length, 1, 'Only one tab owns the file');
+  eq((await mock.state()).path, null, 'An older draft opens as a separate copy');
+  check((await mock.state()).title.includes('恢复'), 'The copy is labelled as recovered');
+  await saveAndWait(mock);
+  eq(mock.files.get(firstFile), saved, 'Cancelling Save As keeps the newer file');
+});
+
+for (const operation of ['startup', 'open']) {
+  await regression('file-read-' + operation, async (mock, page) => {
+    const invoke = mock.nativeInvoke.bind(mock);
+    mock.nativeInvoke = async (...request) => {
+      const result = await invoke(...request);
+      if (request[0] === 'read_markdown_file' && request[1].path === firstFile) {
+        mock.setFile(firstFile, 'New external version\n');
+      }
+      return result;
+    };
+    await seed(mock, [operation === 'startup' ? firstFile : secondFile]);
+    await mock.waitReady();
+    if (operation === 'open') await mock.openFileByDialog(firstFile, 'Disk a.md\n');
+    eq((await mock.state()).diskFingerprint, mock.fp('Disk a.md\n'), 'Baseline describes the bytes displayed');
+    await page.locator('.tiptap').click();
+    await page.keyboard.insertText('Local');
+    await page.keyboard.press('ControlOrMeta+s');
+    await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length || await page.locator('.modal-card').isVisible());
+    eq(mock.files.get(firstFile), 'New external version\n', 'A post-read change survives the next save');
+    check(await page.locator('[data-action="reload"]').isVisible(), 'User gets the conflict choices');
+  });
+}
+
+await regression('file-edit-during-reload', async (mock, page) => {
+  await seed(mock, [firstFile]);
+  await mock.waitReady();
+  await page.keyboard.insertText('Before reload');
+  mock.setFile(firstFile, 'External\n');
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.waitForSelector('[data-action="reload"]');
+  const read = pauseCommand(mock, 'read_markdown_file');
+  await page.locator('[data-action="reload"]').click();
+  await read.wait();
+  await page.locator('.tiptap').click();
+  await page.keyboard.insertText('After confirmation');
+  const local = await mock.markdown();
+  check(await mock.waitUntil(() => mock.recovery.get('draft-0')?.content === local), 'New input reached recovery');
+  read.release();
+  check(await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length), 'Slow reload settled');
+  eq(await mock.markdown(), local, 'Edits made after confirmation stay in the editor');
+  check((await mock.state()).isDirty, 'New input remains unsaved');
+  eq(mock.recovery.get('draft-0')?.content, local, 'Reload keeps recovery for newer edits');
+});
+
+for (const action of ['overwrite', 'recreate']) {
+  await regression('file-recheck-' + action, async (mock, page) => {
+    await seed(mock, [firstFile]);
+    await mock.waitReady();
+    await page.keyboard.insertText('Local');
+    if (action === 'overwrite') mock.setFile(firstFile, 'Version shown in dialog\n');
+    else mock.deleteFile(firstFile);
+    await page.keyboard.press('ControlOrMeta+s');
+    await page.waitForSelector('.modal-footer [data-action="' + action + '"]');
+    const retry = pauseCommand(mock, 'write_markdown_file_checked');
+    await page.locator('.modal-footer [data-action="' + action + '"]').click();
+    await retry.wait();
+    mock.setFile(firstFile, 'Unseen version\n');
+    retry.release();
+    await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length || await page.locator('[data-action="overwrite"]').isVisible());
+    eq(mock.files.get(firstFile), 'Unseen version\n', 'The retry preserves the unseen version');
+    check((await mock.state()).isDirty, 'The local draft is still dirty');
+    check(await page.locator('[data-action="overwrite"]').isVisible(), 'The unseen version needs its own confirmation');
+  });
+}
+
+for (const intent of ['save', 'save-as']) {
+  await regression('file-queued-' + intent, async (mock, page) => {
+    await seed(mock, [firstFile]);
+    await mock.waitReady();
+    await page.keyboard.insertText('First');
+    const first = await mock.markdown();
+    const write = pauseCommand(mock, 'write_markdown_file_checked');
+    await page.keyboard.press('ControlOrMeta+s');
+    await write.wait();
+    await page.keyboard.press('ControlOrMeta+s');
+    const saveAs = intent === 'save-as';
+    if (saveAs) mock.nextSave = secondFile;
+    else await page.keyboard.insertText('Second');
+    const latest = await mock.markdown();
+    await page.keyboard.press(saveAs ? 'ControlOrMeta+Shift+s' : 'ControlOrMeta+s');
+    eq(mock.writeCalls().length, 1, 'Only one write runs at a time');
+    write.release();
+    check(await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length), 'Save queue drained');
+    eq(mock.writeCalls().length, 2, 'Only identical requests coalesce');
+    eq(mock.files.get(firstFile), saveAs ? first : latest, 'The original path has the requested version');
+    if (saveAs) eq(mock.files.get(secondFile), latest, 'Save As ran after the original save');
+    eq((await mock.state()).isDirty, false, 'The requested revision reached disk');
+  });
+}
+
+await regression('file-path-ownership', async (mock, page) => {
+  await seed(mock, [firstFile, secondFile]);
+  await mock.waitReady();
+  await page.keyboard.insertText('Local');
+  mock.nextSave = secondFile;
+  await saveAndWait(mock, true);
+  eq(mock.files.get(secondFile), 'Disk b.md\n', 'Save As protects files owned by other tabs');
+  eq((await mock.state()).path, firstFile, 'Conflicting Save As keeps the original binding');
+  check((await mock.state()).isDirty, 'Draft stays dirty after a refused rebind');
+});
+
+await regression('file-save-as-during-open', async (mock, page) => {
+  await seed(mock, [firstFile]);
+  await mock.waitReady();
+  mock.setFile(secondFile, 'Original B\n');
+  mock.nextSave = secondFile;
+  mock.nextOpen = secondFile;
+  const write = pauseCommand(mock, 'write_markdown_file_checked');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await write.wait();
+  await page.keyboard.press('ControlOrMeta+o');
+  check(await mock.waitUntil(async () =>
+    (await mock.toastTexts()).some(text => text.includes('正在保存')) ||
+    (await mock.workspace()).tabs.some(tab => tab.path === secondFile)), 'Concurrent open settled');
+  write.release();
+  check(await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length), 'Save As settled');
+  eq((await mock.workspace()).tabs.filter(tab => tab.path === secondFile).length, 1, 'Save As owns the only binding');
+  eq((await mock.state()).path, secondFile, 'Save As kept focus on the original tab');
+  eq(await mock.markdown(), mock.files.get(secondFile), 'The mounted document matches the completed write');
+});
+
+await regression('file-queued-close', async (mock, page) => {
+  await seed(mock, [firstFile]);
+  await mock.waitReady();
+  await page.keyboard.insertText('First');
+  const write = pauseCommand(mock, 'write_markdown_file_checked');
+  await page.keyboard.press('ControlOrMeta+s');
+  await write.wait();
+  await page.keyboard.insertText('Second');
+  const requested = await mock.markdown();
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.keyboard.insertText('Third');
+  const unsaved = await mock.markdown();
+  await mock.requestSystemClose();
+  write.release();
+  await page.waitForSelector('.modal-footer [data-action="cancel"]', { timeout: 5000 });
+  eq(mock.files.get(firstFile), requested, 'The queue writes only the requested revision');
+  eq(mock.recovery.get('draft-0')?.content, unsaved, 'Close snapshots the last edit made after the save');
+  await page.locator('.modal-footer [data-action="cancel"]').click();
+  eq(await mock.markdown(), unsaved, 'Cancelling close keeps later edits');
+  eq(mock.forceCloseCount, 0, 'Close waited for both writes and still asked about the third edit');
+});
+
+await regression('file-queued-failed-destination', async (mock, page) => {
+  await seed(mock, [firstFile]);
+  await mock.waitReady();
+  await page.keyboard.insertText('First');
+  mock.nextSave = secondFile;
+  const write = pauseCommand(mock, 'write_markdown_file_checked');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await write.wait();
+  for (const text of ['Second', 'Third']) {
+    await page.keyboard.insertText(text);
+    await page.keyboard.press('ControlOrMeta+s');
+  }
+  const draft = await mock.markdown();
+  write.fail('Destination unavailable');
+  check(await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length), 'Failed queue settled');
+  eq(mock.files.get(firstFile), 'Disk a.md\n', 'Dependent saves never fall back to the original path');
+  eq((await mock.state()).isDirty, true, 'A failed destination leaves the draft dirty');
+  eq(await mock.markdown(), draft, 'All later edits remain in the editor');
+  await saveAndWait(mock, true);
+  eq(mock.files.get(secondFile), draft, 'An explicit retry can claim the destination');
+});
+
+await regression('file-queued-deferred-id', async (mock, page) => {
+  const content = 'Deferred draft\n';
+  mock.recovery.set('draft-0', { id: 'draft-0', path: firstFile, title: 'a.md', content, updatedAt: 1 });
+  await seed(mock, [firstFile]);
+  await page.waitForSelector('.recovery-summary__preview');
+  await page.keyboard.press('Escape');
+  await page.locator('.modal-card').waitFor({ state: 'detached' });
+  mock.nextSave = secondFile;
+  const write = pauseCommand(mock, 'write_markdown_file_checked');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await write.wait();
+  await page.locator('.tiptap').click();
+  await page.keyboard.insertText('New local draft');
+  const draft = await mock.markdown();
+  const workspace = await mock.workspace();
+  check(workspace.activeTabId !== 'draft-0', 'Editing claimed a fresh ID');
+  eq(workspace.savingTabIds[0], workspace.activeTabId, 'Save As follows the tab through the ID change');
+  await page.keyboard.press('ControlOrMeta+s');
+  write.release();
+  check(await mock.waitUntil(async () => !(await mock.workspace()).savingTabIds.length), 'Both requests settled');
+  eq((await mock.state()).path, secondFile, 'The successful destination becomes the new binding');
+  eq(mock.files.get(firstFile), 'Disk a.md\n', 'The original document survives the queued save');
+  eq(mock.files.get(secondFile), draft, 'The second save uses the completed Save As path');
+  eq(mock.recovery.get('draft-0')?.content, content, 'The independent old draft is still recoverable');
+});
+
+for (const origin of ['switch', 'restore']) {
+  await regression('file-source-' + origin, async (mock, page) => {
+    const raw = 'Disk a.md\n\n[guide]: https://example.org/guide "Guide"\n';
+    if (origin === 'restore') {
+      mock.recovery.set('draft-0', { id: 'draft-0', title: 'a.md', path: firstFile, content: raw, updatedAt: 1000 });
+    }
+    await seed(mock, [firstFile, secondFile]);
+    await mock.waitReady();
+    if (origin === 'switch') {
+      await page.locator('#source-toggle').click();
+      await page.locator('#source-editor').fill(raw);
+      await page.locator('.tab-item', { hasText: 'b.md' }).click();
+      await page.locator('.tab-item', { hasText: 'a.md' }).click();
+    } else {
+      await page.locator('[data-action="restore"]').click();
+      await page.locator('.modal-card').waitFor({ state: 'detached' });
+    }
+    eq(await mock.markdown(), raw, 'Source-only definition survives remount');
+    check((await mock.state()).isDirty, 'Lossy rich parsing cannot clear dirty state');
+    eq(mock.recovery.get('draft-0')?.content, raw, 'The original draft remains recoverable');
+    await saveAndWait(mock);
+    eq(mock.files.get(firstFile), raw, 'Saving writes the definition');
+    await page.locator('.tab-item', { hasText: 'b.md' }).click();
+    await page.locator('.tab-item', { hasText: 'a.md' }).click();
+    await saveAndWait(mock);
+    eq(mock.files.get(firstFile), raw, 'Repeated save after remount preserves the definition');
+  });
+}
 
 await regression('edit-during-source-save', async (mock, page) => {
   await seed(mock, [firstFile]);

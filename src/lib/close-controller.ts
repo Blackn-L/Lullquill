@@ -30,7 +30,7 @@ export class CloseController {
   constructor(
     private readonly workspace: WorkspaceController,
     private readonly session: EditorSession,
-    private readonly saves: ReadonlyMap<string, Promise<boolean>>,
+    private readonly saves: ReadonlyMap<WorkspaceTab, { done: Promise<boolean> }>,
     private readonly actions: CloseActions,
   ) {}
 
@@ -78,6 +78,11 @@ export class CloseController {
     if (!tab) return false;
     this.closingTabs.add(id);
     try {
+      const pending = this.saves.get(tab);
+      if (pending) {
+        await pending.done;
+        if (this.active || this.saves.has(tab) || this.workspace.find(id) !== tab) return false;
+      }
       if (isDirty(tab) && !(await this.resolveChanges(tab, 'tab'))) return false;
       if (this.active || this.workspace.find(id) !== tab) return false;
       return await this.actions.remove(id);
@@ -127,7 +132,7 @@ export class CloseController {
     this.sourceView = original && this.session.captureSourceView(original);
     this.actions.dismissDialogs();
     // Let cancelled conflict prompts release their per-tab save promises.
-    await Promise.allSettled(this.saves.values());
+    await Promise.allSettled(Array.from(this.saves.values(), save => save.done));
 
     const revisions = new Map(this.workspace.tabs.map(tab => [tab, tab.editRevision]));
     try {

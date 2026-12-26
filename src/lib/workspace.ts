@@ -27,7 +27,7 @@ export interface WorkspaceTab {
   title: string;
   /** Saved/on-disk canonical Markdown. Dirty state is always measured against this. */
   baselineMarkdown: string;
-  /** Last canonical Markdown snapshot captured from the editor/source view. */
+  /** Canonical rich Markdown or the exact text captured from the source editor. */
   draftMarkdown: string;
   isDirty: boolean;
   /**

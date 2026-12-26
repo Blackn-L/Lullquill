@@ -6,6 +6,7 @@ import {
   createTab,
   createTabId,
   mergeStartupTabs,
+  normalizePathKey,
   pathsEqual,
   readRecentFiles,
   readWorkspace,
@@ -37,6 +38,7 @@ export class WorkspaceController {
   private currentId: string | null = null;
   private persistTimer: number | null = null;
   private readonly undecided = new Set<string>();
+  private readonly writing = new Map<string, WorkspaceTab>();
 
   constructor(private readonly recordView: () => void) {}
 
@@ -54,6 +56,19 @@ export class WorkspaceController {
 
   findByPath(path: string): WorkspaceTab | null {
     return this.tabs.find(tab => tab.path !== null && pathsEqual(tab.path, path)) ?? null;
+  }
+
+  /** A Save As also owns its destination until the result has been applied. */
+  pathTaken(path: string, by?: WorkspaceTab | null): boolean {
+    const owner = this.findByPath(path) ?? this.writing.get(normalizePathKey(path));
+    return Boolean(owner && owner !== by);
+  }
+
+  reserveWrite(path: string, tab: WorkspaceTab): (() => void) | null {
+    if (this.pathTaken(path, tab)) return null;
+    const key = normalizePathKey(path);
+    this.writing.set(key, tab);
+    return () => this.writing.delete(key);
   }
 
   activate(tab: WorkspaceTab): void {
@@ -126,10 +141,16 @@ export class WorkspaceController {
     }
     if (saved) {
       const recoveryIds = new Set(snapshots.map(snapshot => snapshot.id));
+      const restoredPaths = new Set<string>();
       for (const meta of saved.tabs) {
         if (meta.path) {
           try {
-            restored.push(await loadFile(meta, meta.path));
+            if (restoredPaths.has(normalizePathKey(meta.path))) continue;
+            const tab = await loadFile(meta, meta.path);
+            const key = normalizePathKey(tab.path ?? meta.path);
+            if (restoredPaths.has(key)) continue;
+            restoredPaths.add(key);
+            restored.push(tab);
           } catch {
             // A missing file may still have a recovery draft to offer.
           }
