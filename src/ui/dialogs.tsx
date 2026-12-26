@@ -14,6 +14,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PLATFORM, formatShortcut } from '@/lib/platform';
+import { formatRecoveryPreview } from '@/lib/recovery-preview';
 import { normalizeImageSrc, normalizeLinkHref } from '@/lib/url';
 import type { ModalApi, ModalHost } from './modal';
 import { SHORTCUT_GROUPS } from './menus';
@@ -635,7 +636,10 @@ function RecoveryDialog({
   finish: (choice: RecoveryChoice) => void;
 }) {
   const restoreRef = useRef<HTMLButtonElement>(null);
-  const excerpt = (options.preview ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
+  // Display-only: inline data images collapse to a short placeholder before the
+  // 160-character cut so raw base64 can never fill the preview. The snapshot
+  // passed to confirmRecovery and the restored draft are left untouched.
+  const excerpt = formatRecoveryPreview(options.preview);
 
   return (
     <Dialog
@@ -672,7 +676,7 @@ function RecoveryDialog({
             {options.missing && (
               <p className="recovery-summary__missing">原文件已被移动或删除，恢复后的草稿将作为未命名文档保留。</p>
             )}
-            {excerpt && <pre className="recovery-summary__preview">{excerpt}{excerpt.length >= 160 ? '…' : ''}</pre>}
+            {excerpt && <pre className="recovery-summary__preview">{excerpt}</pre>}
           </div>
         </div>
         <DialogFooter>

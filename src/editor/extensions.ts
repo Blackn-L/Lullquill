@@ -2,6 +2,7 @@ import {
   Extension,
   InputRule,
   mergeAttributes,
+  type Editor,
   type Extensions,
   type JSONContent,
 } from '@tiptap/core';
@@ -27,7 +28,9 @@ import {
   isRelativeImageSrc,
   isSafeEditorHref,
 } from '../lib/url';
+import { LullquillOrderedListMarkdown } from './ordered-list-markdown';
 import { SearchHighlight } from './search';
+import { convertListItemToTask } from './task-marker';
 
 export const lowlight = createLowlight(common);
 
@@ -138,7 +141,11 @@ const TaskInputRule = Extension.create({
           const listItemDepth = findAncestorDepth($start, 'listItem');
           const taskItemDepth = findAncestorDepth($start, 'taskItem');
 
-          if (listItemDepth > 0) {
+          // The nearest enclosing list item decides what the marker means. An
+          // ordinary list item nested inside a task item still converts its own
+          // item, while a task item nested under an ordinary item toggles only
+          // itself instead of rewriting its outer list.
+          if (listItemDepth > taskItemDepth) {
             const listDepth = listItemDepth - 1;
             const listNodeBefore = $start.node(listDepth);
             if (listNodeBefore.type.name !== 'bulletList' && listNodeBefore.type.name !== 'orderedList') {
@@ -146,6 +153,10 @@ const TaskInputRule = Extension.create({
             }
             const listPos = $start.before(listDepth);
             const itemIndex = $start.index(listDepth);
+            // Offset of the matched paragraph inside the current item's
+            // content. Deleting the marker only shortens that paragraph, so
+            // preceding blocks keep this offset valid for the converted item.
+            const paragraphOffsetInItem = $start.before(paragraphDepth) - ($start.before(listItemDepth) + 1);
 
             // Delete the matched marker first. All positions below are
             // resolved against tr.doc *after* the deletion so node sizes and
@@ -155,45 +166,40 @@ const TaskInputRule = Extension.create({
             if (!listNode || listNode.type.name !== listNodeBefore.type.name) {
               return null;
             }
+            const $list = tr.doc.resolve(listPos);
+            const parentNode = $list.parent;
+            const listIndex = $list.index();
 
-            const taskItems: PMNode[] = [];
-            let currentFound = false;
-            listNode.forEach((child, _offset, index) => {
-              if (child.type.name !== 'listItem') {
-                return;
-              }
-              const isCurrent = index === itemIndex;
-              if (isCurrent) {
-                currentFound = true;
-              }
-              taskItems.push(
-                taskItemType.create(
-                  { checked: isCurrent ? checked : false },
-                  child.content,
-                ),
-              );
+            // Only the item being typed in becomes a task item. Its siblings
+            // keep their original list type (and ordered numbering); the
+            // helper also merges touching task lists and returns the caret
+            // position for the actual paragraph that was typed in.
+            const conversion = convertListItemToTask({
+              parent: parentNode,
+              listIndex,
+              listNode,
+              itemIndex,
+              checked,
+              paragraphOffsetInItem,
+              taskListType,
+              taskItemType,
             });
-
-            if (!currentFound || taskItems.length === 0) {
+            if (!conversion) {
               return null;
             }
-
-            const replacement = taskListType.create(null, taskItems);
-            tr.replaceWith(listPos, listPos + listNode.nodeSize, replacement);
-
-            let cursorPos = listPos + 3;
-            for (let i = 0; i < itemIndex && i < taskItems.length; i += 1) {
-              cursorPos += taskItems[i].nodeSize;
-            }
-            tr.setSelection(TextSelection.create(tr.doc, cursorPos));
+            tr.replaceWith(
+              listPos + conversion.replaceFromOffset,
+              listPos + conversion.replaceToOffset,
+              conversion.nodes,
+            );
+            tr.setSelection(TextSelection.create(tr.doc, listPos + conversion.cursorOffset));
             return;
           }
 
           // Already inside a task item (for example the fresh item created by
           // pressing Enter): a leading `[ ] ` / `[x] ` marker updates this
-          // item's checked state instead of staying as literal text. The
-          // listItem branch above still wins for ordinary nested lists that
-          // live inside a task item.
+          // item's checked state instead of staying as literal text. Ordinary
+          // lists nested inside a task item take the branch above.
           if (taskItemDepth > 0) {
             const taskItemPos = $start.before(taskItemDepth);
             tr.delete(range.from, range.to);
@@ -233,6 +239,43 @@ const TaskInputRule = Extension.create({
     ];
   },
 });
+
+/**
+ * Canonical in-editor shape of a parsed Markdown document. StarterKit's
+ * TrailingNode keeps an empty paragraph after a final non-paragraph block so
+ * the caret can continue below it; baselines parsed from Markdown must use the
+ * same shape as the mounted editor or a clean document compares unequal.
+ */
+export function withTrailingParagraph(doc: PMNode): PMNode {
+  const paragraphType = doc.type.schema.nodes.paragraph;
+  if (!paragraphType || doc.lastChild?.type === paragraphType) {
+    return doc;
+  }
+  return doc.copy(doc.content.addToEnd(paragraphType.create()));
+}
+
+/**
+ * Materialise StarterKit's trailing paragraph on a freshly created editor.
+ *
+ * TrailingNode initialises its plugin state from the parsed document
+ * (`shouldInsert` is true when the last block is not a paragraph) but only
+ * inserts that paragraph from `appendTransaction` when the next transaction
+ * runs. TipTap emits `update` whenever an appended transaction changes the
+ * document, so without this step the first focus, click or selection-only
+ * transaction after a load would make a never-edited document look edited.
+ *
+ * Dispatching one no-op transaction lets the plugin append its own paragraph
+ * before the saved baseline is recorded. `preventUpdate` keeps onUpdate silent
+ * and `addToHistory: false` keeps this normalisation out of undo history
+ * (prosemirror-history ignores appended transactions whose root carries it).
+ * The plugin state then reports "last block is a paragraph", so later
+ * selection transactions append nothing and only real edits change the doc.
+ */
+export function settleTrailingNode(editor: Editor): boolean {
+  const before = editor.state.doc;
+  editor.view.dispatch(editor.state.tr.setMeta('preventUpdate', true).setMeta('addToHistory', false));
+  return editor.state.doc !== before;
+}
 
 export interface EditorExtensionOptions {
   /** Folder of the currently open document, used to resolve relative images. */
@@ -292,6 +335,7 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
     Markdown.configure({
       indentation: { style: 'space', size: 2 },
     }),
+    LullquillOrderedListMarkdown,
     TaskInputRule,
     SearchHighlight,
   ];

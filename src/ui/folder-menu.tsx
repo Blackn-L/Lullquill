@@ -16,6 +16,11 @@ import {
   type FolderTabLike,
 } from '@/lib/folder';
 
+/** Outcome of activating a row: already mounted synchronously, or still loading. */
+export type FolderOpenResult =
+  | { status: 'opened' }
+  | { status: 'pending'; completion: Promise<boolean> };
+
 /**
  * Same-folder Markdown quick picker rendered by the lazy React island in the
  * tab strip. Radix DropdownMenu supplies the controlled open state, roving
@@ -28,7 +33,9 @@ export interface FolderMenuProps {
   activeTabId: string | null;
   tabs: FolderTabLike[];
   listFolder(documentPath: string): Promise<FolderListing>;
-  onOpenFile(path: string): void;
+  onOpenFile(path: string): FolderOpenResult;
+  /** Move keyboard focus into the active editor after a row was selected. */
+  onFocusEditor(): void;
 }
 
 type FolderListLoader = (documentPath: string) => Promise<FolderListing>;
@@ -52,7 +59,29 @@ function FolderMenu(props: FolderMenuProps) {
   const listFolderRef = useRef<FolderListLoader>(props.listFolder);
   listFolderRef.current = props.listFolder;
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const openedByKeyboardRef = useRef(false);
+  const focusEditorRef = useRef(props.onFocusEditor);
+  focusEditorRef.current = props.onFocusEditor;
+  // A pending open normally lets mountTab focus the new editor. Only repair
+  // focus if the close itself left it on the trigger/body; never pull it away
+  // from a control the user deliberately moved to while the read was pending.
+  const focusEditorIfUnclaimed = () => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active === triggerRef.current) {
+      focusEditorRef.current();
+    }
+  };
+  // The row chosen for the current close, and whether its editor is ready.
+  // Only an already-mounted target may take focus when Radix closes; a row
+  // still reading its file leaves focus on the trigger until mountTab focuses
+  // the new editor (or the failure path leaves the trigger focused).
+  const selectionRef = useRef<{
+    pending: boolean;
+    settled: boolean;
+    succeeded: boolean;
+    menuClosed: boolean;
+  } | null>(null);
 
   // Fetch whenever the menu opens or the active document's path changes while
   // it is open. The request counter makes stale or cancelled responses inert;
@@ -94,6 +123,7 @@ function FolderMenu(props: FolderMenuProps) {
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       // Reopening always refetches and starts from a clean loading state.
+      selectionRef.current = null;
       setLoad(savedPath ? { status: 'loading', path: savedPath } : { status: 'idle' });
     }
     setOpen(nextOpen);
@@ -162,6 +192,7 @@ function FolderMenu(props: FolderMenuProps) {
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           id="folder-menu-trigger"
           className="folder-trigger"
@@ -190,6 +221,29 @@ function FolderMenu(props: FolderMenuProps) {
         sideOffset={6}
         collisionPadding={8}
         aria-label="同目录文档"
+        onCloseAutoFocus={event => {
+          const selection = selectionRef.current;
+          if (!selection) {
+            // Escape or an outside click: Radix returns focus to the trigger.
+            return;
+          }
+          selection.menuClosed = true;
+          if (!selection.pending || (selection.settled && selection.succeeded)) {
+            // The target is already mounted and focused (or the pending open
+            // finished first). Keep Radix's close-focus from pulling it back
+            // to the folder trigger.
+            selectionRef.current = null;
+            event.preventDefault();
+            focusEditorIfUnclaimed();
+            return;
+          }
+          if (selection.settled) {
+            selectionRef.current = null;
+          }
+          // Still loading (or it failed): leave focus alone so Radix's default
+          // returns it to the trigger. mountTab focuses the new editor only
+          // after the file actually opened; failures never touch the old one.
+        }}
       >
         {savedPath === null ? (
           <div className="folder-menu__empty folder-menu__empty--unsaved" role="status">
@@ -244,7 +298,54 @@ function FolderMenu(props: FolderMenuProps) {
                     data-dirty={entry.isDirty ? 'true' : 'false'}
                     aria-current={entry.isActive ? 'true' : undefined}
                     title={entry.title !== entry.name ? entry.title : undefined}
-                    onSelect={() => props.onOpenFile(entry.path)}
+                    onSelect={() => {
+                      let result: FolderOpenResult;
+                      try {
+                        result = props.onOpenFile(entry.path);
+                      } catch {
+                        result = { status: 'pending', completion: Promise.resolve(false) };
+                      }
+                      if (result.status === 'opened') {
+                        selectionRef.current = {
+                          pending: false,
+                          settled: true,
+                          succeeded: true,
+                          menuClosed: false,
+                        };
+                        return;
+                      }
+                      const selection = {
+                        pending: true,
+                        settled: false,
+                        succeeded: false,
+                        menuClosed: false,
+                      };
+                      selectionRef.current = selection;
+                      void result.completion.then(
+                        opened => {
+                          selection.settled = true;
+                          selection.succeeded = opened;
+                          if (selectionRef.current !== selection || !selection.menuClosed) {
+                            return;
+                          }
+                          selectionRef.current = null;
+                          if (opened) {
+                            // A very fast read can finish before Radix's close
+                            // focus runs; put focus back on the new editor it
+                            // briefly pulled to the trigger, unless the user
+                            // has already moved to another control.
+                            focusEditorIfUnclaimed();
+                          }
+                        },
+                        () => {
+                          selection.settled = true;
+                          selection.succeeded = false;
+                          if (selectionRef.current === selection && selection.menuClosed) {
+                            selectionRef.current = null;
+                          }
+                        },
+                      );
+                    }}
                   >
                     <FileText
                       className="folder-menu__file-icon size-[15px]"

@@ -5665,6 +5665,2575 @@ await section('empty-editor-scroll', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// D1: a clean load whose Markdown ends in a non-paragraph block (heading,
+// list, task list, image, code block, hr, table) must stay clean through
+// focus/click/selection-only transactions, produce no recovery snapshot, yet
+// keep the trailing paragraph editable and mark real input dirty.
+await section('desktop-clean-trailing-blocks', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = 'C:\\mock\\clean-trailing';
+    const files = {
+      heading: { path: `${dir}\\heading.md`, content: '# 标题\n\n正文段落\n\n## 结尾标题\n' },
+      bullet: { path: `${dir}\\bullet.md`, content: '- 一\n- 二\n' },
+      ordered: { path: `${dir}\\ordered.md`, content: '1. 一\n2. 二\n' },
+      task: { path: `${dir}\\task.md`, content: '- [ ] 待办\n- [x] 完成\n' },
+      image: { path: `${dir}\\image.md`, content: '![图](https://example.com/a.png)\n' },
+      code: { path: `${dir}\\code.md`, content: '```js\nconst a = 1;\n```\n' },
+      hr: { path: `${dir}\\hr.md`, content: '---\n' },
+      table: { path: `${dir}\\table.md`, content: '| A | B |\n| --- | --- |\n| 1 | 2 |\n' },
+    };
+    for (const file of Object.values(files)) mock.setFile(file.path, file.content);
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+
+    const tabFor = async filePath => {
+      const ws = await mock.workspace();
+      return ws.tabs.find(tab => tab.path === filePath);
+    };
+    const readUi = () => p.evaluate(() => {
+      const tip = document.querySelector('.tiptap');
+      const last = tip?.lastElementChild;
+      return {
+        activeTag: document.activeElement?.tagName ?? null,
+        activeInEditor: Boolean(document.activeElement?.closest?.('.tiptap')),
+        lastTag: last?.tagName ?? null,
+        lastText: (last?.textContent ?? '').trim(),
+        tipText: tip?.textContent ?? '',
+        dirtyDotVisible: document.querySelector('#dirty-dot')?.hasAttribute('hidden') === false,
+        dirtyTabs: document.querySelectorAll('.tab-item.is-dirty').length,
+        saveText: document.querySelector('#save-state-text')?.textContent?.trim() ?? null,
+      };
+    });
+
+    // 1) Every trailing block type opens clean and survives focus, pointer
+    // click, caret movement and a wait longer than the 1.2s autosave debounce.
+    for (const [name, file] of Object.entries(files)) {
+      await mock.openFileByDialog(file.path);
+      const opened = await mock.state();
+      const openedTab = await tabFor(file.path);
+      check(
+        opened.isDirty === false && openedTab?.isDirty === false && opened.revision === 0,
+        `${name}: opens clean without any update transaction`,
+        JSON.stringify({ isDirty: opened.isDirty, tabDirty: openedTab?.isDirty, revision: opened.revision }),
+      );
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('ArrowDown');
+      await p.keyboard.press('End');
+      await mock.sleep(1400);
+      const st = await mock.state();
+      const ws = await mock.workspace();
+      const tab = ws.tabs.find(candidate => candidate.path === file.path);
+      const ui = await readUi();
+      check(
+        st.isDirty === false && tab?.isDirty === false && st.revision === 0,
+        `${name}: stays clean after focus/click/selection and 1.4s wait`,
+        JSON.stringify({ isDirty: st.isDirty, tabDirty: tab?.isDirty, revision: st.revision }),
+      );
+      check(!mock.recovery.has(tab?.id), `${name}: no recovery snapshot for an untouched file`, JSON.stringify(mock.recovery.get(tab?.id) ?? null));
+      check(ui.lastTag === 'P' && ui.lastText === '', `${name}: DOM keeps the trailing empty paragraph after the final block`, JSON.stringify(ui));
+      check(ui.dirtyDotVisible === false && ui.dirtyTabs === 0 && ui.saveText === '已保存', `${name}: UI shows saved and no dirty markers`, JSON.stringify(ui));
+    }
+
+    // 2) Real input in the trailing paragraph after a heading: dirty
+    // immediately, recovery snapshot after debounce, undo back to clean.
+    await p.locator('.tab-item', { hasText: 'heading.md' }).click();
+    await mock.sleep(240);
+    await p.locator('.tiptap').click();
+    await p.keyboard.press('Control+End');
+    await p.keyboard.type(' typed-after-heading');
+    await mock.sleep(140);
+    let st = await mock.state();
+    let tab = await tabFor(files.heading.path);
+    let ui = await readUi();
+    check(
+      st.isDirty === true && tab?.isDirty === true && st.revision > 0 && ui.dirtyDotVisible && ui.dirtyTabs === 1,
+      'heading: real typing immediately marks the document dirty',
+      JSON.stringify({ isDirty: st.isDirty, tabDirty: tab?.isDirty, revision: st.revision, ui }),
+    );
+    check(ui.lastTag === 'P' && ui.lastText === 'typed-after-heading', 'heading: typing continues in the trailing paragraph after the heading', JSON.stringify(ui));
+    await mock.sleep(1500);
+    let snapshot = mock.recovery.get(tab.id);
+    check(
+      Boolean(snapshot && snapshot.content.includes('typed-after-heading') && snapshot.content.includes('结尾标题')),
+      'heading: real typing produces a recovery snapshot after the debounce',
+      JSON.stringify(snapshot ?? null),
+    );
+    await p.keyboard.press('Control+z');
+    await mock.sleep(320);
+    st = await mock.state();
+    tab = await tabFor(files.heading.path);
+    ui = await readUi();
+    check(
+      st.isDirty === false && tab?.isDirty === false && ui.lastTag === 'P' && ui.lastText === '' && ui.dirtyDotVisible === false,
+      'heading: undo back to the loaded baseline is clean and keeps the trailing paragraph',
+      JSON.stringify({ isDirty: st.isDirty, tabDirty: tab?.isDirty, ui }),
+    );
+    check(!mock.recovery.has(tab.id), 'heading: undo to clean clears the recovery snapshot', JSON.stringify(mock.recovery.get(tab.id) ?? null));
+    await p.keyboard.press('Control+z');
+    await mock.sleep(160);
+    st = await mock.state();
+    ui = await readUi();
+    check(
+      st.isDirty === false && ui.lastTag === 'P' && ui.lastText === '',
+      'heading: a further undo below the baseline neither dirties nor removes the trailing paragraph',
+      JSON.stringify({ isDirty: st.isDirty, ui }),
+    );
+
+    // Save the real edit: written to disk, clean, snapshot cleared, stays clean.
+    await p.keyboard.type(' saved-tail');
+    await mock.sleep(140);
+    check((await mock.state()).isDirty === true, 'heading: typing again after undo is dirty');
+    await p.keyboard.press('Control+s');
+    const savedClean = await mock.waitUntil(async () => (await mock.state()).isDirty === false, 5000);
+    await mock.sleep(360);
+    tab = await tabFor(files.heading.path);
+    st = await mock.state();
+    const savedDisk = mock.files.get(files.heading.path) ?? '';
+    check(savedClean && st.isDirty === false && tab?.isDirty === false, 'heading: save returns to clean', JSON.stringify({ savedClean, isDirty: st.isDirty, tabDirty: tab?.isDirty }));
+    check(savedDisk.startsWith('# 标题') && savedDisk.includes('saved-tail') && savedDisk.includes('结尾标题'), 'heading: save writes the edited trailing paragraph after the heading', savedDisk);
+    check(!mock.recovery.has(tab.id), 'heading: save clears the recovery snapshot');
+    await mock.sleep(1400);
+    check((await mock.state()).isDirty === false && !mock.recovery.has(tab.id), 'heading: stays clean with no recovery snapshot after saving and waiting');
+
+    // 3) The trailing paragraph is usable after every other non-paragraph block.
+    for (const key of ['bullet', 'ordered', 'task', 'image', 'code', 'hr', 'table']) {
+      const file = files[key];
+      await p.locator('.tab-item', { hasText: path.basename(file.path) }).click();
+      await mock.sleep(260);
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.type(` tail-${key}`);
+      await mock.sleep(150);
+      const typed = await mock.state();
+      const typedUi = await readUi();
+      const md = await mock.markdown();
+      check(
+        typed.isDirty === true && md.includes(`tail-${key}`) && typedUi.lastTag === 'P' && typedUi.lastText === `tail-${key}`,
+        `${key}: can keep writing in the trailing paragraph after the block`,
+        JSON.stringify({ isDirty: typed.isDirty, md, ui: typedUi }),
+      );
+      await p.keyboard.press('Control+z');
+      await mock.sleep(220);
+      const undone = await mock.state();
+      const undoneUi = await readUi();
+      check(
+        undone.isDirty === false && undoneUi.lastTag === 'P' && undoneUi.lastText === '',
+        `${key}: undo returns to the clean loaded baseline`,
+        JSON.stringify({ isDirty: undone.isDirty, ui: undoneUi }),
+      );
+    }
+
+    // 4) Clean external reload into list-ending and heading-ending files.
+    const EXT = `${dir}\\external.md`;
+    await mock.openFileByDialog(EXT, '# 外部标题\n\n正文\n');
+    await mock.sleep(220);
+    mock.setFile(EXT, '- 外部一\n- 外部二\n');
+    await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const reloadedList = await mock.waitUntil(async () => (await mock.markdown()).includes('外部一'), 6000);
+    await mock.sleep(320);
+    st = await mock.state();
+    let extTab = await tabFor(EXT);
+    ui = await readUi();
+    check(
+      reloadedList && st.isDirty === false && extTab?.isDirty === false && st.revision === 0 && ui.lastTag === 'P' && ui.lastText === '',
+      'external reload to a list-ending file stays clean and keeps the trailing paragraph',
+      JSON.stringify({ reloadedList, isDirty: st.isDirty, tabDirty: extTab?.isDirty, revision: st.revision, ui }),
+    );
+    await p.locator('.tiptap').click();
+    await mock.sleep(1500);
+    check(
+      (await mock.state()).isDirty === false && !mock.recovery.has(extTab.id),
+      'external reload: focus/click and the debounce wait still leave no dirty state or snapshot',
+    );
+    mock.setFile(EXT, '# 新的外部标题\n');
+    await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const reloadedHeading = await mock.waitUntil(async () => (await mock.markdown()).includes('新的外部标题'), 6000);
+    await mock.sleep(320);
+    st = await mock.state();
+    extTab = await tabFor(EXT);
+    ui = await readUi();
+    check(
+      reloadedHeading && st.isDirty === false && extTab?.isDirty === false && st.revision === 0 && ui.lastTag === 'P' && ui.lastText === '',
+      'external reload to a heading-ending file stays clean and keeps the trailing paragraph',
+      JSON.stringify({ reloadedHeading, isDirty: st.isDirty, tabDirty: extTab?.isDirty, revision: st.revision, ui }),
+    );
+    await p.keyboard.press('Control+End');
+    await p.keyboard.type(' after-reload');
+    await mock.sleep(140);
+    check((await mock.state()).isDirty === true && (await readUi()).lastText === 'after-reload', 'external reload: real input after reload is dirty in the trailing paragraph');
+    // Undo back to the reloaded baseline so no dirty external draft is offered
+    // by the later recovery-restart scenario in this shared mock.
+    await p.keyboard.press('Control+z');
+    await mock.sleep(280);
+    check((await mock.state()).isDirty === false, 'external reload: undo back to the reloaded baseline is clean');
+
+    // 5) Source mode: saving list-ending raw source, then returning to WYSIWYG,
+    // must use the same canonical baseline and stay clean.
+    const SRC = `${dir}\\source.md`;
+    await mock.openFileByDialog(SRC, '# 源码标题\n');
+    await mock.sleep(220);
+    await p.keyboard.press('Control+/');
+    await mock.sleep(200);
+    let srcState = await mock.state();
+    check(srcState.mode === 'source' && srcState.isDirty === false, 'source mode: clean load enters source mode clean');
+    await p.evaluate(() => {
+      const ta = document.querySelector('#source-editor');
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    });
+    await p.keyboard.insertText('- 源一\n- 源二\n');
+    await mock.sleep(240);
+    check((await mock.state()).isDirty === true, 'source mode: editing raw Markdown is dirty');
+    await p.keyboard.press('Control+s');
+    const sourceSaved = await mock.waitUntil(async () => (await mock.state()).isDirty === false, 5000);
+    await mock.sleep(320);
+    check(sourceSaved && (mock.files.get(SRC) ?? '').includes('- 源一') && (mock.files.get(SRC) ?? '').includes('- 源二'), 'source mode: Ctrl+S writes the list-ending source', mock.files.get(SRC));
+    await p.keyboard.press('Control+/');
+    await mock.sleep(340);
+    const afterSource = await mock.state();
+    const srcTab = await tabFor(SRC);
+    const srcUi = await readUi();
+    check(
+      afterSource.mode === 'wysiwyg' && afterSource.isDirty === false && srcTab?.isDirty === false && srcUi.lastTag === 'P' && srcUi.activeInEditor,
+      'source mode: returning to WYSIWYG after saving list-ending content is clean with a trailing paragraph',
+      JSON.stringify({ mode: afterSource.mode, isDirty: afterSource.isDirty, tabDirty: srcTab?.isDirty, ui: srcUi }),
+    );
+    await mock.sleep(1500);
+    check(
+      (await mock.state()).isDirty === false && !mock.recovery.has(srcTab.id),
+      'source mode: remounted list-ending document produces no dirty state or recovery snapshot',
+    );
+
+    // 6) Recovery: a recovered draft whose saved baseline ends in a heading
+    // stays dirty until saved, then re-bases cleanly.
+    const REC = `${dir}\\recover.md`;
+    await mock.openFileByDialog(REC, '# 恢复标题\n');
+    await mock.sleep(220);
+    await p.locator('.tiptap').click();
+    await p.keyboard.press('Control+End');
+    await p.keyboard.type(' recovered-tail');
+    await mock.sleep(1500);
+    const recTab = await tabFor(REC);
+    check(
+      Boolean(mock.recovery.get(recTab.id)?.content.includes('recovered-tail')),
+      'recovery: heading-ending dirty draft has a snapshot before simulated crash',
+      JSON.stringify(mock.recovery.get(recTab.id) ?? null),
+    );
+    await p.reload({ waitUntil: 'networkidle' });
+    await p.waitForSelector('.modal-card', { timeout: 8000 });
+    await mock.sleep(220);
+    const recPrompt = await p.locator('.modal-card').innerText();
+    check(recPrompt.includes('recovered-tail'), 'recovery: heading-ending draft is offered after restart', recPrompt.slice(0, 220));
+    await p.locator('.modal-footer [data-action="restore"]').click();
+    await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+    await mock.sleep(320);
+    let restoredState = await mock.state();
+    let restoredTab = (await mock.workspace()).tabs.find(candidate => candidate.id === recTab.id);
+    check(
+      restoredState.isDirty === true && restoredTab?.isDirty === true && (await mock.markdown()).includes('recovered-tail'),
+      'recovery: restored heading-ending draft stays dirty against its parsed baseline',
+      JSON.stringify({ isDirty: restoredState.isDirty, tabDirty: restoredTab?.isDirty }),
+    );
+    // Put focus back in the mounted editor, then save the restored draft.
+    await p.locator('.tiptap').click();
+    await mock.sleep(120);
+    await p.keyboard.press('Control+s');
+    const recoveredSaved = await mock.waitUntil(async () => (await mock.state()).isDirty === false, 5000);
+    await mock.sleep(360);
+    restoredState = await mock.state();
+    restoredTab = (await mock.workspace()).tabs.find(candidate => candidate.id === recTab.id);
+    check(
+      recoveredSaved && restoredState.isDirty === false && restoredTab?.isDirty === false && (mock.files.get(REC) ?? '').includes('recovered-tail'),
+      'recovery: saving the restored draft is clean and written to disk',
+      JSON.stringify({ isDirty: restoredState.isDirty, tabDirty: restoredTab?.isDirty, disk: mock.files.get(REC) }),
+    );
+    check(!mock.recovery.has(recTab.id), 'recovery: saving the restored draft clears its snapshot');
+    await mock.sleep(1400);
+    check((await mock.state()).isDirty === false && !mock.recovery.has(recTab.id), 'recovery: saved restored document stays clean after the debounce wait');
+
+    // 7) Reopen the app: the saved heading-ending file restores clean with its
+    // trailing paragraph and no recovery prompt.
+    await p.reload({ waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.sleep(340);
+    const reopenedState = await mock.state();
+    const reopenedWs = await mock.workspace();
+    const reopenedTab = reopenedWs.tabs.find(candidate => candidate.id === recTab.id);
+    const reopenedUi = await readUi();
+    check(
+      reopenedState.title === 'recover.md' && reopenedState.isDirty === false && reopenedTab?.isDirty === false && reopenedState.revision === 0,
+      'reopen: saved heading-ending file restores clean without an update transaction',
+      JSON.stringify({ title: reopenedState.title, isDirty: reopenedState.isDirty, tabDirty: reopenedTab?.isDirty, revision: reopenedState.revision }),
+    );
+    check(reopenedUi.lastTag === 'P' && reopenedUi.lastText === 'recovered-tail' && !mock.recovery.has(recTab.id) && (await p.locator('.modal-card').count()) === 0, 'reopen: saved trailing paragraph content is present, with no snapshot or recovery prompt remaining', JSON.stringify(reopenedUi));
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D2: typing a task marker only converts the item being typed in. Real
+// keyboard input rules must leave neighbouring ordinary items (and nested
+// children) untouched.
+await section('desktop-task-marker-lists', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await p.keyboard.press('Control+n');
+    await mock.sleep(240);
+    eq((await mock.state()).title, '未命名', 'D2: new blank document is active');
+    eq(await mock.markdown(), '', 'D2: new document starts empty');
+    await p.locator('.tiptap').click();
+    await p.keyboard.type('- one');
+    await p.keyboard.press('Enter');
+    await p.keyboard.type('two');
+    await p.keyboard.press('Enter');
+    await p.keyboard.press('Enter');
+    await p.keyboard.type('- [ ] ');
+    await mock.sleep(180);
+    await p.keyboard.insertText('待办');
+    await mock.sleep(220);
+
+    const readTaskUi = () => p.evaluate(() => ({
+      ordinaryLists: document.querySelectorAll('.tiptap ul:not([data-type])').length,
+      ordinary: Array.from(document.querySelectorAll('.tiptap ul:not([data-type]) > li')).map(li => li.textContent),
+      ordinaryCheckboxes: document.querySelectorAll('.tiptap ul:not([data-type]) input[type="checkbox"]').length,
+      taskLists: document.querySelectorAll('.tiptap ul[data-type="taskList"]').length,
+      tasks: Array.from(document.querySelectorAll('.tiptap ul[data-type="taskList"] > li')).map(li => ({
+        checked: li.getAttribute('data-checked'),
+        text: li.querySelector(':scope > div > p')?.textContent ?? li.textContent,
+      })),
+      checkboxes: document.querySelectorAll('.tiptap input[type="checkbox"]').length,
+      md: window.__lullquill.getMarkdown(),
+    }));
+    let snap = await readTaskUi();
+    check(
+      snap.ordinaryLists === 1 && JSON.stringify(snap.ordinary) === JSON.stringify(['one', 'two']) && snap.ordinaryCheckboxes === 0,
+      'D2: old ordinary items stay a plain bullet list without checkboxes',
+      JSON.stringify(snap),
+    );
+    check(
+      snap.taskLists === 1 && snap.tasks.length === 1 && snap.tasks[0].checked === 'false' && snap.tasks[0].text === '待办' && snap.checkboxes === 1,
+      'D2: only the newly typed item becomes a task item',
+      JSON.stringify(snap),
+    );
+    eq(snap.md, '- one\n- two\n\n- [ ] 待办\n', 'D2: serialized GFM is two separate lists with only the new item as a task');
+    const ws = await mock.workspace();
+    const activeTab = ws.tabs.find(tab => tab.id === ws.activeTabId);
+    check(Boolean(activeTab?.isDirty) && activeTab.draftMarkdown.includes('- one\n- two') && activeTab.draftMarkdown.includes('- [ ] 待办'), 'D2: workspace draft keeps old items ordinary', JSON.stringify(activeTab?.draftMarkdown));
+
+    await p.keyboard.press('Enter');
+    await p.keyboard.insertText('第二项');
+    await mock.sleep(220);
+    snap = await readTaskUi();
+    check(
+      snap.ordinaryLists === 1 && JSON.stringify(snap.ordinary) === JSON.stringify(['one', 'two']) && snap.ordinaryCheckboxes === 0,
+      'D2: pressing Enter keeps old ordinary items untouched',
+      JSON.stringify(snap),
+    );
+    check(
+      snap.taskLists === 1 && snap.tasks.length === 2 && snap.tasks.every(task => task.checked === 'false') && snap.tasks.map(task => task.text).join('|') === '待办|第二项' && snap.checkboxes === 2,
+      'D2: Enter continues the new task list with unchecked task items',
+      JSON.stringify(snap),
+    );
+    eq(snap.md, '- one\n- two\n\n- [ ] 待办\n- [ ] 第二项\n', 'D2: continued task list serializes as GFM');
+
+    // Existing multi-item ordinary list: only the middle item converts.
+    const LIST = 'C:\\mock\\lists\\three.md';
+    await mock.openFileByDialog(LIST, '- alpha\n- beta\n- gamma\n');
+    await mock.sleep(260);
+    const betaItem = p.locator('.tiptap ul:not([data-type]) > li', { hasText: 'beta' }).first();
+    await betaItem.click();
+    await p.keyboard.press('Home');
+    await p.keyboard.type('[x] ');
+    await mock.sleep(240);
+    const mid = await p.evaluate(() => ({
+      ordinaryLists: document.querySelectorAll('.tiptap ul:not([data-type])').length,
+      ordinary: Array.from(document.querySelectorAll('.tiptap ul:not([data-type]) > li')).map(li => li.textContent),
+      tasks: Array.from(document.querySelectorAll('.tiptap ul[data-type="taskList"] > li')).map(li => ({
+        checked: li.getAttribute('data-checked'),
+        text: li.querySelector(':scope > div > p')?.textContent ?? li.textContent,
+      })),
+      checkboxes: document.querySelectorAll('.tiptap input[type="checkbox"]').length,
+      md: window.__lullquill.getMarkdown(),
+    }));
+    check(
+      mid.ordinaryLists === 2 && JSON.stringify(mid.ordinary) === JSON.stringify(['alpha', 'gamma']) && mid.tasks.length === 1 && mid.tasks[0].checked === 'true' && mid.tasks[0].text === 'beta' && mid.checkboxes === 1,
+      'D2 existing list: only the middle item becomes a checked task; siblings stay ordinary in two lists',
+      JSON.stringify(mid),
+    );
+    check(
+      mid.md.includes('- alpha') && mid.md.includes('- gamma') && mid.md.includes('- [x] beta') && !mid.md.includes('[ ] alpha') && !mid.md.includes('[ ] gamma') && !mid.md.includes('[x] alpha') && !mid.md.includes('[x] gamma'),
+      'D2 existing list: GFM output has no old-item checkboxes',
+      mid.md,
+    );
+    await p.keyboard.press('End');
+    await p.keyboard.press('Enter');
+    await p.keyboard.insertText('新任务');
+    await mock.sleep(220);
+    const midAfter = await p.evaluate(() => ({
+      ordinary: Array.from(document.querySelectorAll('.tiptap ul:not([data-type]) > li')).map(li => li.textContent),
+      tasks: Array.from(document.querySelectorAll('.tiptap ul[data-type="taskList"] > li')).map(li => ({
+        checked: li.getAttribute('data-checked'),
+        text: li.querySelector(':scope > div > p')?.textContent ?? li.textContent,
+      })),
+      md: window.__lullquill.getMarkdown(),
+    }));
+    check(
+      JSON.stringify(midAfter.ordinary) === JSON.stringify(['alpha', 'gamma']) && JSON.stringify(midAfter.tasks) === JSON.stringify([{ checked: 'true', text: 'beta' }, { checked: 'false', text: '新任务' }]),
+      'D2 existing list: Enter continues the task list while old siblings remain ordinary',
+      JSON.stringify(midAfter),
+    );
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D3: selecting a folder-menu row (mouse or keyboard Enter/Space) leaves focus
+// in the target editor; Escape/outside dismissal still returns it to the trigger.
+await section('folder-menu-editor-focus', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = 'C:\\mock\\focus-menu';
+    const A = `${dir}\\alpha.md`;
+    const B = `${dir}\\Beta.MD`;
+    const D = `${dir}\\delta.md`;
+    const G = `${dir}\\gamma.md`;
+    mock.setFile(A, 'Alpha body paragraph.\n');
+    mock.setFile(B, 'Beta body paragraph.\n');
+    mock.setFile(D, 'Delta body paragraph.\n');
+    mock.setFile(G, 'Gamma body paragraph.\n');
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await p.waitForSelector('#folder-menu-trigger', { timeout: 6000 });
+    const trigger = p.locator('#folder-menu-trigger');
+    await mock.openFileByDialog(A);
+    await mock.openFileByDialog(B);
+    await p.locator('.tab-item', { hasText: 'alpha.md' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'alpha.md', null, { timeout: 5000 });
+    await mock.sleep(260);
+
+    const activeInfo = () => p.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        tag: el?.tagName ?? null,
+        id: el?.id ?? '',
+        className: typeof el?.className === 'string' ? el.className : '',
+        inEditor: Boolean(el && (el.closest?.('.tiptap') || el.id === 'source-editor')),
+        isProseMirror: Boolean(el?.classList?.contains('ProseMirror')),
+        tipText: document.querySelector('.tiptap')?.textContent ?? '',
+      };
+    });
+    const menuOpen = () => p.locator('.folder-menu').count();
+    const focusedRowName = () => p.evaluate(() => document.activeElement?.querySelector?.('.folder-menu__file-name')?.textContent ?? '');
+
+    // 1) Mouse click on an already-open sibling.
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(160);
+    await p.locator('.folder-menu [role="menuitem"]', { hasText: 'Beta.MD' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'Beta.MD', null, { timeout: 5000 });
+    await mock.sleep(300);
+    let active = await activeInfo();
+    check(active.isProseMirror && active.inEditor, 'D3 mouse select: focus lands on the target ProseMirror editor, not the folder trigger', JSON.stringify(active));
+    eq(await menuOpen(), 0, 'D3 mouse select: menu is closed');
+    await p.keyboard.type(' mouse-lead');
+    await mock.sleep(200);
+    active = await activeInfo();
+    check(active.tipText.startsWith(' mouse-lead') && (await mock.markdown()).includes('mouse-lead'), 'D3 mouse select: immediate typing including a leading space lands in the editor', JSON.stringify(active.tipText.slice(0, 60)));
+    eq(await menuOpen(), 0, 'D3 mouse select: leading space does not activate the trigger or reopen the menu');
+    check((await mock.state()).isDirty === true, 'D3 mouse select: typing after selection dirties the target document');
+
+    // 2) Keyboard Enter on an already-open sibling (first row after ArrowDown open).
+    await trigger.focus();
+    await p.keyboard.press('ArrowDown');
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(200);
+    eq(await focusedRowName(), 'alpha.md', 'D3 keyboard open: ArrowDown focuses the first row');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'alpha.md', null, { timeout: 5000 });
+    await mock.sleep(300);
+    active = await activeInfo();
+    check(active.isProseMirror && active.inEditor, 'D3 keyboard Enter on already-open row: focus lands on the target editor', JSON.stringify(active));
+    eq(await menuOpen(), 0, 'D3 keyboard Enter: menu is closed');
+    await p.keyboard.type(' enter-open');
+    await mock.sleep(200);
+    active = await activeInfo();
+    check(active.tipText.startsWith(' enter-open') && (await mock.markdown()).includes('enter-open'), 'D3 keyboard Enter: immediate typing including a leading space lands in the editor', JSON.stringify(active.tipText.slice(0, 60)));
+    eq(await menuOpen(), 0, 'D3 keyboard Enter: leading space does not reopen the menu');
+
+    // 3) Keyboard Space on a closed sibling opens it in a new tab and focuses it.
+    await trigger.focus();
+    await p.keyboard.press('ArrowDown');
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(180);
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(90);
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(160);
+    eq(await focusedRowName(), 'delta.md', 'D3 keyboard navigation reaches the closed delta.md row');
+    await p.keyboard.press('Space');
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'delta.md', null, { timeout: 5000 });
+    await mock.sleep(340);
+    active = await activeInfo();
+    check(active.isProseMirror && active.inEditor, 'D3 keyboard Space on closed row: focus lands on the newly opened editor', JSON.stringify(active));
+    eq(await menuOpen(), 0, 'D3 keyboard Space: menu is closed');
+    const wsAfterDelta = await mock.workspace();
+    check(wsAfterDelta.tabs.filter(tab => tab.path === D).length === 1 && wsAfterDelta.tabs.some(tab => tab.path === D), 'D3 keyboard Space: closed sibling opens in exactly one new tab');
+    await p.keyboard.type(' space-new');
+    await mock.sleep(200);
+    active = await activeInfo();
+    check(active.tipText.startsWith(' space-new') && (await mock.markdown()).includes('space-new'), 'D3 keyboard Space: immediate typing including a leading space lands in the new editor', JSON.stringify(active.tipText.slice(0, 60)));
+    eq(await menuOpen(), 0, 'D3 keyboard Space: leading space does not reopen the menu');
+
+    // 4) Keyboard Enter on another closed sibling (last row).
+    await trigger.focus();
+    await p.keyboard.press('ArrowDown');
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(180);
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(90);
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(90);
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(160);
+    eq(await focusedRowName(), 'gamma.md', 'D3 keyboard navigation reaches the closed gamma.md row');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'gamma.md', null, { timeout: 5000 });
+    await mock.sleep(340);
+    active = await activeInfo();
+    check(active.isProseMirror && active.inEditor, 'D3 keyboard Enter on closed row: focus lands on the newly opened editor', JSON.stringify(active));
+    eq(await menuOpen(), 0, 'D3 keyboard Enter on closed row: menu is closed');
+    await p.keyboard.type(' enter-new');
+    await mock.sleep(200);
+    active = await activeInfo();
+    check(active.tipText.startsWith(' enter-new') && (await mock.markdown()).includes('enter-new'), 'D3 keyboard Enter on closed row: immediate typing including a leading space lands in the new editor', JSON.stringify(active.tipText.slice(0, 60)));
+    eq(await menuOpen(), 0, 'D3 keyboard Enter on closed row: leading space does not reopen the menu');
+
+    // 5) Selecting the already-active row is harmless and still leaves focus in the editor.
+    const beforeSelf = await mock.workspace();
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(180);
+    await p.locator('.folder-menu [role="menuitem"][data-active="true"]').click();
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 5000 });
+    await mock.sleep(300);
+    active = await activeInfo();
+    const afterSelf = await mock.workspace();
+    check(afterSelf.tabs.length === beforeSelf.tabs.length && afterSelf.activeTabId === beforeSelf.activeTabId && (await mock.state()).title === 'gamma.md', 'D3 active row: selecting the current row keeps tabs and active document unchanged');
+    check(active.isProseMirror && active.inEditor, 'D3 active row: focus returns to the editor', JSON.stringify(active));
+    await p.keyboard.type(' self-space');
+    await mock.sleep(200);
+    active = await activeInfo();
+    check(active.tipText.includes('self-space') && (await mock.markdown()).includes('self-space'), 'D3 active row: typing including a leading space continues in the same editor', JSON.stringify(active.tipText.slice(0, 80)));
+    eq(await menuOpen(), 0, 'D3 active row: leading space does not reopen the menu');
+
+    // 6) Escape and outside dismissal still return focus to the trigger.
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(160);
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await mock.sleep(180);
+    active = await activeInfo();
+    eq(active.id, 'folder-menu-trigger', 'D3 Escape: focus returns to the folder trigger');
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await mock.sleep(160);
+    // Radix's modal menu makes the rest of the page inert, so use a raw
+    // pointer press outside the portaled menu to exercise outside dismissal.
+    await p.mouse.click(24, 320);
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await mock.sleep(240);
+    active = await activeInfo();
+    eq(active.id, 'folder-menu-trigger', 'D3 outside dismissal: focus returns to the folder trigger');
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D3 async: a closed sibling needs a real disk read. Until it finishes, focus
+// must stay on the folder trigger (never the old editor), typing must not leak
+// into the old document, and a failed read must leave focus on the trigger.
+await section('folder-menu-async-focus', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = 'C:\\mock\\focus-menu-async\\';
+    const A = `${dir}alpha.md`;
+    const E = `${dir}epsilon.md`;
+    const Z = `${dir}zeta.md`;
+    mock.setFile(A, 'Alpha body paragraph.\n');
+    mock.setFile(E, 'Epsilon body paragraph.\n');
+    mock.setFile(Z, 'Zeta body paragraph.\n');
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    const trigger = p.locator('#folder-menu-trigger');
+    await mock.openFileByDialog(A);
+    await mock.sleep(220);
+
+    const activeInfo = () => p.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        tag: el?.tagName ?? null,
+        id: el?.id ?? '',
+        inEditor: Boolean(el && (el.closest?.('.tiptap') || el.id === 'source-editor')),
+        isProseMirror: Boolean(el?.classList?.contains('ProseMirror')),
+        tipText: document.querySelector('.tiptap')?.textContent ?? '',
+        title: window.__lullquill.getState().title,
+      };
+    });
+    const openRow = async name => {
+      await trigger.click();
+      await p.waitForSelector('.folder-menu [role="menuitem"]');
+      await mock.sleep(140);
+      await p.locator('.folder-menu [role="menuitem"]', { hasText: name }).click();
+      await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 3000 });
+    };
+
+    // 1) Slow successful read: focus stays on the trigger while the gate holds.
+    const gate = nativeDeferred();
+    let reads = 0;
+    mock.beforeInvoke = async (cmd, args) => {
+      if (cmd === 'read_markdown_file' && args.path === E) {
+        reads += 1;
+        await gate.promise;
+      }
+    };
+    await openRow('epsilon.md');
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger', null, { timeout: 3000 });
+    let active = await activeInfo();
+    check(active.id === 'folder-menu-trigger' && !active.inEditor, 'D3 async pending: focus stays on the folder trigger, never the old editor', JSON.stringify(active));
+    eq(reads, 1, 'D3 async pending: epsilon read is really blocked at the gate');
+    eq((await mock.workspace()).tabs.some(tab => tab.path === E), false, 'D3 async pending: epsilon tab is not mounted before the read completes');
+    await p.keyboard.type('LEAK');
+    await mock.sleep(180);
+    active = await activeInfo();
+    const pendingState = await mock.state();
+    const pendingWs = await mock.workspace();
+    const pendingAlpha = pendingWs.tabs.find(tab => tab.path === A);
+    check(active.id === 'folder-menu-trigger' && !active.inEditor && active.tipText.startsWith('Alpha body paragraph.') && !active.tipText.includes('LEAK'), 'D3 async pending: typing LEAK during the read does not reach the old editor', JSON.stringify(active));
+    check(pendingState.title === 'alpha.md' && pendingState.isDirty === false && pendingAlpha?.isDirty === false && !(pendingAlpha?.draftMarkdown ?? '').includes('LEAK'), 'D3 async pending: alpha stays clean and unchanged while epsilon loads', JSON.stringify({ title: pendingState.title, dirty: pendingState.isDirty, alpha: pendingAlpha }));
+
+    gate.resolve();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'epsilon.md', null, { timeout: 5000 });
+    await mock.sleep(220);
+    active = await activeInfo();
+    const afterWs = await mock.workspace();
+    const alphaTab = afterWs.tabs.find(tab => tab.path === A);
+    const epsilonTab = afterWs.tabs.find(tab => tab.path === E);
+    check(active.isProseMirror && active.inEditor && active.title === 'epsilon.md', 'D3 async release: the newly mounted epsilon editor receives focus', JSON.stringify(active));
+    check(alphaTab?.isDirty === false && !(alphaTab?.draftMarkdown ?? '').includes('LEAK') && (alphaTab?.draftMarkdown ?? '').includes('Alpha body paragraph.'), 'D3 async release: alpha remains clean with no leaked LEAK text', JSON.stringify(alphaTab));
+    check(epsilonTab?.isDirty === false && !(epsilonTab?.draftMarkdown ?? '').includes('LEAK') && (epsilonTab?.draftMarkdown ?? '').includes('Epsilon body paragraph.'), 'D3 async release: epsilon opens clean and did not receive the earlier LEAK input', JSON.stringify(epsilonTab));
+    eq(afterWs.tabs.filter(tab => tab.path === E).length, 1, 'D3 async release: epsilon opens in exactly one tab');
+    eq(await p.locator('.folder-menu').count(), 0, 'D3 async release: menu stays closed');
+
+    // 2) Failed read: toast is shown, focus returns to the trigger, alpha stays clean.
+    await p.locator('.tab-item', { hasText: 'alpha.md' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'alpha.md', null, { timeout: 5000 });
+    await mock.sleep(180);
+    mock.beforeInvoke = async (cmd, args) => {
+      if (cmd === 'read_markdown_file' && args.path === Z) {
+        await mock.sleep(120);
+        throw '模拟同目录读取失败';
+      }
+    };
+    await openRow('zeta.md');
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger', null, { timeout: 3000 });
+    await p.waitForFunction(() => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes('打开失败')), null, { timeout: 4000 });
+    await mock.sleep(140);
+    active = await activeInfo();
+    const failState = await mock.state();
+    const failWs = await mock.workspace();
+    const failAlpha = failWs.tabs.find(tab => tab.path === A);
+    const failToasts = await mock.toastTexts();
+    check(active.id === 'folder-menu-trigger' && !active.inEditor && active.tipText.startsWith('Alpha body paragraph.') && !active.tipText.includes('LEAK'), 'D3 read failure: focus returns to the folder trigger and typing never reached alpha', JSON.stringify(active));
+    check(failToasts.some(text => text.includes('打开失败') && text.includes('模拟同目录读取失败')), 'D3 read failure: user sees the open-failed toast', JSON.stringify(failToasts));
+    check(failState.title === 'alpha.md' && failState.isDirty === false && failAlpha?.isDirty === false && !(failAlpha?.draftMarkdown ?? '').includes('LEAK'), 'D3 read failure: alpha remains the active clean document', JSON.stringify({ title: failState.title, dirty: failState.isDirty, alpha: failAlpha }));
+    check(!failWs.tabs.some(tab => tab.path === Z) && failWs.tabs.filter(tab => tab.path === E).length === 1, 'D3 read failure: no zeta tab is created and epsilon is untouched', JSON.stringify(failWs.tabs.map(tab => tab.path)));
+
+    // 3) A late read from an earlier pick must not override a later user choice.
+    const ETA = `${dir}eta.md`;
+    mock.setFile(ETA, 'Eta body paragraph.\n');
+    const staleGate = nativeDeferred();
+    mock.beforeInvoke = async (cmd, args) => {
+      if (cmd === 'read_markdown_file' && args.path === ETA) await staleGate.promise;
+    };
+    await openRow(/^eta\.md$/);
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger', null, { timeout: 3000 });
+    await p.locator('.tab-item', { hasText: 'epsilon.md' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'epsilon.md', null, { timeout: 5000 });
+    await mock.sleep(160);
+    staleGate.resolve();
+    await mock.sleep(450);
+    active = await activeInfo();
+    const supersededWs = await mock.workspace();
+    check(
+      active.title === 'epsilon.md' && active.isProseMirror && active.inEditor && !supersededWs.tabs.some(tab => tab.path === ETA),
+      'D3 async superseded: switching to another tab during eta loading keeps epsilon active and eta unopened',
+      JSON.stringify({ active, tabs: supersededWs.tabs.map(tab => tab.path) }),
+    );
+
+    // 4) ABA: leaving alpha and returning to alpha must not revive the old pick.
+    const THETA = `${dir}theta.md`;
+    mock.setFile(THETA, 'Theta body paragraph.\n');
+    const abaGate = nativeDeferred();
+    mock.beforeInvoke = async (cmd, args) => {
+      if (cmd === 'read_markdown_file' && args.path === THETA) await abaGate.promise;
+    };
+    await p.locator('.tab-item', { hasText: 'alpha.md' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'alpha.md', null, { timeout: 5000 });
+    await mock.sleep(180);
+    await openRow(/^theta\.md$/);
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger', null, { timeout: 3000 });
+    await p.locator('.tab-item', { hasText: 'epsilon.md' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'epsilon.md', null, { timeout: 5000 });
+    await mock.sleep(140);
+    await p.locator('.tab-item', { hasText: 'alpha.md' }).click();
+    await p.waitForFunction(() => window.__lullquill.getState().title === 'alpha.md', null, { timeout: 5000 });
+    await mock.sleep(160);
+    const abaReturned = await activeInfo();
+    abaGate.resolve();
+    await mock.sleep(500);
+    active = await activeInfo();
+    const abaWs = await mock.workspace();
+    check(
+      abaReturned.title === 'alpha.md' && active.title === 'alpha.md' && active.isProseMirror && active.inEditor &&
+        abaWs.activeTabId === abaWs.tabs.find(tab => tab.path === A)?.id && !abaWs.tabs.some(tab => tab.path === THETA),
+      'D3 async ABA: alpha -> epsilon -> alpha does not revive the stale theta read; alpha stays active/focused and theta unopened',
+      JSON.stringify({ abaReturned, active, activeTabId: abaWs.activeTabId, tabs: abaWs.tabs.map(tab => tab.path) }),
+    );
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D6: resolving dirty background tabs during window close must not rewrite the
+// persisted active tab to whichever tab was asked last. Genuine keyboard edits
+// make the background tabs dirty; every exit path restores the original tab.
+await section('desktop-close-restores-active', async () => {
+  const readManifestFor = p => p.evaluate(key => {
+    try {
+      return JSON.parse(localStorage.getItem(key) || 'null');
+    } catch {
+      return null;
+    }
+  }, WORKSPACE_STORAGE_KEYS[0]);
+  const waitPromptFor = (p, title) => p.waitForFunction(
+    expected => document.querySelector('.modal-title')?.textContent?.trim() === `要保存对“${expected}”的更改吗？`,
+    title,
+    { timeout: 6000 },
+  );
+  const prepareExitScenario = async () => {
+    const mock = await createNativeDesktop();
+    const p = mock.page;
+    const dir = 'C:\\mock\\exit';
+    const keys = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const paths: Record<string, string> = {};
+    const contents: Record<string, string> = {};
+    for (const key of keys) {
+      paths[key] = `${dir}\\${key}.md`;
+      contents[key] = `${key.toUpperCase()} body paragraph.\n`;
+      mock.setFile(paths[key], contents[key]);
+    }
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    for (const key of keys) await mock.openFileByDialog(paths[key]);
+    const activate = async key => {
+      await p.locator('.tab-item', { hasText: `${key}.md` }).click();
+      await p.waitForFunction(expected => window.__lullquill.getState().title === expected, `${key}.md`, { timeout: 5000 });
+      await mock.sleep(240);
+    };
+    // b, d and e are background dirty tabs created by real typing only.
+    for (const key of ['b', 'd', 'e']) {
+      await activate(key);
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(` EDIT-${key.toUpperCase()}`);
+      await mock.sleep(160);
+      const st = await mock.state();
+      if (!(st.isDirty === true && st.title === `${key}.md`)) throw new Error(`setup failed: ${key}.md was not dirtied by real typing`);
+    }
+    // Return to the middle clean tab c.md so it becomes the persisted active tab.
+    await activate('c');
+    await mock.sleep(300);
+    const ws = await mock.workspace();
+    const ids: Record<string, string> = {};
+    for (const key of keys) ids[key] = ws.tabs.find(tab => tab.path === paths[key])?.id;
+    return { mock, p, keys, paths, contents, ids };
+  };
+
+  // 1) Success path: save b.md, discard d.md, save e.md; commit from c.md and survive restart.
+  {
+    const { mock, p, keys, paths, contents, ids } = await prepareExitScenario();
+    try {
+      const ws0 = await mock.workspace();
+      const manifest0 = await readManifestFor(p);
+      check(
+        ws0.activeTabId === ids.c && (await mock.state()).title === 'c.md' && manifest0?.activeTabId === ids.c,
+        'D6 setup: c.md is active in memory and in the manifest before closing',
+        JSON.stringify({ active: ws0.activeTabId, expected: ids.c, manifest: manifest0?.activeTabId }),
+      );
+      check(
+        ws0.tabs.find(tab => tab.id === ids.b)?.isDirty === true &&
+          ws0.tabs.find(tab => tab.id === ids.d)?.isDirty === true &&
+          ws0.tabs.find(tab => tab.id === ids.e)?.isDirty === true &&
+          ws0.tabs.find(tab => tab.id === ids.c)?.isDirty === false,
+        'D6 setup: b/d/e are genuinely dirty background tabs while c.md is clean',
+        JSON.stringify(ws0.tabs.map(tab => ({ id: tab.id, title: tab.title, dirty: tab.isDirty }))),
+      );
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      check((await p.locator('.modal-card').innerText()).includes('b.md'), 'D6 success: first prompt is for background dirty b.md');
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await waitPromptFor(p, 'd.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await waitPromptFor(p, 'e.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="save"]').click();
+      const closed = await mock.waitUntil(async () => mock.forceCloseCount === 1, 6000);
+      await mock.sleep(420);
+      const ws = await mock.workspace();
+      const st = await mock.state();
+      const manifest = await readManifestFor(p);
+      const byId = id => ws.tabs.find(tab => tab.id === id);
+      check(closed && mock.forceCloseCount === 1, 'D6 success: close commits and calls force_close once');
+      eq(st.title, 'c.md', 'D6 success: UI returns to originally active c.md before closing');
+      eq(ws.activeTabId, ids.c, 'D6 success: workspace active tab is original c.md, not last prompted e.md');
+      eq(manifest?.activeTabId, ids.c, 'D6 success: persisted manifest activeTabId is original c.md');
+      check(ws.tabs.filter(tab => tab.path !== null).map(tab => tab.path).join(',') === keys.map(key => paths[key]).join(','), 'D6 success: opened tab order is unchanged', JSON.stringify(ws.tabs.map(tab => tab.path)));
+      check(
+        (mock.files.get(paths.b) ?? '').includes('EDIT-B') && (mock.files.get(paths.e) ?? '').includes('EDIT-E'),
+        'D6 success: tabs chosen for save were written to disk without losing edits',
+        JSON.stringify({ b: mock.files.get(paths.b), e: mock.files.get(paths.e) }),
+      );
+      eq(mock.files.get(paths.d), contents.d, 'D6 success: discarded d.md never writes to disk');
+      check(
+        mock.files.get(paths.a) === contents.a && mock.files.get(paths.c) === contents.c && mock.files.get(paths.f) === contents.f,
+        'D6 success: clean files a/c/f are untouched on disk',
+      );
+      check(
+        byId(ids.b)?.isDirty === false && byId(ids.b)?.draftMarkdown.includes('EDIT-B') && byId(ids.e)?.isDirty === false && byId(ids.e)?.draftMarkdown.includes('EDIT-E'),
+        'D6 success: saved tabs are clean with their saved content',
+        JSON.stringify([byId(ids.b), byId(ids.e)]),
+      );
+      check(
+        byId(ids.d)?.isDirty === false && !byId(ids.d)?.draftMarkdown.includes('EDIT-D') && byId(ids.d)?.draftMarkdown === byId(ids.d)?.baselineMarkdown,
+        'D6 success: discarded d.md is reset to its clean baseline',
+        JSON.stringify(byId(ids.d)),
+      );
+      check(
+        !mock.recovery.has(ids.b) && !mock.recovery.has(ids.d) && !mock.recovery.has(ids.e) && !mock.recovery.has(ids.c),
+        'D6 success: recovery snapshots are cleared for saved, discarded and clean tabs',
+        JSON.stringify([...mock.recovery.keys()]),
+      );
+      check(st.isDirty === false && (await mock.markdown()).includes('C body paragraph'), 'D6 success: original c.md stays mounted and clean');
+
+      // Restart from the persisted manifest: order and active tab both survive.
+      await p.reload({ waitUntil: 'networkidle' });
+      await mock.waitReady();
+      await mock.sleep(300);
+      const restarted = await mock.workspace();
+      const restartedState = await mock.state();
+      check(
+        restarted.activeTabId === ids.c && restartedState.title === 'c.md',
+        'D6 success restart: c.md is the restored active tab and title',
+        JSON.stringify({ active: restarted.activeTabId, expected: ids.c, title: restartedState.title }),
+      );
+      check(restarted.tabs.map(tab => tab.path).join(',') === keys.map(key => paths[key]).join(','), 'D6 success restart: tab order is restored');
+      eq(await p.locator('.modal-card').count(), 0, 'D6 success restart: no recovery prompts remain after the resolved close');
+      check(
+        restarted.tabs.find(tab => tab.id === ids.b)?.draftMarkdown.includes('EDIT-B') && restarted.tabs.find(tab => tab.id === ids.e)?.draftMarkdown.includes('EDIT-E'),
+        'D6 success restart: saved background tabs reload their saved content',
+        JSON.stringify(restarted.tabs.filter(tab => [ids.b, ids.e].includes(tab.id)).map(tab => tab.draftMarkdown)),
+      );
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 2) Cancel path: discard b.md, then cancel on d.md. Original c.md is restored;
+  // b.md stays discarded/clean, d.md and e.md stay dirty with snapshots.
+  {
+    const { mock, p, paths, contents, ids } = await prepareExitScenario();
+    try {
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await waitPromptFor(p, 'd.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="cancel"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await mock.sleep(480);
+      const ws = await mock.workspace();
+      const st = await mock.state();
+      const manifest = await readManifestFor(p);
+      const byId = id => ws.tabs.find(tab => tab.id === id);
+      eq(mock.forceCloseCount, 0, 'D6 cancel: force_close is not called');
+      eq(ws.activeTabId, ids.c, 'D6 cancel: workspace returns to original c.md');
+      eq(st.title, 'c.md', 'D6 cancel: titlebar shows original c.md');
+      eq(manifest?.activeTabId, ids.c, 'D6 cancel: manifest activeTabId is restored to original c.md');
+      check(
+        byId(ids.b)?.isDirty === false && byId(ids.b)?.draftMarkdown === byId(ids.b)?.baselineMarkdown && !byId(ids.b)?.draftMarkdown.includes('EDIT-B'),
+        'D6 cancel: already-discarded b.md stays clean at its baseline',
+        JSON.stringify(byId(ids.b)),
+      );
+      check(!mock.recovery.has(ids.b), 'D6 cancel: discarded b.md snapshot stays deleted', JSON.stringify([...mock.recovery.keys()]));
+      eq(mock.files.get(paths.b), contents.b, 'D6 cancel: discarded b.md never writes to disk');
+      check(
+        byId(ids.d)?.isDirty === true && byId(ids.d)?.draftMarkdown.includes('EDIT-D') && byId(ids.e)?.isDirty === true && byId(ids.e)?.draftMarkdown.includes('EDIT-E'),
+        'D6 cancel: cancelled d.md and unprocessed e.md keep their dirty drafts',
+        JSON.stringify([byId(ids.d), byId(ids.e)]),
+      );
+      check(
+        (mock.recovery.get(ids.d)?.content ?? '').includes('EDIT-D') && (mock.recovery.get(ids.e)?.content ?? '').includes('EDIT-E'),
+        'D6 cancel: dirty d.md and e.md keep their recovery snapshots',
+        JSON.stringify([...mock.recovery.keys()]),
+      );
+      check(byId(ids.c)?.isDirty === false && (await mock.markdown()).includes('C body paragraph'), 'D6 cancel: original c.md is mounted clean and unchanged');
+      check(ws.tabs.filter(tab => tab.path !== null).map(tab => tab.path).join(',') === ['a', 'b', 'c', 'd', 'e', 'f'].map(key => paths[key]).join(','), 'D6 cancel: opened tab order is unchanged', JSON.stringify(ws.tabs.map(tab => tab.path)));
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 3) Save-failure path: b.md saves, d.md save throws. Close aborts, original
+  // c.md is restored and persisted; d/e drafts and snapshots are kept.
+  {
+    const { mock, p, paths, contents, ids } = await prepareExitScenario();
+    try {
+      mock.beforeInvoke = async (cmd, args) => {
+        if (cmd === 'write_markdown_file_checked' && args.path === paths.d) {
+          throw '模拟磁盘写入失败（D6 回归）';
+        }
+      };
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await waitPromptFor(p, 'd.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await mock.sleep(520);
+      const ws = await mock.workspace();
+      const st = await mock.state();
+      const manifest = await readManifestFor(p);
+      const byId = id => ws.tabs.find(tab => tab.id === id);
+      eq(mock.forceCloseCount, 0, 'D6 save-failure: close is aborted and force_close is not called');
+      eq(ws.activeTabId, ids.c, 'D6 save-failure: workspace returns to original c.md');
+      eq(st.title, 'c.md', 'D6 save-failure: titlebar shows original c.md');
+      eq(manifest?.activeTabId, ids.c, 'D6 save-failure: manifest activeTabId is restored to original c.md');
+      check(
+        byId(ids.b)?.isDirty === false && byId(ids.b)?.draftMarkdown.includes('EDIT-B') && (mock.files.get(paths.b) ?? '').includes('EDIT-B'),
+        'D6 save-failure: earlier saved b.md stays written and clean',
+        JSON.stringify({ tab: byId(ids.b), disk: mock.files.get(paths.b) }),
+      );
+      check(
+        byId(ids.d)?.isDirty === true && byId(ids.d)?.draftMarkdown.includes('EDIT-D') && mock.files.get(paths.d) === contents.d,
+        'D6 save-failure: failed d.md stays dirty with its draft and untouched disk',
+        JSON.stringify({ tab: byId(ids.d), disk: mock.files.get(paths.d) }),
+      );
+      check(
+        byId(ids.e)?.isDirty === true && byId(ids.e)?.draftMarkdown.includes('EDIT-E'),
+        'D6 save-failure: not-yet-asked e.md stays dirty with its draft',
+        JSON.stringify(byId(ids.e)),
+      );
+      check(
+        (mock.recovery.get(ids.d)?.content ?? '').includes('EDIT-D') && (mock.recovery.get(ids.e)?.content ?? '').includes('EDIT-E'),
+        'D6 save-failure: dirty d.md and e.md keep their recovery snapshots',
+        JSON.stringify([...mock.recovery.keys()]),
+      );
+      check((await mock.toastTexts()).some(text => text.includes('保存失败')), 'D6 save-failure: user sees the save failure toast', JSON.stringify(await mock.toastTexts()));
+      eq(ws.savingTabIds.length, 0, 'D6 save-failure: save operation is cleaned up');
+      check(ws.tabs.filter(tab => tab.path !== null).map(tab => tab.path).join(',') === ['a', 'b', 'c', 'd', 'e', 'f'].map(key => paths[key]).join(','), 'D6 save-failure: opened tab order is unchanged', JSON.stringify(ws.tabs.map(tab => tab.path)));
+      check(byId(ids.c)?.isDirty === false && (await mock.markdown()).includes('C body paragraph'), 'D6 save-failure: original c.md is mounted clean and unchanged');
+    } finally {
+      await mock.close();
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D6 source-view restoration: an aborted close that switched away to a dirty
+// background tab must return to the original tab in source mode with its real
+// caret range, direction and scroll position, without changing dirty/recovery
+// semantics. Cancel, save failure and force_close refusal all restore it.
+await section('desktop-close-restores-source-view', async () => {
+  const readManifestFor = p => p.evaluate(key => {
+    try {
+      return JSON.parse(localStorage.getItem(key) || 'null');
+    } catch {
+      return null;
+    }
+  }, WORKSPACE_STORAGE_KEYS[0]);
+  const waitPromptFor = (p, title) => p.waitForFunction(
+    expected => document.querySelector('.modal-title')?.textContent?.trim() === `要保存对“${expected}”的更改吗？`,
+    title,
+    { timeout: 6000 },
+  );
+  const readSourceView = p => p.evaluate(() => {
+    const el = document.getElementById('source-editor');
+    const state = window.__lullquill.getState();
+    return {
+      mode: state.mode,
+      title: state.title,
+      sourceHidden: el.hidden,
+      activeId: document.activeElement?.id ?? '',
+      value: el.value,
+      selectionStart: el.selectionStart,
+      selectionEnd: el.selectionEnd,
+      selectionDirection: el.selectionDirection,
+      scrollTop: el.scrollTop,
+      scrollMax: Math.max(0, el.scrollHeight - el.clientHeight),
+      isDirty: state.isDirty,
+      headings: state.headings.length,
+    };
+  });
+  const positionSourceView = p => p.evaluate(() => {
+    const el = document.getElementById('source-editor');
+    const value = el.value;
+    el.focus();
+    const start = Math.min(23, Math.max(0, value.length - 48));
+    const end = Math.min(start + 31, value.length);
+    el.setSelectionRange(start, end, 'backward');
+    el.scrollTop = Math.min(260, Math.max(0, el.scrollHeight - el.clientHeight));
+    el.dispatchEvent(new Event('select', { bubbles: true }));
+    el.dispatchEvent(new Event('keyup', { bubbles: true }));
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    return { start, end, direction: el.selectionDirection, scrollTop: el.scrollTop };
+  });
+  const checkSourceRestored = (label, before, after) => {
+    eq(after.mode, 'source', `${label}: original c.md is back in source mode`);
+    eq(after.sourceHidden, false, `${label}: source textarea is visible again`);
+    eq(after.activeId, 'source-editor', `${label}: keyboard focus is on the restored source editor`);
+    eq(after.title, 'c.md', `${label}: title is the original c.md`);
+    eq(after.selectionStart, before.selectionStart, `${label}: selectionStart is restored`);
+    eq(after.selectionEnd, before.selectionEnd, `${label}: selectionEnd is restored`);
+    eq(after.selectionDirection, before.selectionDirection, `${label}: selectionDirection is restored`);
+    check(Math.abs(after.scrollTop - before.scrollTop) <= 1, `${label}: source scrollTop is restored`, JSON.stringify({ expected: before.scrollTop, actual: after.scrollTop, max: after.scrollMax }));
+    eq(after.value, before.value, `${label}: source text matches the original c.md`);
+    eq(after.isDirty, false, `${label}: original clean c.md is still clean`);
+    eq(after.headings, before.headings, `${label}: source outline headings are rebuilt for the restored view`);
+  };
+
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const dir = 'C:\\mock\\exit-source\\';
+      const paths = { a: `${dir}a.md`, b: `${dir}b.md`, c: `${dir}c.md`, d: `${dir}d.md` };
+      const cSource = [
+        '# C heading',
+        '',
+        'C body paragraph.',
+        ...Array.from({ length: 180 }, (_, index) => `C line ${index + 1}: scrollable source content.`),
+      ].join('\n') + '\n';
+      mock.setFile(paths.a, 'A body paragraph.\n');
+      mock.setFile(paths.b, 'B body paragraph.\n');
+      mock.setFile(paths.c, cSource);
+      mock.setFile(paths.d, 'D body paragraph.\n');
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await mock.waitReady();
+      for (const key of ['a', 'b', 'c', 'd']) await mock.openFileByDialog(paths[key]);
+      const activate = async key => {
+        await p.locator('.tab-item', { hasText: `${key}.md` }).click();
+        await p.waitForFunction(expected => window.__lullquill.getState().title === expected, `${key}.md`, { timeout: 5000 });
+        await mock.sleep(200);
+      };
+      // b is a genuinely dirty background tab; original c is clean source mode.
+      await activate('b');
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' EDIT-B');
+      await mock.sleep(180);
+      await activate('c');
+      await p.keyboard.press('Control+/');
+      await mock.sleep(240);
+      eq((await mock.state()).mode, 'source', 'D6 source setup: c is in source mode');
+      const placed = await positionSourceView(p);
+      await mock.sleep(180);
+      const before = await readSourceView(p);
+      const ws0 = await mock.workspace();
+      const ids: Record<string, string> = {};
+      for (const key of Object.keys(paths)) ids[key] = ws0.tabs.find(tab => tab.path === paths[key])?.id;
+      check(
+        before.scrollMax > 100 && before.scrollTop > 50 && before.selectionEnd - before.selectionStart >= 10 && before.selectionDirection === 'backward',
+        'D6 source setup: c has a real backward selection and non-zero scroll position',
+        JSON.stringify({ placed, before: { ...before, value: before.value.slice(0, 48) } }),
+      );
+      check(before.mode === 'source' && before.activeId === 'source-editor' && before.isDirty === false, 'D6 source setup: c is active, clean, and focused in source mode', JSON.stringify({ mode: before.mode, activeId: before.activeId, isDirty: before.isDirty }));
+
+      // 1) Cancel at background b: restore c's source mode, selection, scroll and manifest.
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      eq((await mock.state()).mode, 'wysiwyg', 'D6 source cancel: prompting background b temporarily mounts b in WYSIWYG');
+      await p.locator('.modal-footer [data-action="cancel"]').click();
+      await p.waitForFunction(() => {
+        const state = window.__lullquill.getState();
+        return state.mode === 'source' && state.title === 'c.md';
+      }, null, { timeout: 5000 });
+      await mock.sleep(340);
+      const afterCancel = await readSourceView(p);
+      checkSourceRestored('D6 source cancel', before, afterCancel);
+      const wsCancel = await mock.workspace();
+      const manifestCancel = await readManifestFor(p);
+      const byIdCancel = id => wsCancel.tabs.find(tab => tab.id === id);
+      const cEntryCancel = manifestCancel?.tabs?.find(tab => tab.id === ids.c);
+      check(wsCancel.activeTabId === ids.c && manifestCancel?.activeTabId === ids.c, 'D6 source cancel: memory and persisted manifest both select original c.md', JSON.stringify({ active: wsCancel.activeTabId, manifest: manifestCancel?.activeTabId, c: ids.c }));
+      check(
+        byIdCancel(ids.c)?.isDirty === false && byIdCancel(ids.c)?.forceDirty === false && byIdCancel(ids.c)?.draftMarkdown === byIdCancel(ids.c)?.baselineMarkdown,
+        'D6 source cancel: original clean c.md stays clean against its baseline',
+        JSON.stringify(byIdCancel(ids.c)),
+      );
+      check(
+        byIdCancel(ids.b)?.isDirty === true && byIdCancel(ids.b)?.draftMarkdown.includes('EDIT-B') && (mock.recovery.get(ids.b)?.content ?? '').includes('EDIT-B') && !mock.recovery.has(ids.c),
+        'D6 source cancel: dirty b.md keeps its draft and recovery snapshot while clean c.md has none',
+        JSON.stringify({ b: byIdCancel(ids.b), recovery: [...mock.recovery.keys()] }),
+      );
+      check(
+        cEntryCancel?.selection?.mode === 'source' && cEntryCancel?.selection?.from === before.selectionStart && cEntryCancel?.selection?.to === before.selectionEnd &&
+          Math.abs((cEntryCancel?.scrollTop ?? 0) - Math.round(before.scrollTop)) <= 1 && byIdCancel(ids.c)?.selection?.mode === 'source',
+        'D6 source cancel: tab and persisted manifest remember the restored source selection and scroll',
+        JSON.stringify({ manifestEntry: cEntryCancel, tabSelection: byIdCancel(ids.c)?.selection, tabScroll: byIdCancel(ids.c)?.scrollTop, before: { start: before.selectionStart, end: before.selectionEnd, scrollTop: before.scrollTop } }),
+      );
+
+      // 2) Save failure on b aborts the close and restores the same source view.
+      mock.beforeInvoke = async (cmd, args) => {
+        if (cmd === 'write_markdown_file_checked' && args.path === paths.b) throw '模拟写入失败（源码视图恢复）';
+      };
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await p.waitForFunction(() => {
+        const state = window.__lullquill.getState();
+        return state.mode === 'source' && state.title === 'c.md';
+      }, null, { timeout: 5000 });
+      await mock.sleep(340);
+      const afterFailure = await readSourceView(p);
+      checkSourceRestored('D6 source save-failure', before, afterFailure);
+      const wsFailure = await mock.workspace();
+      const manifestFailure = await readManifestFor(p);
+      const byIdFailure = id => wsFailure.tabs.find(tab => tab.id === id);
+      check(wsFailure.activeTabId === ids.c && manifestFailure?.activeTabId === ids.c, 'D6 source save-failure: memory and persisted manifest restore original c.md', JSON.stringify({ active: wsFailure.activeTabId, manifest: manifestFailure?.activeTabId, c: ids.c }));
+      check(
+        mock.forceCloseCount === 0 && wsFailure.savingTabIds.length === 0 && byIdFailure(ids.b)?.isDirty === true &&
+          byIdFailure(ids.b)?.draftMarkdown.includes('EDIT-B') && mock.files.get(paths.b) === 'B body paragraph.\n' &&
+          (mock.recovery.get(ids.b)?.content ?? '').includes('EDIT-B') && !mock.recovery.has(ids.c),
+        'D6 source save-failure: b stays dirty with its draft, snapshot and untouched disk; c has no snapshot',
+        JSON.stringify({ forceClose: mock.forceCloseCount, saving: wsFailure.savingTabIds, b: byIdFailure(ids.b), diskB: mock.files.get(paths.b), recovery: [...mock.recovery.keys()] }),
+      );
+      const failureToasts = await mock.toastTexts();
+      check(failureToasts.some(text => text.includes('保存失败')), 'D6 source save-failure: user still sees the save-failed toast', JSON.stringify(failureToasts));
+
+      // 3) force_close refusal after resolving b also leaves c restored in source mode.
+      mock.beforeInvoke = null;
+      mock.forceCloseError = '模拟关闭被拒绝（源码视图恢复）';
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await p.waitForFunction(() => {
+        const state = window.__lullquill.getState();
+        return state.mode === 'source' && state.title === 'c.md';
+      }, null, { timeout: 5000 });
+      await p.waitForFunction(() => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes('无法关闭窗口')), null, { timeout: 4000 });
+      await mock.sleep(300);
+      const afterRefused = await readSourceView(p);
+      checkSourceRestored('D6 source force_close refused', before, afterRefused);
+      const wsRefused = await mock.workspace();
+      const manifestRefused = await readManifestFor(p);
+      const byIdRefused = id => wsRefused.tabs.find(tab => tab.id === id);
+      check(
+        mock.forceCloseCount === 1 && wsRefused.activeTabId === ids.c && manifestRefused?.activeTabId === ids.c,
+        'D6 source force_close refused: close was rejected and original c.md stays active in memory and manifest',
+        JSON.stringify({ forceClose: mock.forceCloseCount, active: wsRefused.activeTabId, manifest: manifestRefused?.activeTabId, c: ids.c }),
+      );
+      check(
+        byIdRefused(ids.b)?.isDirty === false && byIdRefused(ids.b)?.draftMarkdown === byIdRefused(ids.b)?.baselineMarkdown &&
+          !(byIdRefused(ids.b)?.draftMarkdown ?? '').includes('EDIT-B') && mock.files.get(paths.b) === 'B body paragraph.\n' &&
+          !mock.recovery.has(ids.b) && !mock.recovery.has(ids.c) && byIdRefused(ids.c)?.isDirty === false,
+        'D6 source force_close refused: discarded b stays clean at baseline with no snapshot; c stays clean',
+        JSON.stringify({ b: byIdRefused(ids.b), c: byIdRefused(ids.c), recovery: [...mock.recovery.keys()], diskB: mock.files.get(paths.b) }),
+      );
+      check(
+        manifestRefused?.tabs?.find(tab => tab.id === ids.c)?.selection?.mode === 'source' &&
+          manifestRefused?.tabs?.find(tab => tab.id === ids.c)?.selection?.from === before.selectionStart &&
+          manifestRefused?.tabs?.find(tab => tab.id === ids.c)?.selection?.to === before.selectionEnd,
+        'D6 source force_close refused: persisted manifest still remembers the restored source selection',
+        JSON.stringify(manifestRefused?.tabs?.find(tab => tab.id === ids.c)),
+      );
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 4) Original c.md itself is dirty in source mode and is discarded; a later
+  // cancel on background d.md must restore c.md as clean baseline in source
+  // view, clamped to the baseline text, without resurrecting its draft/snapshot.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const dir = 'C:\\mock\\exit-source-discard\\';
+      const paths = { a: `${dir}a.md`, b: `${dir}b.md`, c: `${dir}c.md`, d: `${dir}d.md` };
+      const cOriginal = '# C heading\n\nC body paragraph.\n';
+      mock.setFile(paths.a, 'A body paragraph.\n');
+      mock.setFile(paths.b, 'B body paragraph.\n');
+      mock.setFile(paths.c, cOriginal);
+      mock.setFile(paths.d, 'D body paragraph.\n');
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await mock.waitReady();
+      for (const key of ['a', 'b', 'c', 'd']) await mock.openFileByDialog(paths[key]);
+      const activate = async key => {
+        await p.locator('.tab-item', { hasText: `${key}.md` }).click();
+        await p.waitForFunction(expected => window.__lullquill.getState().title === expected, `${key}.md`, { timeout: 5000 });
+        await mock.sleep(200);
+      };
+      // d is dirty background; original c is dirty in source mode.
+      await activate('d');
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' EDIT-D');
+      await mock.sleep(180);
+      await activate('c');
+      await p.keyboard.press('Control+/');
+      await mock.sleep(220);
+      await p.locator('#source-editor').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' SOURCE-C');
+      await mock.sleep(240);
+      const dirtyBefore = await readSourceView(p);
+      const ws0 = await mock.workspace();
+      const ids: Record<string, string> = {};
+      for (const key of Object.keys(paths)) ids[key] = ws0.tabs.find(tab => tab.path === paths[key])?.id;
+      const dirtyTabBefore = ws0.tabs.find(tab => tab.id === ids.c);
+      check(
+        dirtyBefore.mode === 'source' && dirtyBefore.isDirty === true && dirtyBefore.value.includes('SOURCE-C') && dirtyTabBefore?.isDirty === true,
+        'D6 source discard setup: original c.md is genuinely dirty in source mode',
+        JSON.stringify({ mode: dirtyBefore.mode, isDirty: dirtyBefore.isDirty, draftHasEdit: dirtyTabBefore?.draftMarkdown?.includes('SOURCE-C') }),
+      );
+
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'c.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await waitPromptFor(p, 'd.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="cancel"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await p.waitForFunction(() => {
+        const state = window.__lullquill.getState();
+        return state.mode === 'source' && state.title === 'c.md';
+      }, null, { timeout: 5000 });
+      await mock.sleep(340);
+      const afterDiscardCancel = await readSourceView(p);
+      const wsAfter = await mock.workspace();
+      const manifestAfter = await readManifestFor(p);
+      const cTab = wsAfter.tabs.find(tab => tab.id === ids.c);
+      const dTab = wsAfter.tabs.find(tab => tab.id === ids.d);
+      eq(afterDiscardCancel.mode, 'source', 'D6 source discard then cancel: original c.md returns in source mode');
+      eq(afterDiscardCancel.sourceHidden, false, 'D6 source discard then cancel: source textarea is visible');
+      eq(afterDiscardCancel.activeId, 'source-editor', 'D6 source discard then cancel: source editor owns focus');
+      check(
+        !afterDiscardCancel.value.includes('SOURCE-C') && afterDiscardCancel.value.includes('C body paragraph.') &&
+          afterDiscardCancel.selectionStart >= 0 && afterDiscardCancel.selectionEnd <= afterDiscardCancel.value.length &&
+          afterDiscardCancel.selectionStart <= afterDiscardCancel.selectionEnd && Number.isFinite(afterDiscardCancel.scrollTop),
+        'D6 source discard then cancel: baseline text is shown with selection safely clamped into it',
+        JSON.stringify({ selectionStart: afterDiscardCancel.selectionStart, selectionEnd: afterDiscardCancel.selectionEnd, valueLength: afterDiscardCancel.value.length, scrollTop: afterDiscardCancel.scrollTop }),
+      );
+      check(
+        afterDiscardCancel.isDirty === false && cTab?.isDirty === false && cTab?.forceDirty === false &&
+          cTab?.draftMarkdown === cTab?.baselineMarkdown && !(cTab?.draftMarkdown ?? '').includes('SOURCE-C') &&
+          mock.files.get(paths.c) === cOriginal && !mock.recovery.has(ids.c),
+        'D6 source discard then cancel: discarded c.md stays clean baseline with untouched disk and no recovery snapshot',
+        JSON.stringify({ isDirty: afterDiscardCancel.isDirty, c: cTab, disk: mock.files.get(paths.c), recovery: [...mock.recovery.keys()] }),
+      );
+      check(
+        wsAfter.activeTabId === ids.c && manifestAfter?.activeTabId === ids.c &&
+          cTab?.selection?.mode === 'source' && cTab?.selection?.from === afterDiscardCancel.selectionStart &&
+          cTab?.selection?.to === afterDiscardCancel.selectionEnd && Number.isFinite(cTab?.scrollTop),
+        'D6 source discard then cancel: active tab, manifest and source selection/scroll are consistent',
+        JSON.stringify({ active: wsAfter.activeTabId, manifest: manifestAfter?.activeTabId, selection: cTab?.selection, scrollTop: cTab?.scrollTop, after: { start: afterDiscardCancel.selectionStart, end: afterDiscardCancel.selectionEnd } }),
+      );
+      check(
+        dTab?.isDirty === true && dTab?.draftMarkdown.includes('EDIT-D') && (mock.recovery.get(ids.d)?.content ?? '').includes('EDIT-D') && mock.forceCloseCount === 0,
+        'D6 source discard then cancel: background d.md keeps its dirty draft and recovery snapshot; close was not committed',
+        JSON.stringify({ d: dTab, recovery: [...mock.recovery.keys()], forceClose: mock.forceCloseCount }),
+      );
+    } finally {
+      await mock.close();
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D6 raw source drafts: Setext headings, raw HTML, entities, comments and
+// front matter must survive an aborted close byte-for-byte. The preserved raw
+// draft is never parsed/serialized through TipTap, whether it stays dirty or
+// was saved clean before a later background prompt is cancelled.
+await section('desktop-close-restores-raw-source-draft', async () => {
+  const rawBlock = [
+    '',
+    'New section',
+    '-----------',
+    '',
+    'More text here. Tom & Jerry <3.',
+    '',
+    '<div class="callout">Raw HTML <b>Important</b> stays literal.</div>',
+    '',
+    '<!-- TODO: keep this comment -->',
+    '',
+    '---',
+    'title: Raw front matter',
+    'tags: [a, b]',
+    '---',
+    '',
+  ].join('\n');
+  const cOriginal = '# C heading\n\nC body paragraph.\n';
+  const expectedRaw = cOriginal + rawBlock;
+  const waitPromptFor = (p, title) => p.waitForFunction(
+    expected => document.querySelector('.modal-title')?.textContent?.trim() === `要保存对“${expected}”的更改吗？`,
+    title,
+    { timeout: 6000 },
+  );
+  const readRawSource = p => p.evaluate(() => {
+    const el = document.getElementById('source-editor');
+    const state = window.__lullquill.getState();
+    const ws = window.__lullquill.getWorkspaceState();
+    const c = ws.tabs.find(tab => tab.path && tab.path.endsWith('c.md'));
+    let manifest = null;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      try {
+        const value = JSON.parse(localStorage.getItem(key) || 'null');
+        if (value && value.version === 1 && Array.isArray(value.tabs)) manifest = value;
+      } catch {}
+    }
+    return {
+      mode: state.mode,
+      title: state.title,
+      isDirty: state.isDirty,
+      activeId: document.activeElement?.id ?? '',
+      sourceHidden: el.hidden,
+      value: el.value,
+      selectionStart: el.selectionStart,
+      selectionEnd: el.selectionEnd,
+      selectionDirection: el.selectionDirection,
+      selected: el.value.slice(el.selectionStart, el.selectionEnd),
+      scrollTop: el.scrollTop,
+      headings: state.headings.length,
+      headingTexts: state.headings.map(heading => heading.text),
+      c: c ? { id: c.id, isDirty: c.isDirty, forceDirty: c.forceDirty, draftMarkdown: c.draftMarkdown, baselineMarkdown: c.baselineMarkdown, selection: c.selection, scrollTop: c.scrollTop } : null,
+      manifestActive: manifest?.activeTabId ?? null,
+      manifestC: c ? manifest?.tabs?.find(tab => tab.id === c.id) : null,
+      tabs: ws.tabs.map(tab => ({ id: tab.id, path: tab.path, isDirty: tab.isDirty, forceDirty: tab.forceDirty, draftMarkdown: tab.draftMarkdown, baselineMarkdown: tab.baselineMarkdown })),
+    };
+  });
+  const selectMore = p => p.evaluate(() => {
+    const el = document.getElementById('source-editor');
+    const start = el.value.indexOf('More text here.');
+    el.focus();
+    el.setSelectionRange(start, start + 4, 'forward');
+    el.dispatchEvent(new Event('select', { bubbles: true }));
+    el.dispatchEvent(new Event('keyup', { bubbles: true }));
+    return { start, end: start + 4, value: el.value, direction: el.selectionDirection };
+  });
+  const hasRawSyntax = value =>
+    value.includes('New section\n-----------\n') && !value.includes('## New section') &&
+    value.includes('More text here. Tom & Jerry <3.') &&
+    value.includes('<div class="callout">Raw HTML <b>Important</b> stays literal.</div>') &&
+    value.includes('<!-- TODO: keep this comment -->') &&
+    value.includes('---\ntitle: Raw front matter\ntags: [a, b]\n---\n');
+
+  // 1) Original dirty raw source is not prompted yet: background b is asked
+  // first and cancelled. The raw draft, dirty state, snapshot and view survive.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const dir = 'C:\\mock\\exit-raw-source\\';
+      const B = `${dir}b.md`;
+      const C = `${dir}c.md`;
+      mock.setFile(B, 'B body paragraph.\n');
+      mock.setFile(C, cOriginal);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await mock.waitReady();
+      // b first in tab order, c is the active original.
+      await mock.openFileByDialog(B);
+      await mock.openFileByDialog(C);
+      const activate = async name => {
+        await p.locator('.tab-item', { hasText: name }).click();
+        await p.waitForFunction(expected => window.__lullquill.getState().title === expected, name, { timeout: 5000 });
+        await mock.sleep(190);
+      };
+      await activate('b.md');
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' EDIT-B');
+      await mock.sleep(180);
+      await activate('c.md');
+      await p.keyboard.press('Control+/');
+      await mock.sleep(240);
+      await p.locator('#source-editor').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(rawBlock);
+      await mock.sleep(300);
+      const placed = await selectMore(p);
+      await mock.sleep(220);
+      const before = await readRawSource(p);
+      check(before.mode === 'source' && before.value === expectedRaw && placed.value === expectedRaw && hasRawSyntax(before.value), 'D6 raw cancel setup: c holds the uncanonicalized raw source draft', JSON.stringify({ len: before.value.length, expectedLen: expectedRaw.length, placed }));
+      check(before.isDirty === true && before.c?.isDirty === true && before.c?.draftMarkdown === expectedRaw && before.c?.baselineMarkdown === cOriginal, 'D6 raw cancel setup: c is genuinely dirty against the original disk baseline', JSON.stringify({ stateDirty: before.isDirty, c: before.c && { dirty: before.c.isDirty, draftLen: before.c.draftMarkdown.length, baseLen: before.c.baselineMarkdown.length } }));
+      eq(before.selectionStart, placed.start, 'D6 raw cancel setup: selection starts at More');
+      eq(before.selectionEnd, placed.end, 'D6 raw cancel setup: selection covers the original word More');
+      eq(before.selectionDirection, 'forward', 'D6 raw cancel setup: selection direction is recorded');
+      const ids: Record<string, string> = {};
+      for (const tab of before.tabs) {
+        if (tab.path === B) ids.b = tab.id;
+        if (tab.path === C) ids.c = tab.id;
+      }
+
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="cancel"]').click();
+      await p.waitForFunction(() => {
+        const state = window.__lullquill.getState();
+        return state.mode === 'source' && state.title === 'c.md';
+      }, null, { timeout: 5000 });
+      await mock.sleep(360);
+      const after = await readRawSource(p);
+      eq(after.mode, 'source', 'D6 raw cancel: c returns in source mode');
+      eq(after.sourceHidden, false, 'D6 raw cancel: source textarea is visible');
+      eq(after.activeId, 'source-editor', 'D6 raw cancel: source editor owns focus');
+      eq(after.value, expectedRaw, 'D6 raw cancel: textarea value is byte-for-byte the preserved raw draft R');
+      eq(after.value.length, expectedRaw.length, 'D6 raw cancel: raw length is unchanged (no rich canonicalization)');
+      check(hasRawSyntax(after.value), 'D6 raw cancel: Setext heading, raw HTML, & entity, comment and front matter all stay literal', JSON.stringify(after.value.slice(0, 160)));
+      eq(after.selectionStart, before.selectionStart, 'D6 raw cancel: selectionStart still points into the same raw word');
+      eq(after.selectionEnd, before.selectionEnd, 'D6 raw cancel: selectionEnd still points into the same raw word');
+      eq(after.selectionDirection, before.selectionDirection, 'D6 raw cancel: selectionDirection is restored');
+      eq(after.selected, 'More', 'D6 raw cancel: selected text is still More, not shifted into adjacent characters');
+      check(after.headings >= 1 && after.headingTexts.includes('C heading'), 'D6 raw cancel: source outline is rebuilt from the restored raw draft', JSON.stringify({ headings: after.headings, headingTexts: after.headingTexts }));
+      check(after.isDirty === true && after.c?.isDirty === true && after.c?.forceDirty === false, 'D6 raw cancel: c remains dirty against the disk baseline', JSON.stringify({ stateDirty: after.isDirty, c: after.c && { dirty: after.c.isDirty, force: after.c.forceDirty } }));
+      eq(after.c?.draftMarkdown, expectedRaw, 'D6 raw cancel: tab.draftMarkdown is restored to raw R, not a rich serialization');
+      eq(after.c?.baselineMarkdown, cOriginal, 'D6 raw cancel: baseline stays the original disk content');
+      check(after.manifestActive === ids.c && after.manifestC?.selection?.mode === 'source' && after.manifestC?.selection?.from === before.selectionStart && after.manifestC?.selection?.to === before.selectionEnd, 'D6 raw cancel: persisted manifest keeps c active and its raw-source selection', JSON.stringify({ active: after.manifestActive, c: ids.c, entry: after.manifestC }));
+      check(
+        mock.files.get(C) === cOriginal && mock.recovery.get(ids.c)?.content === expectedRaw && (mock.recovery.get(ids.b)?.content ?? '').includes('EDIT-B'),
+        'D6 raw cancel: disk c is untouched, dirty c recovery snapshot is raw R, dirty b snapshot is retained',
+        JSON.stringify({ diskLen: mock.files.get(C)?.length, recoveryKeys: [...mock.recovery.keys()], recoveryCLen: mock.recovery.get(ids.c)?.content?.length }),
+      );
+
+      // 1b) A later close discards earlier b, switches back to raw c and fails
+      // its save. Raw c must stay dirty/byte-identical with its snapshot; b's
+      // earlier explicit discard remains effective.
+      mock.beforeInvoke = async (cmd, args) => {
+        if (cmd === 'write_markdown_file_checked' && args.path === C) throw '模拟写入失败（原始源码草稿）';
+      };
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'b.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await waitPromptFor(p, 'c.md');
+      await mock.sleep(160);
+      const duringPrompt = await readRawSource(p);
+      check(duringPrompt.mode === 'source' && duringPrompt.value === expectedRaw, 'D6 raw save-failure: prompting original c remounts the raw source draft without TipTap canonicalization', JSON.stringify({ mode: duringPrompt.mode, len: duringPrompt.value.length }));
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await p.waitForFunction(() => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes('保存失败')), null, { timeout: 4000 });
+      await mock.sleep(360);
+      const afterFailure = await readRawSource(p);
+      const bAfterFailure = afterFailure.tabs.find(tab => tab.id === ids.b);
+      check(afterFailure.mode === 'source' && afterFailure.value === expectedRaw && afterFailure.selected === 'More' && afterFailure.selectionStart === before.selectionStart && afterFailure.selectionEnd === before.selectionEnd, 'D6 raw save-failure: c stays source with byte-identical raw R and the original More selection', JSON.stringify({ mode: afterFailure.mode, len: afterFailure.value.length, selected: afterFailure.selected, start: afterFailure.selectionStart, end: afterFailure.selectionEnd }));
+      check(afterFailure.isDirty === true && afterFailure.c?.isDirty === true && afterFailure.c?.draftMarkdown === expectedRaw && afterFailure.c?.baselineMarkdown === cOriginal, 'D6 raw save-failure: c stays dirty with raw draft and original baseline', JSON.stringify(afterFailure.c && { dirty: afterFailure.c.isDirty, draftLen: afterFailure.c.draftMarkdown.length, base: afterFailure.c.baselineMarkdown }));
+      check(mock.files.get(C) === cOriginal && mock.recovery.get(ids.c)?.content === expectedRaw && !mock.recovery.has(ids.b) && bAfterFailure?.isDirty === false && bAfterFailure?.draftMarkdown === 'B body paragraph.\n' && bAfterFailure?.baselineMarkdown === 'B body paragraph.\n', 'D6 raw save-failure: disk c untouched, c snapshot raw R retained, earlier discarded b stays clean baseline without snapshot', JSON.stringify({ disk: mock.files.get(C), recovery: [...mock.recovery.keys()], b: bAfterFailure }));
+      eq(mock.forceCloseCount, 0, 'D6 raw save-failure: force_close is not called');
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 2) Original raw c is saved during close (after earlier d is discarded),
+  // then background e is cancelled. c must return clean with the same raw R
+  // and a later Ctrl+S must not rewrite disk with the rich canonical C.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const dir = 'C:\\mock\\exit-raw-saved\\';
+      const D = `${dir}d.md`;
+      const C = `${dir}c.md`;
+      const E = `${dir}e.md`;
+      mock.setFile(D, 'D body paragraph.\n');
+      mock.setFile(C, cOriginal);
+      mock.setFile(E, 'E body paragraph.\n');
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await mock.waitReady();
+      // d before original c, e after c: exercises switch-back-to-original for the prompt.
+      for (const file of [D, C, E]) await mock.openFileByDialog(file);
+      const activate = async name => {
+        await p.locator('.tab-item', { hasText: name }).click();
+        await p.waitForFunction(expected => window.__lullquill.getState().title === expected, name, { timeout: 5000 });
+        await mock.sleep(190);
+      };
+      await activate('d.md');
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' EDIT-D');
+      await mock.sleep(180);
+      await activate('e.md');
+      await p.locator('.tiptap').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' EDIT-E');
+      await mock.sleep(180);
+      await activate('c.md');
+      await p.keyboard.press('Control+/');
+      await mock.sleep(240);
+      await p.locator('#source-editor').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(rawBlock);
+      await mock.sleep(300);
+      const placed = await selectMore(p);
+      await mock.sleep(220);
+      const before = await readRawSource(p);
+      check(before.mode === 'source' && before.value === expectedRaw && placed.value === expectedRaw && before.isDirty === true && before.c?.isDirty === true, 'D6 raw saved setup: original c is active dirty raw source', JSON.stringify({ mode: before.mode, len: before.value.length, dirty: before.isDirty, cDirty: before.c?.isDirty }));
+      const ids: Record<string, string> = {};
+      for (const tab of before.tabs) {
+        if (tab.path === D) ids.d = tab.id;
+        if (tab.path === C) ids.c = tab.id;
+        if (tab.path === E) ids.e = tab.id;
+      }
+
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'd.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await waitPromptFor(p, 'c.md');
+      await mock.sleep(180);
+      const duringSavePrompt = await readRawSource(p);
+      check(duringSavePrompt.mode === 'source' && duringSavePrompt.value === expectedRaw && hasRawSyntax(duringSavePrompt.value), 'D6 raw saved: switching back to original c for its prompt keeps the raw source draft intact', JSON.stringify({ mode: duringSavePrompt.mode, len: duringSavePrompt.value.length }));
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await waitPromptFor(p, 'e.md');
+      await mock.sleep(180);
+      eq(mock.files.get(C), expectedRaw, 'D6 raw saved: saving c writes raw R byte-for-byte to disk');
+      check((mock.files.get(C) ?? '') !== '# C heading\n\n## New section\n\nMore text here. Tom & Jerry <3.\n', 'D6 raw saved: disk is not a TipTap-canonicalized rewrite of the raw Markdown');
+      await p.locator('.modal-footer [data-action="cancel"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await p.waitForFunction(() => {
+        const state = window.__lullquill.getState();
+        return state.mode === 'source' && state.title === 'c.md';
+      }, null, { timeout: 5000 });
+      await mock.sleep(380);
+      const after = await readRawSource(p);
+      const dAfter = after.tabs.find(tab => tab.id === ids.d);
+      const eAfter = after.tabs.find(tab => tab.id === ids.e);
+      eq(after.mode, 'source', 'D6 raw saved then cancel: c returns in source mode');
+      eq(after.sourceHidden, false, 'D6 raw saved then cancel: source textarea is visible');
+      eq(after.activeId, 'source-editor', 'D6 raw saved then cancel: source editor owns focus');
+      eq(after.value, expectedRaw, 'D6 raw saved then cancel: textarea value is still raw R byte-for-byte');
+      check(hasRawSyntax(after.value), 'D6 raw saved then cancel: Setext, raw HTML, entity, comment and front matter remain literal', JSON.stringify(after.value.slice(0, 160)));
+      eq(after.selected, 'More', 'D6 raw saved then cancel: original More word is still selected');
+      eq(after.selectionStart, before.selectionStart, 'D6 raw saved then cancel: selectionStart restored');
+      eq(after.selectionEnd, before.selectionEnd, 'D6 raw saved then cancel: selectionEnd restored');
+      eq(after.selectionDirection, before.selectionDirection, 'D6 raw saved then cancel: selectionDirection restored');
+      check(after.isDirty === false && after.c?.isDirty === false && after.c?.forceDirty === false, 'D6 raw saved then cancel: c is clean in state and tab', JSON.stringify({ stateDirty: after.isDirty, c: after.c && { dirty: after.c.isDirty, force: after.c.forceDirty } }));
+      check(after.c?.draftMarkdown === expectedRaw && after.c?.baselineMarkdown === expectedRaw, 'D6 raw saved then cancel: draft and baseline are both raw R, not rich canonical C', JSON.stringify(after.c && { draftLen: after.c.draftMarkdown.length, baselineLen: after.c.baselineMarkdown.length, draftHasSetext: after.c.draftMarkdown.includes('-----------'), baselineHasSetext: after.c.baselineMarkdown.includes('-----------') }));
+      check(after.manifestActive === ids.c && after.manifestC?.selection?.mode === 'source' && after.manifestC?.selection?.from === before.selectionStart && after.manifestC?.selection?.to === before.selectionEnd, 'D6 raw saved then cancel: manifest keeps c active with restored raw-source selection', JSON.stringify({ active: after.manifestActive, c: ids.c, entry: after.manifestC }));
+      check(
+        mock.files.get(C) === expectedRaw && !mock.recovery.has(ids.c) && !mock.recovery.has(ids.d) &&
+          dAfter?.isDirty === false && dAfter?.draftMarkdown === 'D body paragraph.\n' &&
+          mock.files.get(D) === 'D body paragraph.\n' &&
+          eAfter?.isDirty === true && eAfter?.draftMarkdown.includes('EDIT-E') && (mock.recovery.get(ids.e)?.content ?? '').includes('EDIT-E') &&
+          mock.files.get(E) === 'E body paragraph.\n',
+        'D6 raw saved then cancel: disk c is raw R with no recovery snapshot; discarded d stays clean and cancelled e keeps dirty draft/snapshot/disk',
+        JSON.stringify({ diskCLen: mock.files.get(C)?.length, recovery: [...mock.recovery.keys()], d: dAfter, e: eAfter }),
+      );
+
+      // Saving again from restored source must not canonicalize/rewrite disk.
+      await p.keyboard.press('Control+s');
+      await mock.sleep(700);
+      const afterSaveAgain = await readRawSource(p);
+      check(
+        afterSaveAgain.mode === 'source' && afterSaveAgain.value === expectedRaw &&
+          afterSaveAgain.isDirty === false && afterSaveAgain.c?.draftMarkdown === expectedRaw && afterSaveAgain.c?.baselineMarkdown === expectedRaw &&
+          mock.files.get(C) === expectedRaw && !mock.recovery.has(ids.c),
+        'D6 raw saved then cancel: a later Ctrl+S from restored source keeps raw R on disk and remains clean with no snapshot',
+        JSON.stringify({ mode: afterSaveAgain.mode, valueLen: afterSaveAgain.value.length, dirty: afterSaveAgain.isDirty, diskLen: mock.files.get(C)?.length, recovery: [...mock.recovery.keys()] }),
+      );
+
+      // 2b) force_close refusal after resolving e leaves saved raw c clean in source.
+      mock.forceCloseError = '模拟关闭被拒绝（原始源码草稿）';
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'e.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="discard"]').click();
+      await p.waitForFunction(() => document.querySelector('.modal-card') === null, null, { timeout: 5000 });
+      await p.waitForFunction(() => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes('无法关闭窗口')), null, { timeout: 4000 });
+      await mock.sleep(340);
+      const afterRefused = await readRawSource(p);
+      const eRefused = afterRefused.tabs.find(tab => tab.id === ids.e);
+      check(
+        mock.forceCloseCount === 1 && afterRefused.mode === 'source' && afterRefused.sourceHidden === false && afterRefused.activeId === 'source-editor' &&
+          afterRefused.value === expectedRaw && afterRefused.selected === 'More' && afterRefused.isDirty === false && afterRefused.c?.isDirty === false &&
+          afterRefused.c?.draftMarkdown === expectedRaw && afterRefused.c?.baselineMarkdown === expectedRaw &&
+          afterRefused.manifestActive === ids.c && mock.files.get(C) === expectedRaw && !mock.recovery.has(ids.c) && !mock.recovery.has(ids.e) &&
+          eRefused?.isDirty === false && eRefused?.draftMarkdown === 'E body paragraph.\n' && mock.files.get(E) === 'E body paragraph.\n',
+        'D6 raw force_close refused: saved raw c returns clean in source with R/selection/manifest intact; discarded e stays clean baseline without snapshots',
+        JSON.stringify({ forceClose: mock.forceCloseCount, mode: afterRefused.mode, len: afterRefused.value.length, selected: afterRefused.selected, dirty: afterRefused.isDirty, c: afterRefused.c && { dirty: afterRefused.c.isDirty, draftLen: afterRefused.c.draftMarkdown.length, baseLen: afterRefused.c.baselineMarkdown.length }, diskLen: mock.files.get(C)?.length, recovery: [...mock.recovery.keys()], e: eRefused }),
+      );
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 3) The source editor remains editable while Save is writing. An aborted
+  // close must keep those newer live keystrokes instead of restoring the raw
+  // snapshot captured when the close started.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const C = 'C:\\mock\\exit-raw-live\\c.md';
+      mock.setFile(C, cOriginal);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await mock.waitReady();
+      await mock.openFileByDialog(C);
+      await p.keyboard.press('Control+/');
+      await mock.sleep(240);
+      await p.locator('#source-editor').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(rawBlock);
+      await mock.sleep(260);
+      const setup = await readRawSource(p);
+      const cId = setup.c?.id;
+      check(setup.mode === 'source' && setup.value === expectedRaw && setup.isDirty === true && Boolean(cId), 'D6 save-in-flight setup: raw source draft is dirty before close', JSON.stringify({ mode: setup.mode, len: setup.value.length, dirty: setup.isDirty, cId }));
+
+      const writeSeen = nativeDeferred();
+      const writeGate = nativeDeferred();
+      mock.beforeInvoke = async (cmd: string, args: any) => {
+        if (cmd === 'write_markdown_file_checked' && args.path === C) {
+          writeSeen.resolve();
+          await writeGate.promise;
+        }
+      };
+
+      await mock.requestSystemClose();
+      await waitPromptFor(p, 'c.md');
+      await mock.sleep(140);
+      await p.locator('.modal-footer [data-action="save"]').click();
+      await writeSeen.promise;
+      await mock.sleep(140);
+      const inFlight = await p.evaluate(() => ({
+        savingIds: window.__lullquill.getWorkspaceState().savingTabIds.slice(),
+        mode: window.__lullquill.getState().mode,
+        modalCount: document.querySelectorAll('.modal-card').length,
+      }));
+      check(inFlight.mode === 'source' && inFlight.modalCount === 0 && cId && inFlight.savingIds.includes(cId), 'D6 save-in-flight: save is genuinely pending after the prompt closed', JSON.stringify(inFlight));
+
+      // The dialog is gone and the source surface still owns keyboard input.
+      await p.locator('#source-editor').click();
+      await p.keyboard.press('Control+End');
+      await p.keyboard.insertText(' NEW-EDIT');
+      await mock.sleep(140);
+      const whileSaving = await readRawSource(p);
+      const newDraft = expectedRaw + ' NEW-EDIT';
+      check(whileSaving.value === newDraft && whileSaving.isDirty === true, 'D6 save-in-flight: typing during the write is accepted into the live raw source', JSON.stringify({ len: whileSaving.value.length, endsWithNewEdit: whileSaving.value.endsWith(' NEW-EDIT'), dirty: whileSaving.isDirty }));
+
+      writeGate.resolve();
+      const saveSettled = await mock.waitUntil(async () => {
+        const ws = await mock.workspace();
+        return ws.savingTabIds.length === 0;
+      }, 6000);
+      await mock.sleep(420);
+      const after = await readRawSource(p);
+      check(saveSettled && mock.forceCloseCount === 0, 'D6 save-in-flight: write settles but the stale save aborts closing', JSON.stringify({ saveSettled, forceCloseCount: mock.forceCloseCount }));
+      eq(after.mode, 'source', 'D6 save-in-flight: aborted close stays in source mode');
+      eq(after.activeId, 'source-editor', 'D6 save-in-flight: source editor keeps focus after the abort');
+      eq(after.value, newDraft, 'D6 save-in-flight: textarea keeps the newer live keystrokes byte-for-byte');
+      eq(after.selectionStart, newDraft.length, 'D6 save-in-flight: live caret at the end is not reset to the old snapshot');
+      eq(mock.files.get(C), expectedRaw, 'D6 save-in-flight: the completed write contains only the earlier captured R, not newer input');
+      check(after.isDirty === true && after.c?.isDirty === true && after.c?.baselineMarkdown === expectedRaw && (after.c?.draftMarkdown ?? '').includes(' NEW-EDIT'), 'D6 save-in-flight: tab remains dirty against the saved R with the newer draft intact', JSON.stringify({ stateDirty: after.isDirty, c: after.c && { dirty: after.c.isDirty, baselineLen: after.c.baselineMarkdown.length, draftHasNewEdit: after.c.draftMarkdown.includes(' NEW-EDIT') } }));
+      const snapshotKept = await mock.waitUntil(() => (mock.recovery.get(cId)?.content ?? '').includes(' NEW-EDIT'), 6000);
+      check(snapshotKept, 'D6 save-in-flight: recovery snapshot captures the newer live draft, not the stale snapshot', JSON.stringify({ hasNewEdit: (mock.recovery.get(cId)?.content ?? '').includes(' NEW-EDIT'), len: mock.recovery.get(cId)?.content?.length ?? 0 }));
+
+      // A subsequent explicit save persists the newer draft and cleanly rebases.
+      await p.keyboard.press('Control+s');
+      const savedAgain = await mock.waitUntil(async () => (await mock.state()).isDirty === false, 6000);
+      await mock.sleep(360);
+      const finalState = await readRawSource(p);
+      check(savedAgain && (mock.files.get(C) ?? '').includes(' NEW-EDIT') && (mock.files.get(C) ?? '').includes('<div class="callout">') && finalState.value === newDraft && finalState.isDirty === false && !mock.recovery.has(cId), 'D6 save-in-flight: later Ctrl+S writes the preserved raw draft and clears dirty/recovery', JSON.stringify({ savedAgain, diskLen: mock.files.get(C)?.length, diskHasNewEdit: (mock.files.get(C) ?? '').includes(' NEW-EDIT'), valueLen: finalState.value.length, dirty: finalState.isDirty, recovery: [...mock.recovery.keys()] }));
+    } finally {
+      await mock.close();
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// D5: an overflowing, scrollbar-less tab strip maps ordinary vertical mouse
+// wheels to horizontal scrollLeft. Real Edge wheel input is dispatched over a
+// real tab title; modifier chords, native horizontal gestures and a strip that
+// does not overflow are left to the browser.
+await section('tab-wheel-horizontal-scroll', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = 'C:\\qa\\d5-tabs\\';
+    const names = Array.from({ length: 22 }, (_, index) => `d5-tab-${String(index + 1).padStart(2, '0')}.md`);
+    for (let index = 0; index < names.length; index += 1) {
+      mock.setFile(dir + names[index], `# D5 tab ${index + 1}\n\nMarkdown body for the horizontal tab wheel regression.\n`);
+    }
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+
+    const readStrip = () => p.evaluate(() => {
+      const viewport = document.querySelector('#tab-viewport');
+      const vpRect = viewport.getBoundingClientRect();
+      const titles = Array.from(viewport.querySelectorAll('.tab-title'));
+      const visible = titles.find(title => {
+        const rect = title.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        return rect.width > 0 && rect.left >= vpRect.left - 0.5 && rect.right <= vpRect.right + 0.5 && Boolean(hit && hit.closest('.tab-item'));
+      }) || titles[0];
+      const rect = visible ? visible.getBoundingClientRect() : null;
+      const x = rect ? rect.left + rect.width / 2 : -1;
+      const y = rect ? rect.top + rect.height / 2 : -1;
+      const hit = document.elementFromPoint(x, y);
+      const tab = visible ? visible.closest('.tab-item') : null;
+      return {
+        tabs: document.querySelectorAll('.tab-item').length,
+        scrollWidth: viewport.scrollWidth,
+        clientWidth: viewport.clientWidth,
+        scrollLeft: viewport.scrollLeft,
+        maxScrollLeft: viewport.scrollWidth - viewport.clientWidth,
+        titleX: x,
+        titleY: y,
+        titleText: visible ? (visible.textContent || '').trim() : null,
+        titleTabId: tab ? tab.getAttribute('data-tab-id') : null,
+        titleInsideViewport: Boolean(rect && rect.left >= vpRect.left - 0.5 && rect.right <= vpRect.right + 0.5),
+        hitIsTab: Boolean(hit && hit.closest('.tab-item')),
+        hitTag: hit ? hit.tagName : null,
+        hitText: hit ? (hit.textContent || '').trim().slice(0, 30) : null,
+      };
+    });
+    const installWheelProbe = () => p.evaluate(() => {
+      const viewport = document.querySelector('#tab-viewport');
+      const log: any[] = [];
+      (window as any).__lqD5WheelLog = log;
+      viewport.addEventListener('wheel', (event: Event) => {
+        const wheel = event as WheelEvent;
+        log.push({
+          deltaX: wheel.deltaX,
+          deltaY: wheel.deltaY,
+          deltaMode: wheel.deltaMode,
+          shiftKey: wheel.shiftKey,
+          ctrlKey: wheel.ctrlKey,
+          metaKey: wheel.metaKey,
+          altKey: wheel.altKey,
+          prevented: wheel.defaultPrevented,
+        });
+      });
+    });
+    const clearWheelLog = () => p.evaluate(() => { (window as any).__lqD5WheelLog.length = 0; });
+    const lastWheel = () => p.evaluate(() => {
+      const log = (window as any).__lqD5WheelLog || [];
+      return log[log.length - 1] ?? null;
+    });
+    const setScrollLeft = async value => {
+      await p.evaluate(left => { document.querySelector('#tab-viewport').scrollLeft = left; }, value);
+      await mock.sleep(70);
+    };
+    const moveOntoTitle = async () => {
+      const strip = await readStrip();
+      await p.mouse.move(strip.titleX, strip.titleY);
+      await mock.sleep(80);
+      return readStrip();
+    };
+    const wheelAndSettle = async (dx, dy) => {
+      await p.mouse.wheel(dx, dy);
+      await mock.sleep(140);
+    };
+
+    await installWheelProbe();
+
+    // 1) One welcome tab does not overflow: an ordinary vertical wheel is inert.
+    const single = await moveOntoTitle();
+    check(single.tabs === 1 && single.scrollWidth <= single.clientWidth, 'D5 non-overflow setup: one welcome tab fits the strip', JSON.stringify(single));
+    check(single.titleInsideViewport && single.hitIsTab, 'D5 non-overflow setup: pointer rests on a visible tab title', JSON.stringify(single));
+    await clearWheelLog();
+    await wheelAndSettle(0, 400);
+    const singleAfter = await readStrip();
+    const singleEvent = await lastWheel();
+    check(singleAfter.scrollLeft === 0, 'D5 non-overflow: vertical wheel leaves scrollLeft at 0', JSON.stringify({ before: single.scrollLeft, after: singleAfter }));
+    check(Boolean(singleEvent) && singleEvent.deltaY > 0 && singleEvent.prevented === false, 'D5 non-overflow: vertical wheel is not consumed by the bridge', JSON.stringify(singleEvent));
+
+    // 2) Open 22 real mock Markdown files; with the welcome tab the strip has 23 tabs.
+    for (const name of names) {
+      await mock.openFileByDialog(dir + name);
+    }
+    await p.waitForFunction(() => document.querySelectorAll('.tab-item').length === 23, null, { timeout: 5000 });
+    const ws = await mock.workspace();
+    eq(ws.tabs.length, 23, 'D5 setup: welcome + 22 real files produce 23 tabs');
+    check(ws.tabs.filter(tab => tab.path !== null).length === 22, 'D5 setup: all 22 mock Markdown files are open as file-backed tabs', JSON.stringify(ws.tabs.map(tab => tab.path)));
+
+    await setScrollLeft(0);
+    let strip = await moveOntoTitle();
+    check(strip.scrollWidth > strip.clientWidth && strip.maxScrollLeft > 500, 'D5 setup: 23 tabs truly overflow the 1180px strip', JSON.stringify(strip));
+    check(strip.scrollLeft === 0 && strip.titleInsideViewport && strip.hitIsTab, 'D5 setup: pointer is over a visible tab title at scrollLeft 0', JSON.stringify(strip));
+
+    // 3) Real vertical wheel down scrolls right; the next wheel up scrolls back left.
+    await clearWheelLog();
+    await wheelAndSettle(0, 400);
+    const afterDown = await readStrip();
+    const downEvent = await lastWheel();
+    check(Boolean(downEvent) && downEvent.deltaY > 0 && downEvent.deltaMode === 0 && downEvent.prevented === true, 'D5 overflow: real downward wheel is consumed by the tab strip', JSON.stringify(downEvent));
+    check(afterDown.scrollLeft > strip.scrollLeft && afterDown.scrollLeft <= afterDown.maxScrollLeft + 0.5, 'D5 overflow: wheel deltaY > 0 scrolls the strip right', JSON.stringify({ before: strip.scrollLeft, after: afterDown.scrollLeft, event: downEvent, max: afterDown.maxScrollLeft }));
+
+    await clearWheelLog();
+    await wheelAndSettle(0, -200);
+    const afterUp = await readStrip();
+    const upEvent = await lastWheel();
+    check(Boolean(upEvent) && upEvent.deltaY < 0 && upEvent.prevented === true, 'D5 overflow: real upward wheel is consumed by the tab strip', JSON.stringify(upEvent));
+    check(afterUp.scrollLeft < afterDown.scrollLeft && afterUp.scrollLeft >= 0, 'D5 overflow: negative deltaY scrolls the strip back left', JSON.stringify({ before: afterDown.scrollLeft, after: afterUp.scrollLeft, event: upEvent }));
+    check(Number.isFinite(afterUp.scrollLeft) && afterUp.scrollLeft <= afterUp.maxScrollLeft + 0.5, 'D5 overflow: scrollLeft stays finite and within [0, max] after wheel up', JSON.stringify(afterUp));
+
+    // 4) Large positive delta clamps at the right edge; large negative returns to 0.
+    await clearWheelLog();
+    await wheelAndSettle(0, 5000);
+    const atEnd = await readStrip();
+    const endEvent = await lastWheel();
+    check(atEnd.maxScrollLeft === atEnd.scrollWidth - atEnd.clientWidth && atEnd.maxScrollLeft > 500, 'D5 boundary: maxScrollLeft equals scrollWidth - clientWidth', JSON.stringify(atEnd));
+    check(atEnd.scrollLeft > afterUp.scrollLeft && Math.abs(atEnd.scrollLeft - atEnd.maxScrollLeft) <= 1, 'D5 boundary: large wheel down reaches but never passes the rightmost position', JSON.stringify({ before: afterUp.scrollLeft, after: atEnd.scrollLeft, max: atEnd.maxScrollLeft, event: endEvent }));
+    check(atEnd.scrollLeft <= atEnd.maxScrollLeft + 0.5 && Boolean(endEvent) && endEvent.prevented === true, 'D5 boundary: clamped scrollLeft stays <= max and the wheel is consumed', JSON.stringify({ scrollLeft: atEnd.scrollLeft, max: atEnd.maxScrollLeft, event: endEvent }));
+
+    await clearWheelLog();
+    await wheelAndSettle(0, -5000);
+    const backToStart = await readStrip();
+    const startEvent = await lastWheel();
+    check(Math.abs(backToStart.scrollLeft) <= 1 && backToStart.scrollLeft >= 0, 'D5 boundary: large wheel up returns to the left edge without going negative', JSON.stringify({ scrollLeft: backToStart.scrollLeft, event: startEvent }));
+
+    // 5) Native horizontal wheel/trackpad deltas stay with the browser.
+    await setScrollLeft(0);
+    strip = await moveOntoTitle();
+    await clearWheelLog();
+    await p.mouse.wheel(300, 0);
+    await mock.sleep(320);
+    const nativeHorizontal = await readStrip();
+    const horizontalEvent = await lastWheel();
+    check(Boolean(horizontalEvent) && horizontalEvent.deltaX > 0 && horizontalEvent.prevented === false, 'D5 native: horizontal wheel delta is not consumed by the bridge', JSON.stringify(horizontalEvent));
+    check(nativeHorizontal.scrollLeft > 0 && nativeHorizontal.scrollLeft <= nativeHorizontal.maxScrollLeft + 0.5, 'D5 native: horizontal wheel still scrolls the overflowing strip natively', JSON.stringify({ before: strip.scrollLeft, after: nativeHorizontal.scrollLeft, event: horizontalEvent }));
+
+    // 6) Shift+wheel is never consumed by the bridge. Edge maps it to native
+    // horizontal scrolling, so the strip still moves through the browser path
+    // (the bridge ignores shiftKey and does not preventDefault).
+    await setScrollLeft(0);
+    strip = await moveOntoTitle();
+    await clearWheelLog();
+    await p.keyboard.down('Shift');
+    await p.mouse.wheel(0, 300);
+    await p.keyboard.up('Shift');
+    await mock.sleep(200);
+    const afterShift = await readStrip();
+    const shiftEvent = await lastWheel();
+    check(Boolean(shiftEvent) && shiftEvent.shiftKey === true && shiftEvent.prevented === false, 'D5 Shift+wheel: the bridge leaves Shift+wheel unconsumed', JSON.stringify(shiftEvent));
+    check(Number.isFinite(afterShift.scrollLeft) && afterShift.scrollLeft >= 0 && afterShift.scrollLeft <= afterShift.maxScrollLeft + 0.5, 'D5 Shift+wheel: scrollLeft stays finite and within [0, max]', JSON.stringify({ before: strip.scrollLeft, after: afterShift.scrollLeft, event: shiftEvent }));
+    check(afterShift.scrollLeft > strip.scrollLeft, 'D5 Shift+wheel: native horizontal mapping still moves the strip', JSON.stringify({ before: strip.scrollLeft, after: afterShift.scrollLeft, event: shiftEvent }));
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// UX polish U1: middle-clicking a tab closes it exactly like its close button.
+// Clean active/inactive tabs close without switching; a dirty tab opens the
+// existing save/discard/cancel confirmation and never loses content silently.
+// Real Playwright middle-button clicks exercise the native desktop contract.
+await section('ux-middle-click-close-native', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = 'C:\\notes\\ux1\\';
+    const A = dir + 'alpha.md';
+    const B = dir + 'beta.md';
+    const C = dir + 'gamma.md';
+    const SAVED = dir + 'middle-saved.md';
+    mock.setFile(A, '# Alpha\n\nalpha body\n');
+    mock.setFile(B, '# Beta\n\nbeta body\n');
+    mock.setFile(C, '# Gamma\n\ngamma body\n');
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.openFileByDialog(A);
+    await mock.openFileByDialog(B);
+    await mock.openFileByDialog(C);
+    let ws = await mock.workspace();
+    const idOf = (snapshot: any, filePath: string) => snapshot.tabs.find((tab: any) => tab.path === filePath)?.id;
+    const idA = idOf(ws, A);
+    const idB = idOf(ws, B);
+    const idC = idOf(ws, C);
+    check(Boolean(idA && idB && idC), 'U1 setup: three saved files are open as clean tabs', JSON.stringify(ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path, dirty: tab.isDirty }))));
+    eq(ws.activeTabId, idC, 'U1 setup: gamma.md is active');
+    const welcomeId = ws.tabs.find((tab: any) => tab.path === null)?.id;
+    if (welcomeId) {
+      // Remove the first-run placeholder through its ordinary left-click close
+      // button, leaving only the three saved file tabs for the checks below.
+      await p.locator(`.tab-close[data-tab-id="${welcomeId}"]`).click();
+      await mock.sleep(260);
+      ws = await mock.workspace();
+    }
+    eq(ws.tabs.map((tab: any) => tab.path).join(','), [A, B, C].join(','), 'U1 setup: left-click close button removed the placeholder and kept the three file tabs');
+    eq(ws.activeTabId, idC, 'U1 setup: active tab is unchanged after closing the background placeholder');
+
+    await p.evaluate(() => {
+      const log: any[] = [];
+      (window as any).__lqMiddleLog = log;
+      for (const type of ['mousedown', 'mouseup', 'auxclick', 'click']) {
+        window.addEventListener(type, event => {
+          const mouse = event as MouseEvent;
+          const target = mouse.target as Element | null;
+          log.push({
+            type: mouse.type,
+            button: mouse.button,
+            prevented: mouse.defaultPrevented,
+            target: target?.closest?.('.tab-close') ? 'close' : target?.closest?.('.tab-item') ? 'tab' : (target?.tagName ?? ''),
+          });
+        });
+      }
+    });
+    const clearProbe = () => p.evaluate(() => { (window as any).__lqMiddleLog.length = 0; });
+    const readProbe = () => p.evaluate(() => (window as any).__lqMiddleLog.slice());
+    const expectMiddlePrevented = async (label: string) => {
+      const log = await readProbe();
+      const down = log.find((entry: any) => entry.type === 'mousedown' && entry.button === 1);
+      const aux = log.find((entry: any) => entry.type === 'auxclick' && entry.button === 1);
+      check(Boolean(down && down.prevented === true), `${label}: middle mousedown default is prevented (no autoscroll or focus theft)`, JSON.stringify(log));
+      check(Boolean(aux && aux.prevented === true), `${label}: middle auxclick default is prevented (no paste/navigation)`, JSON.stringify(log));
+      check(!log.some((entry: any) => entry.type === 'click' && entry.button === 1), `${label}: middle click never fires the primary activation click`, JSON.stringify(log));
+    };
+
+    // Guard: the new middle-button handlers must not disturb primary left
+    // clicks or native keyboard activation of the tab buttons.
+    await p.locator(`.tab-item[data-tab-id="${idA}"]`).click();
+    await mock.sleep(240);
+    ws = await mock.workspace();
+    eq(ws.activeTabId, idA, 'U1 guard: ordinary left click on a background tab still activates it');
+    await p.locator(`.tab-item[data-tab-id="${idC}"]`).focus();
+    await p.keyboard.press('Enter');
+    await mock.sleep(240);
+    ws = await mock.workspace();
+    eq(ws.activeTabId, idC, 'U1 guard: keyboard Enter on a focused tab still activates it');
+    check((await mock.markdown()).includes('gamma body'), 'U1 guard: keyboard-activated tab shows its own document');
+    eq(ws.tabs.length, 3, 'U1 guard: left click and keyboard activation close no tabs');
+
+    // 1) Clean inactive saved tab: closes in the background, active stays put.
+    await clearProbe();
+    await p.locator(`.tab-item[data-tab-id="${idB}"]`).click({ button: 'middle' });
+    await mock.sleep(280);
+    ws = await mock.workspace();
+    check(!ws.tabs.some((tab: any) => tab.id === idB), 'U1: middle click closes a clean inactive tab');
+    eq(ws.tabs.length, 2, 'U1: only the middle-clicked background tab closed');
+    eq(ws.activeTabId, idC, 'U1: middle click on a clean background tab does not switch the active tab');
+    check((await mock.markdown()).includes('gamma body') && !(await mock.markdown()).includes('beta body'), 'U1: active editor keeps showing gamma after the background close');
+    eq(await p.locator('.modal-card').count(), 0, 'U1: clean background middle close asks no confirmation');
+    await expectMiddlePrevented('U1 clean inactive');
+
+    // 2) Clean active saved tab: closes and falls back to the remaining tab.
+    await clearProbe();
+    await p.locator(`.tab-item[data-tab-id="${idC}"]`).click({ button: 'middle' });
+    await mock.sleep(280);
+    ws = await mock.workspace();
+    check(!ws.tabs.some((tab: any) => tab.id === idC), 'U1: middle click closes the clean active tab');
+    eq(ws.tabs.map((tab: any) => tab.id).join(','), String(idA), 'U1: only alpha.md remains after closing active gamma.md');
+    eq(ws.activeTabId, idA, 'U1: the remaining clean tab becomes active after an active middle close');
+    check((await mock.markdown()).includes('alpha body'), 'U1: editor now shows the remaining alpha document');
+    eq((await mock.state()).isDirty, false, 'U1: remaining document is still clean');
+    eq(await p.locator('.modal-card').count(), 0, 'U1: clean active middle close asks no confirmation');
+    await expectMiddlePrevented('U1 clean active');
+
+    // 3) Dirty inactive tab: existing confirmation appears; cancel keeps the draft.
+    await p.keyboard.press('Control+n');
+    await mock.sleep(220);
+    ws = await mock.workspace();
+    const dirtyId = ws.activeTabId;
+    check(Boolean(dirtyId) && dirtyId !== idA, 'U1 setup: Ctrl+N created a new untitled tab beside alpha.md');
+    await p.locator('.tiptap').click();
+    await p.keyboard.insertText('中键脏草稿内容');
+    await mock.sleep(200);
+    ws = await mock.workspace();
+    check(ws.tabs.find((tab: any) => tab.id === dirtyId)?.isDirty === true, 'U1 setup: scratch tab is dirty before middle click');
+    await p.keyboard.press('Control+n');
+    await mock.sleep(240);
+    ws = await mock.workspace();
+    const otherId = ws.activeTabId;
+    check(ws.tabs.length === 3 && otherId !== dirtyId, 'U1 setup: a second blank scratch tab is active, making the dirty tab inactive', JSON.stringify(ws.tabs.map((tab: any) => ({ id: tab.id, dirty: tab.isDirty, path: tab.path }))));
+
+    await clearProbe();
+    await p.locator(`.tab-item[data-tab-id="${dirtyId}"]`).click({ button: 'middle' });
+    await p.waitForSelector('.modal-card', { timeout: 5000 });
+    await mock.sleep(160);
+    eq((await p.locator('.modal-title').textContent()).trim(), '要保存对“未命名”的更改吗？', 'U1: middle click on a dirty tab opens the existing unsaved confirmation');
+    check((await mock.workspace()).tabs.some((tab: any) => tab.id === dirtyId), 'U1: dirty tab is not closed while its confirmation is open');
+    check(mock.recovery.get(dirtyId)?.content.includes('中键脏草稿内容') === true, 'U1: dirty draft is already protected by a recovery snapshot before the prompt', JSON.stringify(mock.recovery.get(dirtyId)));
+    eq((await mock.workspace()).activeTabId, dirtyId, 'U1: dirty inactive close follows existing closeTab behavior and activates the tab being confirmed');
+    await expectMiddlePrevented('U1 dirty prompt');
+    await p.locator('.modal-footer [data-action="cancel"]').click();
+    await mock.sleep(220);
+    eq(await p.locator('.modal-card').count(), 0, 'U1: cancel closes the unsaved dialog');
+    ws = await mock.workspace();
+    check(ws.tabs.some((tab: any) => tab.id === dirtyId && tab.isDirty === true && tab.draftMarkdown.includes('中键脏草稿内容')), 'U1: cancel keeps the dirty tab and its full draft', JSON.stringify(ws.tabs.find((tab: any) => tab.id === dirtyId)));
+    check((await mock.markdown()).includes('中键脏草稿内容'), 'U1: canceled middle close leaves the dirty content in the editor');
+
+    // 4) Dirty tab confirmed with "discard": closes and clears only that draft.
+    await clearProbe();
+    await p.locator(`.tab-item[data-tab-id="${dirtyId}"]`).click({ button: 'middle' });
+    await p.waitForSelector('.modal-card', { timeout: 5000 });
+    await mock.sleep(140);
+    eq((await p.locator('.modal-title').textContent()).trim(), '要保存对“未命名”的更改吗？', 'U1: middle click on the active dirty tab also asks before closing');
+    await expectMiddlePrevented('U1 dirty discard prompt');
+    await p.locator('.modal-footer [data-action="discard"]').click();
+    await mock.waitUntil(() => !mock.recovery.has(dirtyId), 5000);
+    await mock.sleep(260);
+    ws = await mock.workspace();
+    check(!ws.tabs.some((tab: any) => tab.id === dirtyId), 'U1: choosing discard closes the middle-clicked dirty tab');
+    check(ws.tabs.some((tab: any) => tab.id === otherId && tab.isDirty === false) && ws.tabs.some((tab: any) => tab.id === idA && tab.isDirty === false), 'U1: other clean tabs survive the discard');
+    eq(ws.activeTabId, otherId, 'U1: the remaining blank tab becomes active after discarding the dirty one');
+    eq(mock.recovery.has(dirtyId), false, 'U1: discard removes the closed tab recovery snapshot');
+    check(!(await mock.markdown()).includes('中键脏草稿内容'), 'U1: discarded draft is no longer in the editor');
+
+    // 5) Dirty tab confirmed with "save": writes the draft, then closes it.
+    await p.locator('.tiptap').click();
+    await p.keyboard.insertText('中键保存后关闭的内容');
+    await mock.sleep(200);
+    ws = await mock.workspace();
+    eq(ws.tabs.find((tab: any) => tab.id === otherId)?.isDirty, true, 'U1 setup: blank tab is dirty before the save-on-middle-close check');
+    mock.nextSave = SAVED;
+    await clearProbe();
+    await p.locator(`.tab-item[data-tab-id="${otherId}"]`).click({ button: 'middle' });
+    await p.waitForSelector('.modal-card', { timeout: 5000 });
+    await mock.sleep(140);
+    await expectMiddlePrevented('U1 dirty save prompt');
+    await p.locator('.modal-footer [data-action="save"]').click();
+    const savedClosed = await mock.waitUntil(() => !mock.recovery.has(otherId) && Boolean(mock.files.get(SAVED)), 6000);
+    await mock.sleep(320);
+    ws = await mock.workspace();
+    check(savedClosed && ws.tabs.length === 1 && ws.tabs[0].id === idA, 'U1: choosing save writes the draft and then closes the middle-clicked tab', JSON.stringify({ savedClosed, tabs: ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path })) }));
+    check((mock.files.get(SAVED) ?? '').includes('中键保存后关闭的内容'), 'U1: saved file contains the dirty draft text', JSON.stringify(mock.files.get(SAVED)));
+    eq(ws.activeTabId, idA, 'U1: the original alpha.md tab remains active after the saved tab closes');
+    eq(mock.recovery.has(otherId), false, 'U1: saving clears the closed tab recovery snapshot');
+
+    // 6) The sibling close-button overlay covers the tab's trailing edge and
+    // also accepts a middle click, closing the same clean background tab.
+    await p.keyboard.press('Control+n');
+    await mock.sleep(240);
+    ws = await mock.workspace();
+    const scratchAfterSave = ws.activeTabId;
+    check(ws.tabs.length === 2 && scratchAfterSave !== idA && ws.activeTabId === scratchAfterSave, 'U1 setup: a new scratch tab is active beside clean alpha.md', JSON.stringify(ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path }))));
+    await clearProbe();
+    await p.locator(`.tab-close[data-tab-id="${idA}"]`).click({ button: 'middle' });
+    await mock.sleep(280);
+    ws = await mock.workspace();
+    check(ws.tabs.length === 1 && ws.tabs[0].id === scratchAfterSave && ws.activeTabId === scratchAfterSave, 'U1: middle click on the close-button overlay closes that clean background tab without switching', JSON.stringify({ tabs: ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path })), active: ws.activeTabId }));
+    eq((await mock.state()).isDirty, false, 'U1: remaining scratch tab stays clean after overlay middle close');
+    await expectMiddlePrevented('U1 clean inactive close overlay');
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// UX polish U2: Ctrl+N / "+" on the untouched first-run welcome placeholder
+// converts that same tab into an ordinary clean blank untitled document. It
+// must not stack a second tab also named 未命名, and later typing/reopening
+// must behave like any normal untitled document (never welcome again).
+await section('ux-welcome-new-tab', async () => {
+  await page.setViewportSize({ width: 1180, height: 800 });
+  const readWelcomeUi = () => page.evaluate(() => {
+    const root = document.querySelector('.tiptap');
+    return {
+      text: root?.textContent ?? '',
+      html: root?.innerHTML ?? '',
+      markdown: window.__lullquill.getMarkdown(),
+      placeholder: root?.querySelector('p')?.getAttribute('data-placeholder') ?? null,
+      saveText: document.getElementById('save-state-text')?.textContent?.trim() ?? '',
+      saveState: document.getElementById('save-state')?.getAttribute('data-state') ?? '',
+      docTitle: document.getElementById('doc-title')?.textContent?.trim() ?? '',
+      tabTitles: Array.from(document.querySelectorAll('.tab-title')).map(el => (el.textContent ?? '').trim()),
+    };
+  });
+
+  // 1) Real keyboard Ctrl+N on the fresh browser welcome.
+  await resetFreshWelcome();
+  let ws = await workspaceState();
+  eq(ws.tabs.length, 1, 'U2 setup: fresh browser welcome has one placeholder tab');
+  const welcomeId = ws.tabs[0].id;
+  check((await markdown()).includes('欢迎使用 Lullquill') && (await page.locator('.tiptap').innerText()).includes('把注意力还给文字'), 'U2 setup: fresh launch shows the welcome document before Ctrl+N');
+  check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false, 'U2 setup: welcome placeholder is a clean untitled tab');
+
+  await page.keyboard.press('Control+n');
+  await sleep(220);
+  ws = await workspaceState();
+  eq(ws.tabs.length, 1, 'U2 Ctrl+N: fresh welcome still leaves exactly one tab (no duplicate 未命名)');
+  eq(ws.tabs[0].id, welcomeId, 'U2 Ctrl+N: the welcome placeholder is converted in place, keeping its tab id');
+  eq(ws.activeTabId, welcomeId, 'U2 Ctrl+N: the converted tab is active');
+  eq(ws.tabs[0].title, '未命名', 'U2 Ctrl+N: converted tab is titled 未命名');
+  eq(ws.tabs[0].path, null, 'U2 Ctrl+N: converted tab is untitled');
+  eq(ws.tabs[0].isDirty, false, 'U2 Ctrl+N: converted tab is clean');
+  eq(ws.tabs[0].baselineMarkdown, '', 'U2 Ctrl+N: converted tab has an ordinary empty baseline, not the welcome body');
+  eq(ws.tabs[0].draftMarkdown, '', 'U2 Ctrl+N: converted tab draft is empty');
+  let ui = await readWelcomeUi();
+  eq(ui.markdown, '', 'U2 Ctrl+N: editor Markdown is empty after conversion');
+  check(ui.text.trim() === '' && !ui.text.includes('欢迎') && !ui.html.includes('欢迎使用') && !ui.html.includes('把注意力还给文字'), 'U2 Ctrl+N: no welcome body remains in the editor DOM', JSON.stringify({ text: ui.text.slice(0, 80), html: ui.html.slice(0, 160) }));
+  eq(ui.placeholder, '开始写作，或直接粘贴 Markdown…', 'U2 Ctrl+N: converted tab shows only the normal empty-editor placeholder hint');
+  eq(ui.saveText, '已保存', 'U2 Ctrl+N: status shows saved');
+  eq(ui.saveState, 'saved', 'U2 Ctrl+N: save indicator is in the saved state');
+  eq(ui.docTitle, '未命名', 'U2 Ctrl+N: titlebar shows 未命名');
+  eq(ui.tabTitles.length, 1, 'U2 Ctrl+N: exactly one tab title is rendered');
+  eq(ui.tabTitles[0], '未命名', 'U2 Ctrl+N: the single rendered tab is 未命名');
+
+  // Reopen the clean converted tab: it must restore as an ordinary blank tab,
+  // not as the ephemeral welcome placeholder again.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('.tiptap');
+  await page.waitForFunction(() => window.__lullquill?.getWorkspaceState?.().ready === true);
+  await sleep(240);
+  ws = await workspaceState();
+  eq(ws.tabs.length, 1, 'U2 reopen clean: converted tab restores as one tab');
+  eq(ws.tabs[0].id, welcomeId, 'U2 reopen clean: restored tab keeps the converted id');
+  check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false && ws.tabs[0].baselineMarkdown === '', 'U2 reopen clean: restored tab is an ordinary clean empty untitled document', JSON.stringify(ws.tabs[0]));
+  ui = await readWelcomeUi();
+  check(ui.markdown === '' && ui.text.trim() === '' && !ui.html.includes('欢迎使用'), 'U2 reopen clean: reopened tab is blank and never reverts to the welcome document', JSON.stringify({ markdown: ui.markdown.slice(0, 80), text: ui.text.slice(0, 80) }));
+  eq(ui.placeholder, '开始写作，或直接粘贴 Markdown…', 'U2 reopen clean: normal empty-editor placeholder is shown after reopen');
+
+  // Type into the converted tab: ordinary dirty state and recovery autosave.
+  await page.locator('.tiptap').click();
+  await insert('转换后直接输入的内容');
+  await sleep(200);
+  ws = await workspaceState();
+  eq(ws.activeTabId, welcomeId, 'U2 type: typed text goes into the converted tab');
+  check(ws.tabs[0].isDirty === true && ws.tabs[0].draftMarkdown.includes('转换后直接输入的内容'), 'U2 type: converted tab becomes dirty with the typed draft', JSON.stringify(ws.tabs[0]));
+  check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null, 'U2 type: dirty converted tab is still an ordinary untitled document');
+  eq((await state()).isDirty, true, 'U2 type: active state reports unsaved changes');
+  await sleep(1400);
+  let rec = await recoveryMap();
+  check(rec[welcomeId]?.content.includes('转换后直接输入的内容') === true, 'U2 type: converted untitled tab autosaves a recovery snapshot under its own id', JSON.stringify(rec[welcomeId]));
+  const manifestAfterTyping = await page.evaluate(() => JSON.parse(localStorage.getItem('lullquill.workspace.v1') || 'null'));
+  check(Boolean(manifestAfterTyping) && manifestAfterTyping.tabs.some((tab: any) => tab.id === welcomeId && tab.path === null && tab.title === '未命名'), 'U2 type: workspace manifest persists the converted tab as a normal untitled tab', JSON.stringify(manifestAfterTyping));
+
+  // Reopen the dirty converted tab: recovery restores the typed draft, not welcome.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('.modal-card', { timeout: 6000 });
+  await sleep(160);
+  check((await page.locator('.modal-card').innerText()).includes('转换后直接输入的内容'), 'U2 reopen dirty: recovery offers the typed draft of the converted untitled tab');
+  await page.locator('[data-action="restore"]').click();
+  await sleep(460);
+  ws = await workspaceState();
+  eq(ws.tabs.length, 1, 'U2 reopen dirty: restored converted draft uses one tab');
+  eq(ws.tabs[0].id, welcomeId, 'U2 reopen dirty: restored draft keeps the converted tab id');
+  check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === true, 'U2 reopen dirty: restored draft is a dirty untitled document', JSON.stringify(ws.tabs[0]));
+  ui = await readWelcomeUi();
+  check(ui.markdown.includes('转换后直接输入的内容') && !ui.markdown.includes('欢迎使用 Lullquill') && !ui.text.includes('把注意力还给文字'), 'U2 reopen dirty: restored content is the typed draft, not the welcome document', JSON.stringify({ markdown: ui.markdown.slice(0, 120), text: ui.text.slice(0, 120) }));
+
+  // 2) Real mouse click on "+" on a fresh welcome.
+  await resetFreshWelcome();
+  ws = await workspaceState();
+  const plusWelcomeId = ws.tabs[0].id;
+  check((await markdown()).includes('欢迎使用 Lullquill'), 'U2 + setup: fresh welcome is shown before clicking +');
+  await page.locator('.tab-new').click();
+  await sleep(240);
+  ws = await workspaceState();
+  eq(ws.tabs.length, 1, 'U2 +: clicking + on fresh welcome keeps exactly one tab');
+  eq(ws.tabs[0].id, plusWelcomeId, 'U2 +: the same welcome placeholder is converted in place');
+  eq(ws.activeTabId, plusWelcomeId, 'U2 +: converted tab is active');
+  check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false && ws.tabs[0].baselineMarkdown === '' && ws.tabs[0].draftMarkdown === '', 'U2 +: converted tab is an ordinary clean empty untitled document', JSON.stringify(ws.tabs[0]));
+  ui = await readWelcomeUi();
+  check(ui.markdown === '' && ui.text.trim() === '' && !ui.html.includes('欢迎使用') && !ui.html.includes('把注意力还给文字'), 'U2 +: welcome body is gone and the editor is blank', JSON.stringify({ markdown: ui.markdown.slice(0, 80), text: ui.text.slice(0, 80) }));
+  eq(ui.placeholder, '开始写作，或直接粘贴 Markdown…', 'U2 +: normal empty-editor placeholder is shown');
+  eq(ui.saveText, '已保存', 'U2 +: status shows saved');
+  eq(ui.tabTitles.length, 1, 'U2 +: exactly one 未命名 tab is rendered');
+  eq(ui.tabTitles[0], '未命名', 'U2 +: rendered tab title is 未命名');
+
+  // A second Ctrl+N on the now-normal blank untitled tab focuses itself.
+  await page.keyboard.press('Control+n');
+  await sleep(200);
+  ws = await workspaceState();
+  check(ws.tabs.length === 1 && ws.activeTabId === plusWelcomeId && ws.tabs[0].id === plusWelcomeId, 'U2 +: converted tab behaves like a normal empty untitled tab (Ctrl+N reuses it instead of stacking)');
+  check(!(await markdown()).includes('欢迎使用 Lullquill'), 'U2 +: second Ctrl+N never brings the welcome document back');
+
+  await page.locator('.tiptap').click();
+  await insert('加号转换后的输入');
+  await sleep(200);
+  ws = await workspaceState();
+  check(ws.tabs.length === 1 && ws.tabs[0].id === plusWelcomeId && ws.tabs[0].isDirty === true && ws.tabs[0].draftMarkdown.includes('加号转换后的输入') && ws.tabs[0].title === '未命名', 'U2 +: converted tab accepts typing as a normal dirty untitled document', JSON.stringify(ws.tabs[0]));
+  await sleep(1400);
+  rec = await recoveryMap();
+  check(rec[plusWelcomeId]?.content.includes('加号转换后的输入') === true, 'U2 +: converted tab autosaves the typed draft like any other document', JSON.stringify(rec[plusWelcomeId]));
+});
+
+// ---------------------------------------------------------------------------
+// UX polish U3: a fresh desktop launch starts with a blank editable placeholder
+// and never shows onboarding copy while get_startup_file is unresolved. A
+// startup file reuses/opens directly; only a confirmed null answer on a
+// genuinely fresh profile fills the welcome document into the same placeholder;
+// live input always wins over the deferred welcome.
+await section('ux-desktop-fresh-startup-welcome-native', async () => {
+  const readEditor = (p: any) => p.evaluate(() => {
+    const api = window.__lullquill;
+    const ws = api.getWorkspaceState();
+    const st = api.getState();
+    const root = document.querySelector('.tiptap');
+    return {
+      text: root?.textContent ?? '',
+      html: root?.innerHTML ?? '',
+      markdown: api.getMarkdown(),
+      placeholder: root?.querySelector('p')?.getAttribute('data-placeholder') ?? null,
+      ready: ws.ready,
+      tabs: ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path, title: tab.title, isDirty: tab.isDirty, draftMarkdown: tab.draftMarkdown })),
+      activeTabId: ws.activeTabId,
+      title: st.title,
+      dirty: st.isDirty,
+      path: st.path,
+      saveText: document.getElementById('save-state-text')?.textContent?.trim() ?? '',
+    };
+  });
+  const installFlashProbe = (p: any) => p.evaluate(() => {
+    const state = { beforeRelease: false, ever: false, releaseAt: 0 };
+    (window as any).__lqWelcomeFlash = state;
+    const scan = () => {
+      const text = document.querySelector('.tiptap')?.textContent ?? '';
+      if (text.includes('欢迎使用 Lullquill') || text.includes('把注意力还给文字')) {
+        state.ever = true;
+        if (state.releaseAt === 0) state.beforeRelease = true;
+      }
+    };
+    scan();
+    const observer = new MutationObserver(scan);
+    const mount = document.querySelector('#editor-mount');
+    if (mount) observer.observe(mount, { childList: true, subtree: true, characterData: true });
+    (window as any).__lqWelcomeObserver = observer;
+  });
+  const markRelease = (p: any) => p.evaluate(() => {
+    const state = (window as any).__lqWelcomeFlash;
+    if (state) state.releaseAt = Date.now();
+  });
+  const readFlash = (p: any) => p.evaluate(() => {
+    const state = (window as any).__lqWelcomeFlash ?? {};
+    const observer = (window as any).__lqWelcomeObserver;
+    if (observer) observer.disconnect();
+    return { beforeRelease: Boolean(state.beforeRelease), ever: Boolean(state.ever) };
+  });
+  const gateStartupFile = (mock: any) => {
+    const seen = nativeDeferred();
+    const gate = nativeDeferred();
+    mock.beforeInvoke = async (cmd: string) => {
+      if (cmd === 'get_startup_file' && !seen.claimed) {
+        seen.claimed = true;
+        seen.resolve();
+        await gate.promise;
+      }
+    };
+    return { seen, gate };
+  };
+  const expectPendingBlank = (snapshot: any, label: string) => {
+    check(
+      snapshot.ready === true &&
+        snapshot.tabs.length === 1 &&
+        snapshot.activeTabId === snapshot.tabs[0].id &&
+        snapshot.title === '未命名' &&
+        snapshot.path === null &&
+        snapshot.dirty === false &&
+        snapshot.saveText === '已保存',
+      `${label}: pending fresh placeholder is a single clean untitled saved-state tab`,
+      JSON.stringify({ ready: snapshot.ready, tabs: snapshot.tabs, active: snapshot.activeTabId, title: snapshot.title, path: snapshot.path, dirty: snapshot.dirty, saveText: snapshot.saveText }),
+    );
+    check(
+      snapshot.text.trim() === '' &&
+        snapshot.markdown === '' &&
+        !snapshot.text.includes('欢迎') &&
+        !snapshot.html.includes('欢迎使用') &&
+        !snapshot.markdown.includes('欢迎使用'),
+      `${label}: pending fresh placeholder is empty and contains no welcome copy in the editor or Markdown`,
+      JSON.stringify({ text: snapshot.text.slice(0, 80), markdown: snapshot.markdown.slice(0, 80), html: snapshot.html.slice(0, 140) }),
+    );
+    check(
+      snapshot.placeholder === '开始写作，或直接粘贴 Markdown…',
+      `${label}: pending fresh placeholder shows only the normal writing hint`,
+      JSON.stringify(snapshot.placeholder),
+    );
+  };
+
+  // A) Fresh profile, no saved workspace, get_startup_file delayed, then returns a file.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const F = 'C:\\ux3\\launch.md';
+      mock.setFile(F, '# 启动文件\n\n来自启动参数的内容。\n');
+      mock.startupFile = F;
+      const { seen, gate } = gateStartupFile(mock);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await seen.promise;
+      await p.waitForSelector('.tiptap');
+      await mock.sleep(160);
+      await installFlashProbe(p);
+      let snap = await readEditor(p);
+      expectPendingBlank(snap, 'U3 file-gated');
+      const pendingId = snap.activeTabId;
+      await mock.sleep(180);
+      snap = await readEditor(p);
+      expectPendingBlank(snap, 'U3 file-gated still held');
+      eq(snap.activeTabId, pendingId, 'U3 file-gated: placeholder stays the same tab while waiting');
+
+      await markRelease(p);
+      gate.resolve();
+      const opened = await mock.waitUntil(async () => {
+        const state = await mock.workspace();
+        return state.tabs.length === 1 && state.tabs[0].path === F && (await mock.markdown()).includes('来自启动参数的内容');
+      }, 8000);
+      await mock.sleep(260);
+      snap = await readEditor(p);
+      let ws = await mock.workspace();
+      const st = await mock.state();
+      check(opened && ws.tabs.length === 1, 'U3 file: startup file reuses the fresh placeholder and opens as the single tab', JSON.stringify(ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path, title: tab.title }))));
+      check(ws.tabs[0].path === F && ws.tabs[0].title === 'launch.md' && ws.tabs[0].isDirty === false && ws.tabs[0].draftMarkdown.includes('来自启动参数的内容'), 'U3 file: opened startup file tab is clean and bound to the file with its content', JSON.stringify(ws.tabs[0]));
+      eq(ws.activeTabId, ws.tabs[0].id, 'U3 file: opened startup file is the active tab');
+      check(st.path === F && st.title === 'launch.md' && st.isDirty === false, 'U3 file: active state reports the clean startup file', JSON.stringify({ path: st.path, title: st.title, dirty: st.isDirty }));
+      check(snap.markdown.includes('来自启动参数的内容') && !snap.markdown.includes('欢迎使用') && !snap.text.includes('把注意力还给文字') && snap.saveText === '已保存', 'U3 file: editor shows only the startup file content in saved state, never the welcome document', JSON.stringify({ markdown: snap.markdown.slice(0, 120), saveText: snap.saveText }));
+      const flash = await readFlash(p);
+      check(flash.beforeRelease === false && flash.ever === false, 'U3 file: welcome copy was never rendered before or after the startup file arrived', JSON.stringify(flash));
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // B) Control: fresh profile, no saved workspace, get_startup_file delayed, returns null.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      mock.startupFile = null;
+      const { seen, gate } = gateStartupFile(mock);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await seen.promise;
+      await p.waitForSelector('.tiptap');
+      await mock.sleep(160);
+      await installFlashProbe(p);
+      let snap = await readEditor(p);
+      expectPendingBlank(snap, 'U3 null-gated');
+      const pendingId = snap.activeTabId;
+
+      await markRelease(p);
+      gate.resolve();
+      const welcomed = await mock.waitUntil(async () => (await mock.markdown()).includes('欢迎使用 Lullquill'), 8000);
+      await mock.sleep(220);
+      snap = await readEditor(p);
+      const ws = await mock.workspace();
+      check(welcomed && ws.tabs.length === 1, 'U3 null: genuinely fresh launch with no startup file still settles on one tab');
+      eq(ws.activeTabId, pendingId, 'U3 null: welcome document fills the same placeholder tab in place');
+      check(ws.tabs[0].id === pendingId && ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false, 'U3 null: welcome tab keeps the clean untitled placeholder identity', JSON.stringify({ id: ws.tabs[0].id, title: ws.tabs[0].title, dirty: ws.tabs[0].isDirty }));
+      check(snap.markdown.includes('欢迎使用 Lullquill') && snap.text.includes('把注意力还给文字') && snap.text.includes('所见即所得，专注写作'), 'U3 null: control launch eventually shows the full welcome document', JSON.stringify({ text: snap.text.slice(0, 100) }));
+      check(snap.title === '未命名' && snap.dirty === false && snap.path === null && snap.saveText === '已保存', 'U3 null: welcome document is clean and saved', JSON.stringify({ title: snap.title, dirty: snap.dirty, path: snap.path, saveText: snap.saveText }));
+      const flash = await readFlash(p);
+      check(flash.beforeRelease === false, 'U3 null: welcome copy never appeared while get_startup_file was still gated', JSON.stringify(flash));
+      check(flash.ever === true, 'U3 null: welcome copy appeared only after the null startup-file answer was released', JSON.stringify(flash));
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // C) Input race: typing while get_startup_file is delayed must never be overwritten by welcome.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      mock.startupFile = null;
+      const { seen, gate } = gateStartupFile(mock);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await seen.promise;
+      await p.waitForSelector('.tiptap');
+      await mock.sleep(160);
+      await installFlashProbe(p);
+      let snap = await readEditor(p);
+      expectPendingBlank(snap, 'U3 input-race setup');
+      const pendingId = snap.activeTabId;
+
+      await p.locator('.tiptap').click();
+      await p.keyboard.insertText('检测前抢先输入');
+      await mock.sleep(200);
+      let st = await mock.state();
+      let ws = await mock.workspace();
+      check(st.isDirty === true && ws.tabs.length === 1 && ws.tabs[0].draftMarkdown.includes('检测前抢先输入'), 'U3 input-race setup: typing during the held startup check dirties the live placeholder', JSON.stringify(ws.tabs[0]));
+
+      await markRelease(p);
+      gate.resolve();
+      await mock.sleep(520);
+      snap = await readEditor(p);
+      ws = await mock.workspace();
+      st = await mock.state();
+      check(snap.text.includes('检测前抢先输入') && snap.markdown.includes('检测前抢先输入'), 'U3 input-race: live input typed before the startup answer survives release', JSON.stringify({ text: snap.text.slice(0, 100), markdown: snap.markdown.slice(0, 100) }));
+      check(!snap.text.includes('欢迎使用') && !snap.markdown.includes('欢迎使用 Lullquill') && !snap.html.includes('欢迎使用'), 'U3 input-race: deferred welcome never replaces the user input', JSON.stringify({ text: snap.text.slice(0, 100), markdown: snap.markdown.slice(0, 100) }));
+      check(ws.tabs.length === 1 && ws.activeTabId === pendingId && ws.tabs[0].isDirty === true && st.isDirty === true && st.title === '未命名' && st.path === null, 'U3 input-race: typed placeholder remains the single dirty untitled document', JSON.stringify({ tabs: ws.tabs, active: ws.activeTabId, state: { dirty: st.isDirty, title: st.title, path: st.path } }));
+      const flash = await readFlash(p);
+      check(flash.beforeRelease === false && flash.ever === false, 'U3 input-race: welcome copy was never rendered at any point', JSON.stringify(flash));
+      const savedDraft = await mock.waitUntil(() => mock.recovery.get(pendingId)?.content.includes('检测前抢先输入') === true, 5000);
+      check(savedDraft, 'U3 input-race: the preserved live input autosaves to recovery under the same tab id', JSON.stringify(mock.recovery.get(pendingId)));
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // D) Live input racing a real startup file: the typed draft is kept as its own
+  // dirty tab and the startup file opens clean and active; welcome never appears.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      const F = 'C:\\ux3\\raced-file.md';
+      mock.setFile(F, '# 启动参数文件\n\n启动参数文件正文。\n');
+      mock.startupFile = F;
+      const { seen, gate } = gateStartupFile(mock);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await seen.promise;
+      await p.waitForSelector('.tiptap');
+      await mock.sleep(160);
+      await installFlashProbe(p);
+      let snap = await readEditor(p);
+      expectPendingBlank(snap, 'U3 file+input setup');
+      const draftId = snap.activeTabId;
+
+      await p.locator('.tiptap').click();
+      await p.keyboard.insertText('启动文件到达前的实时输入');
+      await mock.sleep(200);
+      check((await mock.state()).isDirty === true, 'U3 file+input setup: live placeholder is dirty before the startup file arrives');
+
+      await markRelease(p);
+      gate.resolve();
+      const settled = await mock.waitUntil(async () => {
+        const state = await mock.workspace();
+        const active = state.tabs.find((tab: any) => tab.id === state.activeTabId);
+        return state.tabs.length === 2 && active?.path === F && (await mock.markdown()).includes('启动参数文件正文');
+      }, 8000);
+      await mock.sleep(300);
+      snap = await readEditor(p);
+      const ws = await mock.workspace();
+      const live = ws.tabs.find((tab: any) => tab.id === draftId);
+      const fileTab = ws.tabs.find((tab: any) => tab.path === F);
+      check(settled && ws.tabs.length === 2, 'U3 file+input: live input is kept alongside the opened startup file', JSON.stringify(ws.tabs.map((tab: any) => ({ id: tab.id, path: tab.path, dirty: tab.isDirty }))));
+      check(Boolean(live) && live.isDirty === true && live.path === null && live.title === '未命名' && live.draftMarkdown.includes('启动文件到达前的实时输入'), 'U3 file+input: the user\'s live draft stays a separate dirty untitled tab with its text', JSON.stringify(live));
+      check(Boolean(fileTab) && fileTab.id !== draftId && fileTab.isDirty === false && fileTab.title === 'raced-file.md' && fileTab.draftMarkdown.includes('启动参数文件正文'), 'U3 file+input: startup file opens clean in its own tab', JSON.stringify(fileTab));
+      eq(ws.activeTabId, fileTab?.id, 'U3 file+input: the startup file becomes the active tab');
+      check(snap.markdown.includes('启动参数文件正文') && !snap.markdown.includes('欢迎使用') && !snap.text.includes('把注意力还给文字') && snap.saveText === '已保存', 'U3 file+input: active editor shows only the clean startup file, never welcome', JSON.stringify({ markdown: snap.markdown.slice(0, 120), saveText: snap.saveText }));
+      const savedDraft = await mock.waitUntil(() => mock.recovery.get(draftId)?.content.includes('启动文件到达前的实时输入') === true, 5000);
+      check(savedDraft, 'U3 file+input: the live draft is flushed to recovery before detaching for the startup file', JSON.stringify(mock.recovery.get(draftId)));
+      const flash = await readFlash(p);
+      check(flash.beforeRelease === false && flash.ever === false, 'U3 file+input: welcome copy was never rendered at any point', JSON.stringify(flash));
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // E) Ctrl+N while a fresh desktop startup is still waiting for get_startup_file:
+  // the blank placeholder is claimed as a normal blank tab and the deferred
+  // welcome is cancelled when the check later returns null.
+  {
+    const mock = await createNativeDesktop();
+    try {
+      const p = mock.page;
+      mock.startupFile = null;
+      const { seen, gate } = gateStartupFile(mock);
+      await p.goto(url, { waitUntil: 'networkidle' });
+      await seen.promise;
+      await p.waitForSelector('.tiptap');
+      await mock.sleep(160);
+      await installFlashProbe(p);
+      let snap = await readEditor(p);
+      expectPendingBlank(snap, 'U2 desktop-pending setup');
+      const pendingId = snap.activeTabId;
+
+      await p.keyboard.press('Control+n');
+      await mock.sleep(240);
+      let ws = await mock.workspace();
+      snap = await readEditor(p);
+      check(ws.tabs.length === 1 && ws.activeTabId === pendingId && ws.tabs[0].id === pendingId, 'U2 desktop-pending: Ctrl+N converts the waiting blank placeholder in place instead of stacking tabs', JSON.stringify(ws.tabs));
+      check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false && ws.tabs[0].baselineMarkdown === '' && ws.tabs[0].draftMarkdown === '', 'U2 desktop-pending: converted tab is an ordinary clean empty untitled document', JSON.stringify(ws.tabs[0]));
+      check(snap.markdown === '' && snap.text.trim() === '' && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '已保存', 'U2 desktop-pending: converted tab shows only the normal empty-editor hint in saved state', JSON.stringify({ markdown: snap.markdown, placeholder: snap.placeholder, saveText: snap.saveText }));
+
+      await markRelease(p);
+      gate.resolve();
+      await mock.sleep(480);
+      snap = await readEditor(p);
+      ws = await mock.workspace();
+      check(!snap.text.includes('欢迎使用') && !snap.markdown.includes('欢迎使用 Lullquill') && snap.text.trim() === '' && snap.markdown === '', 'U2 desktop-pending: cancelled welcome never fills after get_startup_file returns null', JSON.stringify({ text: snap.text.slice(0, 80), markdown: snap.markdown.slice(0, 80) }));
+      check(ws.tabs.length === 1 && ws.activeTabId === pendingId && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '已保存', 'U2 desktop-pending: tab stays the single clean ordinary blank tab after startup settles', JSON.stringify({ tabs: ws.tabs, placeholder: snap.placeholder, saveText: snap.saveText }));
+
+      await p.locator('.tiptap').click();
+      await p.keyboard.insertText('桌面待定期间新建');
+      await mock.sleep(200);
+      const st = await mock.state();
+      ws = await mock.workspace();
+      check(st.isDirty === true && ws.tabs.length === 1 && ws.activeTabId === pendingId && ws.tabs[0].isDirty === true && ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].draftMarkdown.includes('桌面待定期间新建'), 'U2 desktop-pending: converted tab accepts typing as a normal dirty untitled document', JSON.stringify(ws.tabs[0]));
+      const savedDraft = await mock.waitUntil(() => mock.recovery.get(pendingId)?.content.includes('桌面待定期间新建') === true, 5000);
+      check(savedDraft, 'U2 desktop-pending: converted tab autosaves the typed draft under its id', JSON.stringify(mock.recovery.get(pendingId)));
+      const flash = await readFlash(p);
+      check(flash.beforeRelease === false && flash.ever === false, 'U2 desktop-pending: welcome copy was never rendered during or after Ctrl+N', JSON.stringify(flash));
+    } finally {
+      await mock.close();
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// UX polish U4: the recovery dialog preview replaces inline data images with a
+// readable placeholder before truncation. Storage and restored content keep
+// the original draft untouched.
+await section('ux-recovery-preview-embedded-image-native', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const payload = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldY'.repeat(1200);
+    const rawContent = `# 设计稿\n\n像素点预览 ![像素点](data:image/png;base64,${payload}) 以及 <img src="data:image/svg+xml;base64,${payload}" alt="矢量图"> 结尾。`;
+    const snapshot = { id: 'ux4-image-draft', path: null, title: '未命名', content: rawContent, updatedAt: 1700000000000 };
+    mock.recovery.set(snapshot.id, JSON.parse(JSON.stringify(snapshot)));
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await p.waitForSelector('.modal-card', { timeout: 8000 });
+    await mock.sleep(180);
+    eq((await p.locator('.modal-title').textContent()).trim(), '发现未保存的草稿', 'U4: recovery dialog opens for the embedded-image draft');
+    const preview = await p.evaluate(() => {
+      const el = document.querySelector('.recovery-summary__preview');
+      return { text: el?.textContent ?? '', html: el?.innerHTML ?? '', present: Boolean(el) };
+    });
+    check(preview.present, 'U4: recovery summary renders a preview element');
+    check(preview.text.includes('设计稿') && preview.text.includes('像素点预览') && preview.text.includes('结尾。'), 'U4: preview keeps ordinary heading and prose around the embedded images', JSON.stringify(preview.text));
+    check(preview.text.includes('![像素点](内嵌图片)'), 'U4: Markdown PNG data image previews as its alt text plus the readable placeholder', JSON.stringify(preview.text));
+    check(preview.text.includes('![矢量图](内嵌图片)'), 'U4: raw HTML SVG data image previews as a readable placeholder', JSON.stringify(preview.text));
+    check(!preview.text.includes('base64,') && !preview.text.includes('base64') && !preview.text.includes('data:image') && !preview.text.includes('<img'), 'U4: preview leaks neither base64 payloads nor raw data-image HTML', JSON.stringify(preview.text));
+    check(!preview.text.includes('QUJDREVGR0g') && !preview.html.includes('base64') && preview.text.length <= 161, 'U4: oversized base64 never reaches the preview DOM and the excerpt stays bounded', JSON.stringify({ length: preview.text.length }));
+    const stored = mock.recovery.get(snapshot.id);
+    check(Boolean(stored) && stored.content === rawContent && stored.content.includes(`data:image/png;base64,${payload}`) && stored.content.includes(`data:image/svg+xml;base64,${payload}`), 'U4: the stored recovery snapshot keeps the original raw Markdown and full embedded data untouched');
+    await p.locator('.modal-footer [data-action="discard"]').click();
+    await mock.sleep(360);
+    eq(await p.locator('.modal-card').count(), 0, 'U4: recovery dialog closes after discarding');
+    eq(mock.recovery.has(snapshot.id), false, 'U4: discarding the previewed snapshot deletes it as before');
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
 const filteredErrors = consoleErrors.filter(e => !e.includes('favicon'));
 console.log(`\nSUMMARY passed=${passed} failed=${failures.length}`);
 if (failures.length) console.log('FAILURES:\n' + failures.join('\n'));
