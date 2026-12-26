@@ -43,7 +43,7 @@ Function LullquillUpgrade
     ; creating a second working copy.
     ${If} ${FileExists} "$LullquillUpgradeDir\${MAINBINARYNAME}.exe"
       StrCpy $LullquillUpgradeError "$(LullquillUpgradeMissingUninstaller)"
-      Goto lullquill_upgrade_fail
+      Goto lullquill_upgrade_abort
     ${EndIf}
     Return
   ${EndIf}
@@ -77,6 +77,7 @@ lullquill_upgrade_exec_failed:
   StrCpy $LullquillUpgradeExitCode 2
 lullquill_upgrade_fail:
   StrCpy $LullquillUpgradeError "$(LullquillUpgradeFailed)"
+lullquill_upgrade_abort:
   IfSilent lullquill_upgrade_fail_silent
   Abort $LullquillUpgradeError
 lullquill_upgrade_fail_silent:

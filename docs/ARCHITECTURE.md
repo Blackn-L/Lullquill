@@ -19,14 +19,22 @@ flowchart TB
   subgraph Web["WebView 前端（src/）"]
     UI["React 岛 + shadcn/ui<br/>Dialog / DropdownMenu / Sonner"]
     Theme["主题令牌<br/>themes.ts → tokens.css → Tailwind 映射"]
-    App["原生 TS 控制器 app.ts"]
+    App["界面与文件操作 app.ts"]
+    Workspace["WorkspaceController<br/>标签与工作区恢复"]
+    Close["CloseController<br/>确认与退出检查"]
+    Session["EditorSession<br/>文档与源码视图"]
     Rev["RevisionTracker<br/>不可变节点指纹 + 修订号"]
     Editor["TipTap 3 / ProseMirror<br/>src/editor/"]
     Lib["纯函数库<br/>markdown / text / url / revision / themes"]
     Bridge["类型化桥接 bridge.ts"]
     UI --> Theme
-    App --> Rev
-    App <--> Editor
+    App --> Workspace
+    App --> Close
+    Close --> Workspace
+    Close --> Session
+    App <--> Session
+    Session --> Rev
+    Session <--> Editor
     App --> UI
     App --> Lib
     App --> Bridge
@@ -53,8 +61,8 @@ flowchart TB
 | 富文本派生统计 | 去抖到期 → 提取可见纯文本与标题位置 → 桌面端 `invoke('count_text_stats')`（Rust 阻塞池）或浏览器 TS 回退 → 修订号未变则应用 → 刷新大纲/状态栏 |
 | 源码输入 | `input` → 更新文本、修订号、保守脏标记 → 140 ms 去抖 → 桌面端 `invoke('analyze_source')` 或 TS 回退 → 校验修订号 → 应用统计/大纲/规范化脏判定 |
 | 保存 | `saveTab()` 按标签去重并捕获 Markdown/修订号/代数 → `invoke('write_markdown_file_checked', expectedFingerprint, overwrite)` → Rust 每目标进程锁内校验指纹、同目录临时文件 + `sync_all` + 原子替换 → 成功按快照/代数更新基线与删除草稿；冲突返回最新 `FileStamp` 由前端询问重新载入/覆盖/另存为/取消 |
-| 打开/标签切换 | 当前标签先刷新草稿与恢复队列 → 清理旧标签定时器/编辑器 → 为目标标签重新读取恢复/磁盘内容、挂载、恢复有效选区/滚动；异步写盘与分析以标签代数作废旧结果 |
-| 恢复草稿 | 输入后约 1.2 s 去抖 → 捕获当前或非活动标签草稿 → `save_recovery_snapshot`（桌面原子 JSON）/浏览器本地存储；FIFO 串行化保存与删除，保存成功/放弃/关闭删除对应 ID；启动 `list_recovery_snapshots` 逐份询问恢复/丢弃/稍后 |
+| 打开/标签切换 | 记录当前标签正文和视图 → 排队写入脏稿 → 挂载目标文档并恢复选区及滚动位置。读取期间用户转到查找框时保留输入焦点 |
+| 恢复草稿 | 输入停止约 1.2 秒后排队保存，桌面写入原子 JSON，浏览器使用本地存储。启动逐份询问恢复、丢弃或稍后处理。延后的快照独立保留 |
 | 外部修改 | 定时约 3 s + 聚焦 → `invoke('file_stamp')` → 对照 `diskFingerprint`；干净标签重载或标为缺失脏文档，脏标签提示冲突选择；保存时 checked write 再验证 |
 | 图片资源 | 粘贴/拖放收集字节或原生路径 → `save_image_asset` / `import_image_asset_file` → `assets/` 原子无覆盖发布 → 富文本 `setImage` 或源码插入相对 Markdown；资源管理 `list` / `rename` / `trash`，改名后宿主改写精确引用 |
 | 查找替换 | `FindReplaceController` 统一查询/选项 → 富文本在当前文档可见文本块中求匹配并设置 ProseMirror decorations；源码用原生/镜像高亮 → 替换单事务或源码修改并触发常规 dirty/分析/恢复；关闭清除装饰 |
@@ -67,7 +75,11 @@ flowchart TB
 | 路径 | 职责 |
 | --- | --- |
 | `src/main.ts` | 导入样式；在挂载应用前应用已保存主题 |
-| `src/app.ts` | 应用控制器：平台 Chrome、React 岛延迟水合、标签/会话/最近文件、修订号/去抖、大纲、模式切换、冲突保存、恢复队列、外部监测、图片宿主、查找栏集成、同目录快速选择宿主（首屏后懒加载 `folder-menu` 并推送活动标签快照）、快捷键、菜单、表格工具条、开发调试 API |
+| `src/app.ts` | 连接编辑器、菜单、查找栏、图片与同目录选择器，协调文件读写、冲突提示、恢复队列、派生分析和快捷键 |
+| `src/editor/editor-session.ts` | `EditorSession` 管理单个 TipTap 实例和源码输入框，维护编辑修订号、保存基线、模式切换、选区与源码视图 |
+| `src/editor/ordered-list-markdown.ts` | 首行筛选有序列表，只扫描当前块。混合任务列表按层解析，单字母序号依据后续字母和相邻任务判断 |
+| `src/lib/workspace-controller.ts` | `WorkspaceController` 管理标签、最近文件、启动恢复合并、待处理草稿 ID 和会话清单持久化 |
+| `src/lib/close-controller.ts` | `CloseController` 处理单标签与窗口关闭，等待保存、逐个确认、恢复视图并在退出前检查新输入 |
 | `src/lib/workspace.ts` | 纯工作区模型：`WorkspaceTab`、稳定标签 ID、路径相等、最多 10 条最近文件、会话清单校验/读写；不存正文 |
 | `src/lib/recovery.ts` | 串行恢复存储门面、桌面原生适配与浏览器 `localStorage` 回退、内存测试实现 |
 | `src/lib/file-conflict.ts` | 磁盘 `FileStamp` 分类、冲突键去重、目标预期指纹与结果类型守卫 |
@@ -105,8 +117,8 @@ flowchart TB
 | `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、启动参数筛选、外部链接白名单 |
 | `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置（`currentUser`、`installerHooks: "nsis/file-associations.nsh"`，不声明 `bundle.fileAssociations`）；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
 | `src-tauri/nsis/file-associations.nsh` | Windows 当前用户 NSIS 钩子：`POSTINSTALL` 写自有 `Lullquill.Markdown` ProgID、`md/markdown/mdown/mkd` 的 `OpenWithProgids` 候选、Applications 打开命令/`SupportedTypes`、`Software\Lullquill\Capabilities` 与 `RegisteredApplications`；绝不写扩展名默认值或 `UserChoice`，不登记 `.txt`；`POSTUNINSTALL` 只删自有值/键并按 `/ifempty` 清理共享容器 |
-| `tests/` | Vitest：**20 文件 402 项**：原 8 套 + workspace / recovery / file-conflict / bridge-contract / find-replace / images / accessibility / bundle-budget / theme-hook / modal-runtime-lazy / folder / about-github |
-| `scripts/e2e-check.ts` / `visual-check.ts` | TypeScript 工具脚本（Node 原生类型剥离），本机 Edge headless 端到端与视觉检查（Windows CI 阻塞门禁） |
+| `tests/` | Vitest 单元测试、真实 TipTap 往返、桥接和打包契约、无障碍与入口包体预算 |
+| `scripts/e2e-check.ts`、`scripts/e2e/`、`scripts/visual-check.ts` | Edge 端到端与视觉检查。场景按功能拆分，复用浏览器配置、类型化的原生桥替身与断言工具 |
 | `packaging/` | 便携版 `使用说明.txt` 版本模板、`release-version.ts`（TypeScript）版本一致性与 tag 校验；不提交二进制 |
 | `docs/` | VitePress 使用文档站点、工程手册、截图；Pages 工作流构建 `docs/.vitepress/dist` |
 | `.github/workflows/ci.yml` / `release.yml` / `pages.yml` | 四平台 CI 矩阵与 Windows E2E；标签/手动发布构建并上传各平台产物与统一校验和；文档构建与 GitHub Pages 部署 |
@@ -146,7 +158,7 @@ flowchart TB
 ### 4.3 窗口事件与关闭状态机
 
 - Rust `CloseState { force_close_requested: AtomicBool }` 初始为 false，`CloseRequested` 时 `should_intercept_close()` 为真则 `api.prevent_close()` 并 emit `app-close-requested`。
-- 前端 `requestClose()` 以防重入标志进入：关闭已打开模态/菜单；若脏，询问 **保存 / 不保存 / 取消**；取消或保存失败返回；保存成功或不保存调用 `desktop.forceClose()`。
+- `CloseController.request()` 合并并发的关闭请求，先结算已打开的对话框和保存操作，再按标签确认保存、放弃或取消。恢复用户原来的活动标签后，逐一核对未保存标记、编辑修订号和待完成的保存。全部通过后短暂冻结输入并请求原生关闭。原生调用失败时恢复交互与焦点。
 - `force_close` 将标志置 true 并再次关闭窗口，新 `CloseRequested` 放行直接退出。标志无需复位，因为置位意味着本次应用生命周期结束。
 - `WindowEvent::Resized` 后读取 `is_maximized()` 并 emit `window-maximized`，前端更新按钮图标、标签与 `data-state`。emit 失败只记录 stderr。
 - 标题栏/菜单退出走同一前端确认流程；浏览器预览下 `isTauri` 为假，不监听原生事件，只提示预览限制。
@@ -203,7 +215,7 @@ flowchart TB
 
 ### 6.1 文档状态与字段
 
-`DocumentState`：`path`、`title`、`baselineMarkdown`（最近打开/保存的规范化 Markdown）、`isDirty`、`mode`（`wysiwyg`/`source`）、`outlineOpen`、`isMaximized`、`stats`、`revision`（每次内容变更递增的修订号，亦用于作废陈旧异步结果）、`savedRevision`（最近一次保存所捕获的修订，供调试）。控制器另有 `sourceText`、`sourceBaselineRaw`、`revisions: RevisionTracker`、去抖定时器/代数、`headings`、`sourceHeadings`、大纲签名/活动项/滚动锁、`savePromise`、关闭标志、rAF、事件清理器等。
+`EditorSession` 持有 `DocumentState`、原始源码、保存基线与 `RevisionTracker`。`revision` 记录标签的编辑修订号，`savedRevision` 记录保存时捕获的修订号。`app.ts` 负责去抖分析、大纲、状态栏和按标签去重的保存操作，`CloseController` 在退出前检查这些操作是否完成。
 
 ### 6.2 修订号与不可变节点指纹
 
@@ -215,12 +227,12 @@ flowchart TB
 
 ### 6.3 加载、保存与并发编辑
 
-- 早期单文档 `loadDocument()` 的修订号/基线重置语义保留为 `mountTab(tab,{restoreUi})` 的基础：取消旧分析、清理旧标签定时器、关闭菜单、按当前模式挂载；清/脏标签用各自基线标记 `RevisionTracker`，恢复有效选区/滚动，同步 TS 初始统计后聚焦。返回打开的干净磁盘文件时以 TipTap 序列化结果作为稳定基线，脏恢复草稿保留原基线并在规范化后保持未保存/待强制标脏。
+- `mountTab` 取消旧分析并调用 `EditorSession.mount`。干净的富文本以解析后稳定的文档为基线，脏标签使用已保存的正文作为基线。`editRevision` 随用户输入递增，跨挂载保留。`generation` 在放弃修改、重新加载或替换文档时使旧异步操作失效。
 - `saveTab(tabId, forceDialog, overwriteStamp)` 按标签去重；活动标签由编辑器/源码捕获不可变快照与 `markdown`，后台标签使用已刷新到 `tab.draftMarkdown` 的快照。非 Tauri 提示并返回 false。`saveTabInternal` 每轮记录实际尝试目标 `targetPath`，另存为选路径后消费 `forceDialog` 不重复弹框；同路径普通保存传标签 `diskFingerprint` 且 `overwrite=false`，新目标选择前即时 `fileStamp` 学习其身份（不存在预期 `null`），绝不把另一路径的指纹误用于新目标。明确覆盖/重建进入 `PendingForcedWrite{path,stamp,mode}` 固定目标与已确认基线；真正写入前再次 `fileStamp`，若状态已偏离确认值则不再写并重新询问；后端强制写若因竞态返回新 conflict 同样重新询问，不把覆盖升级成重建。只有用户明确选择 `recreate` 且当前缺失才发 `expectedFingerprint:null, overwrite:true`。写成功调用 `applyWriteSuccess`：校验标签仍存在且 `generation` 未变（关闭、放弃、重载或替换后的迟到结果不应用）；用提交的 `markdown`/修订号更新基线、路径、标题、权威新指纹与 UI；活动标签若期间继续编辑则按当前文档/源码重新判脏。后台标签的规范化草稿若仍不同则保持脏。成功写盘记录最近文件并持久化会话；干净则取消定时器并删除恢复快照，脏则安排下一次恢复写入；随后读取元数据只用于补 `diskModifiedMs`，不会用较新的外部指纹替换保存返回的预期指纹。失败仅报错，不改路径/基线/草稿。
 - **冲突与目标绑定**：checked write 返回 `conflict` 时以当前磁盘指纹再次核对代数，弹窗处理结果：取消保留未保存状态；重新载入调用 `reloadTabFromDisk(tab,current,{path: attemptedTarget,allowDirty,expectedGeneration,expectedFingerprint,...})`，通过 `readDiskFileStable` 读取目标 B 并核对内容/指纹前后稳定，不会读取原 `tab.path` A。显式重载成功后原子重绑标签为 B 的路径、标题、基线、草稿、指纹并清理旧 recovery、更新最近文件/会话；读取不稳定或失败不改文档。仅原路径冲突才写 `lastConflictKey` 节流。另存为错误绑定已由 `desktop-saveas-conflict-bind` 实测；覆盖/重建竞态由 `desktop-overwrite-recreate-race` 覆盖。重载/覆盖后自增代数，旧保存与分析回调失效。
-- **标签操作与退出**：`switchTab` 先去抖刷新旧标签编辑器状态到草稿（脏则立即排队恢复快照）并记录 UI，再挂载目标。`closeTab` 对脏标签先激活并询问保存/不保存/取消，保存后若又有新编辑或写入失败仍保持打开；`removeTab` 取消定时器、自增代数、立即入队删除恢复快照，再选邻接标签或创建新空白标签。`requestClose` 遍历开始时全部脏标签，逐个激活确认/保存或丢弃；任一取消/失败/保存时又变脏即返回，绝不静默退出；全部处理后才 `force_close`。关闭和导航期间标志防止重入。
-- **恢复调度与队列**：`AutosaveScheduler` 每标签维护 trailing 与 max-interval。首次 dirty 固定 5 秒最大等待截止；后续 schedule 以 `min(trailing=1.2s, remainingMax)` 重排；触发结束周期并调用 `runAutosave`，若接着键入距上次触发 ≤1.2 秒则以下一次周期锚定上次触发时刻，周期快照间隔不超过约 5 秒；停止约 1.2 秒后尾随写入最终草稿。`cancel`/`forget` 清定时器、token 与周期；关闭、变干净、重载时调用并删除快照。触发后不自动续排，空闲脏标签不重复写；失败被捕获并 toast，队列继续，下一次键入或仍脏保存完成再开周期。`runAutosave` 捕获 `{id,path,title,content,updatedAt}`；`createSerializedRecoveryStore` 维护 FIFO 写入/删除链，保存请求在异步前入队，因此迟到 `save` 不会在删除之后复活。浏览器回退用 `localStorage` 映射，失败为尽力而为。
-- **启动竞态与合并**：桌面启动异步列快照/读盘期间仍可输入、新建或打开；恢复完成后 `reconcileStartupRestore → mergeStartupTabs` 保留所有 live 标签（同 ID/路径冲突 live 胜出，未动欢迎占位只在用户明确选中时保留），先捕获正文/flush dirty 并立即入恢复 FIFO，再重新 `list` 得到包含实时草稿的新列表，逐份提示非 live 草稿；活动 live 标签不重挂载，保住其撤销状态。`requestClose` 的强制取消用 `ModalHost.cancel(false)` 结算 Promise 而不是只卸载 React；确认/冲突/恢复的 `finish → host.close(); resolve()` 幂等，替换现有模态也先 cancel。关闭流程等待挂起 `saveOps` 的 finally 清理与微任务，恢复循环遇系统关闭时按其结果继续后续草稿或停止，不会留下永挂任务。
+- `switchTab` 记录选区和滚动位置，并在切换前将脏稿排入恢复队列。窗口关闭期间单独记录源码输入框的原文，保证选区偏移量对应完整空行。若用户已转回富文本或继续输入，旧视图失效。明确丢弃或重载后只沿用选区范围，并按新的正文长度截断。
+- `AutosaveScheduler` 在输入停止约 1.2 秒后保存，连续输入时每个周期最多等待约 5 秒。`runAutosave` 捕获 `{id,path,title,content,updatedAt}`。`createSerializedRecoveryStore` 按入队顺序执行写入和删除。保存成功、放弃更改或重载时清理该标签的当前草稿。操作失败时提示用户并继续处理队列。
+- `WorkspaceController.restoreDesktop` 完成文件读取和最后一次快照扫描后，同步捕获当前编辑内容，再用 `mergeStartupTabs` 合并实时标签和磁盘会话。相同 ID 或路径优先保留实时标签。选择“稍后处理”或关闭恢复弹窗会保留快照。若同一标签开始新编辑，控制器为新稿分配独立 ID。
 
 ### 6.4 源码模式与派生分析时序
 

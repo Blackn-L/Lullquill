@@ -1,0 +1,199 @@
+import type { RecoverySnapshot } from '../bridge';
+import type { SerializedRecoveryStore } from './recovery';
+import {
+  addRecentFile,
+  buildPersistedWorkspace,
+  createTab,
+  createTabId,
+  mergeStartupTabs,
+  pathsEqual,
+  readRecentFiles,
+  readWorkspace,
+  removeRecentFile,
+  removeWorkspace,
+  writeRecentFiles,
+  writeWorkspace,
+  type PersistedTab,
+  type PersistedWorkspace,
+  type WorkspaceTab,
+} from './workspace';
+
+const PERSIST_DELAY_MS = 180;
+
+function restoreUntitled(meta: PersistedTab, saved: PersistedWorkspace, recoveryIds: Set<string>) {
+  if (recoveryIds.has(meta.id) || (meta.id !== saved.activeTabId && saved.tabs.length > 1)) {
+    return null;
+  }
+  return createTab(meta);
+}
+
+/** Owns tab identity, session restore and the metadata-only workspace manifest. */
+export class WorkspaceController {
+  readonly startup = readWorkspace();
+  tabs: WorkspaceTab[] = [];
+  recentFiles = readRecentFiles();
+  ready = false;
+  activeEpoch = 0;
+  private currentId: string | null = null;
+  private persistTimer: number | null = null;
+  private readonly undecided = new Set<string>();
+
+  constructor(private readonly recordView: () => void) {}
+
+  get activeTabId(): string | null {
+    return this.currentId;
+  }
+
+  get active(): WorkspaceTab | null {
+    return this.find(this.currentId);
+  }
+
+  find(id: string | null): WorkspaceTab | null {
+    return this.tabs.find(tab => tab.id === id) ?? null;
+  }
+
+  findByPath(path: string): WorkspaceTab | null {
+    return this.tabs.find(tab => tab.path !== null && pathsEqual(tab.path, path)) ?? null;
+  }
+
+  activate(tab: WorkspaceTab): void {
+    if (this.currentId !== tab.id) {
+      this.currentId = tab.id;
+      this.activeEpoch += 1;
+    }
+  }
+
+  add(tab: WorkspaceTab): void {
+    this.tabs.push(tab);
+    this.activate(tab);
+  }
+
+  remove(tab: WorkspaceTab): void {
+    const index = this.tabs.indexOf(tab);
+    if (index < 0) return;
+    this.tabs.splice(index, 1);
+    if (this.tabs.length === 0) {
+      this.add(createTab());
+    } else if (this.currentId === tab.id) {
+      this.activate(this.tabs[Math.min(index, this.tabs.length - 1)]);
+    }
+  }
+
+  private trackRecoveries(snapshots: RecoverySnapshot[]): void {
+    for (const snapshot of snapshots) this.undecided.add(snapshot.id);
+  }
+
+  hasPendingRecovery(id: string): boolean {
+    return this.undecided.has(id);
+  }
+
+  resolveRecovery(id: string): void {
+    this.undecided.delete(id);
+  }
+
+  /** A new local draft and a deferred crash draft must not share a storage key. */
+  claimDraft(tab: WorkspaceTab): void {
+    if (!this.undecided.has(tab.id)) return;
+    const active = this.activeTabId === tab.id;
+    tab.id = createTabId();
+    if (active) this.activate(tab);
+  }
+
+  restorePreview(snapshots: RecoverySnapshot[]): void {
+    this.trackRecoveries(snapshots);
+    const saved = this.startup;
+    if (!saved) return;
+    for (const meta of saved.tabs) {
+      if (meta.path) continue;
+      const tab = restoreUntitled(meta, saved, this.undecided);
+      if (tab) this.tabs.push(tab);
+    }
+    if (this.tabs.length) this.activate(this.find(saved.activeTabId) ?? this.tabs[0]);
+  }
+
+  async restoreDesktop(
+    recovery: SerializedRecoveryStore,
+    loadFile: (meta: PersistedTab, path: string) => Promise<WorkspaceTab>,
+    captureLive: () => void,
+  ): Promise<{ snapshots: RecoverySnapshot[]; mount: WorkspaceTab | null }> {
+    const saved = this.startup;
+    const restored: WorkspaceTab[] = [];
+    let snapshots: RecoverySnapshot[] = [];
+    try {
+      snapshots = await recovery.list();
+    } catch (error) {
+      console.warn('[Lullquill] Unable to list recovery snapshots', error);
+    }
+    if (saved) {
+      const recoveryIds = new Set(snapshots.map(snapshot => snapshot.id));
+      for (const meta of saved.tabs) {
+        if (meta.path) {
+          try {
+            restored.push(await loadFile(meta, meta.path));
+          } catch {
+            // A missing file may still have a recovery draft to offer.
+          }
+        } else {
+          const tab = restoreUntitled(meta, saved, recoveryIds);
+          if (tab) restored.push(tab);
+        }
+      }
+    }
+
+    try {
+      snapshots = await recovery.list();
+    } catch (error) {
+      console.warn('[Lullquill] Unable to refresh recovery snapshots', error);
+    }
+
+    // All I/O is finished. Capture and merge the latest editor and tab list
+    // synchronously, including edits made during the final recovery scan.
+    const mounted = this.active;
+    if (mounted && (mounted.isDirty || mounted.forceDirty)) captureLive();
+    const merge = mergeStartupTabs(restored, this.tabs, this.currentId, saved?.activeTabId ?? null);
+    if (merge.promotedPlaceholder) merge.promotedPlaceholder.ephemeral = false;
+    const liveIds = new Set(merge.liveTabs.map(tab => tab.id));
+    const pending = snapshots.filter(snapshot => !liveIds.has(snapshot.id));
+    this.trackRecoveries(pending);
+    this.tabs = merge.tabs;
+    const next = this.find(merge.activeTabId);
+    if (next) this.activate(next);
+    return { snapshots: pending, mount: next === mounted ? null : next };
+  }
+
+  persist(): void {
+    if (!this.ready) return;
+    if (this.persistTimer !== null) {
+      window.clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.recordView();
+    const [first] = this.tabs;
+    if (this.tabs.length === 1 && first.ephemeral && !first.isDirty && !first.forceDirty) {
+      removeWorkspace();
+    } else {
+      writeWorkspace(undefined, buildPersistedWorkspace(this.tabs, this.currentId));
+    }
+  }
+
+  schedulePersist(): void {
+    if (!this.ready) return;
+    if (this.persistTimer !== null) window.clearTimeout(this.persistTimer);
+    this.persistTimer = window.setTimeout(() => this.persist(), PERSIST_DELAY_MS);
+  }
+
+  recordRecentFile(path: string, title: string): void {
+    this.recentFiles = addRecentFile(this.recentFiles, { path, title });
+    writeRecentFiles(this.recentFiles);
+  }
+
+  forgetRecentFile(path: string): void {
+    this.recentFiles = removeRecentFile(this.recentFiles, path);
+    writeRecentFiles(this.recentFiles);
+  }
+
+  clearRecentFiles(): void {
+    this.recentFiles = [];
+    writeRecentFiles(this.recentFiles);
+  }
+}

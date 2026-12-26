@@ -134,6 +134,12 @@ function hookSource(): string {
 }
 
 describe('desktop packaging configs', () => {
+  it('uses the same Node.js requirement in the manifest and lockfile', () => {
+    const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+    const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+    expect(lock.packages[''].engines.node).toBe(manifest.engines.node);
+  });
+
   it('keeps the Windows base on NSIS with the existing borderless window', () => {
     expect(base.productName).toBe('Lullquill');
     expect(base.bundle.targets).toEqual(['nsis']);
@@ -383,6 +389,11 @@ describe('desktop packaging configs', () => {
     expect(active).toContain('${IfNot} ${FileExists} "$LullquillUpgradeDir\\uninstall.exe"');
     expect(active).toContain('${If} ${FileExists} "$LullquillUpgradeDir\\${MAINBINARYNAME}.exe"');
     expect(active).toContain('StrCpy $LullquillUpgradeError "$(LullquillUpgradeMissingUninstaller)"');
+
+    const missing = /LullquillUpgradeMissingUninstaller\)"\s+Goto (\w+)/.exec(active);
+    expect(missing).toBeTruthy();
+    const handler = active.slice(active.indexOf(missing?.[1] + ':'));
+    expect(handler).toMatch(/^\w+:\s+IfSilent lullquill_upgrade_fail_silent\s+Abort \$LullquillUpgradeError/);
 
     // Interactive upgrades reuse Tauri's Restart Manager prompt before touching
     // a running editor; silent installs still close it automatically.

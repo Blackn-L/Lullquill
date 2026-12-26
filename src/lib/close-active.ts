@@ -19,19 +19,12 @@ export function pickActiveTabAfterClose<T extends { id: string }>(
 export type SourceSelectionDirection = 'forward' | 'backward' | 'none';
 
 /** Live source-editor view captured before a close flow can switch tabs. */
-export interface SourceViewSnapshot {
+export interface SourceViewSnapshot extends SourceViewRange {
   tabId: string;
-  /**
-   * `normalizeMarkdown(sourceText)` at capture time: the raw Markdown draft
-   * (Setext headings, HTML, entities, comments, front matter, ...) without a
-   * TipTap parse/serialize round-trip. This is the exact text saved/drafted by
-   * source mode and what an aborted close must restore when the draft survives.
-   */
+  generation: number;
+  editRevision: number;
+  /** Exact textarea value. Selection offsets refer to this string, including blank lines. */
   rawText: string;
-  selectionStart: number;
-  selectionEnd: number;
-  selectionDirection: SourceSelectionDirection;
-  scrollTop: number;
 }
 
 export interface SourceViewRange {
@@ -48,7 +41,7 @@ export interface SourceViewRange {
  * old draft must never be written back out of range.
  */
 export function normalizeSourceViewRange(
-  snapshot: Pick<SourceViewSnapshot, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'scrollTop'>,
+  snapshot: SourceViewRange,
   textLength: number,
 ): SourceViewRange {
   const length = Number.isFinite(textLength) ? Math.max(0, Math.trunc(textLength)) : 0;

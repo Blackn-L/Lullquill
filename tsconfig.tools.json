@@ -1,14 +1,9 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["node"],
-    "noEmit": true,
-    "strict": false,
-    "noImplicitAny": false,
-    "strictNullChecks": false,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "strict": true
   },
-  "include": ["scripts/**/*.ts", "scripts/**/*.d.ts", "packaging/scripts/**/*.ts"]
+  "include": ["scripts/**/*.ts", "packaging/scripts/**/*.ts"],
+  "exclude": ["scripts/screenshots"]
 }

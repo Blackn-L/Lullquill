@@ -15,7 +15,7 @@ if (!match) {
 }
 
 const version = match[1];
-const read = (relative) => readFileSync(path.join(root, relative), 'utf8');
+const read = (relative: string) => readFileSync(path.join(root, relative), 'utf8');
 
 const packageVersion = JSON.parse(read('package.json')).version;
 const tauriVersion = JSON.parse(read('src-tauri/tauri.conf.json')).version;

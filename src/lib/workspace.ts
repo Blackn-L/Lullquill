@@ -41,6 +41,8 @@ export interface WorkspaceTab {
   scrollTop: number;
   /** Invalidates async work captured for an older incarnation of this tab. */
   generation: number;
+  /** Counts live edits across editor remounts. Never written to the manifest. */
+  editRevision: number;
   /** Auto-created welcome placeholder that may be reused by a startup file/recovery. */
   ephemeral: boolean;
   /** Last disk state for which an automatic dirty-conflict dialog was shown. */
@@ -128,6 +130,7 @@ export function createTab(init: TabInit = {}): WorkspaceTab {
     selection: init.selection ?? null,
     scrollTop: Number.isFinite(init.scrollTop) ? Math.max(0, init.scrollTop as number) : 0,
     generation: init.generation ?? 1,
+    editRevision: 0,
     ephemeral: init.ephemeral ?? false,
     lastConflictKey: init.lastConflictKey ?? null,
   };

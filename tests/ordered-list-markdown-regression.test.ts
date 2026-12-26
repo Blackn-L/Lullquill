@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Editor, type JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { createEditorExtensions, settleTrailingNode } from '../src/editor/extensions';
+import { LullquillOrderedListMarkdown } from '../src/editor/ordered-list-markdown';
 import { normalizeMarkdown } from '../src/lib/markdown';
 import { RevisionTracker } from '../src/lib/revision';
 import { placeCaretInParagraph, pressEnter, typeText } from './helpers/tiptap-input';
@@ -103,6 +104,21 @@ function expectCleanRoundTrip(editor: Editor): Editor {
 }
 
 describe('N1/N4/N5: ordinary ordered-list inputs keep TipTap stock tokenizer behavior', () => {
+  it('avoids splitting the remaining document at each block boundary', () => {
+    const { tokenize } = LullquillOrderedListMarkdown.config.markdownTokenizer!;
+    const lexer = { inlineTokens: () => [], blockTokens: () => [] };
+    const tail = '\n\nOrdinary paragraph.'.repeat(4000);
+    const blocks = ['Paragraph', '1. item', 'i. one\nj. two'].map(prefix => prefix + tail);
+    // Count whole-suffix splits directly so slower CI machines use the same budget.
+    const split = vi.spyOn(String.prototype, 'split');
+    try {
+      for (const block of blocks) tokenize(block, [], lexer);
+      expect(split.mock.contexts.some(input => blocks.includes(String(input)))).toBe(false);
+    } finally {
+      split.mockRestore();
+    }
+  });
+
   it('keeps 4/5/8-space nested ordered lists, blockquote parents and alpha/Roman children identical to stock', () => {
     const nestedSources = [
       '1. parent\n    1. one\n    2. two\n    3. three\n2. next\n',
@@ -192,6 +208,29 @@ describe('N1/N4/N5: ordinary ordered-list inputs keep TipTap stock tokenizer beh
 });
 
 describe('N2: generated alpha tails keep their type without hijacking genuine Roman lists', () => {
+  it.each([
+    ['i', 'ii'],
+    ['I', 'II'],
+    ['x', 'xi'],
+  ])('continues a standalone %s. as a Roman list', (first, next) => {
+    const input = first + '. one\n';
+    const editor = make(input);
+    expect(docTree(editor)).toEqual(docTree(make(input, true)));
+    placeCaretInParagraph(editor, 'one', 3);
+    pressEnter(editor);
+    typeText(editor, 'two');
+    expect(md(editor)).toBe(input + next + '. two\n');
+    expectCleanRoundTrip(editor);
+  });
+
+  it('keeps the Roman prefix when a middle item becomes a task', () => {
+    const editor = make('i. first\nii. second\niii. third\n');
+    placeCaretInParagraph(editor, 'second', 0);
+    typeText(editor, '[ ] ');
+    expect(editor.state.doc.firstChild?.attrs).toMatchObject({ start: 1, type: 'i' });
+    expectCleanRoundTrip(editor);
+  });
+
   it('keeps the alpha type and continues correctly when the first item of an unambiguous alpha list is converted', () => {
     const cases: Array<{ source: string; marker: string; tailStart: number; tailType: 'a' | 'A'; second: string; third: string }> = [
       { source: 'b. first\nc. second\n', marker: '[ ] ', tailStart: 3, tailType: 'a', second: 'c. second', third: 'd. third' },

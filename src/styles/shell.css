@@ -891,6 +891,11 @@
     gap: 4px;
     padding: 0 5px;
   }
+
+  /* Leave room for the longer return label and the full word count. */
+  .source-toggle[aria-pressed='true'] .source-toggle__icon {
+    display: none;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
