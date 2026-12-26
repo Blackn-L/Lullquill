@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PLATFORM, formatShortcut } from '@/lib/platform';
 import { formatRecoveryPreview } from '@/lib/recovery-preview';
-import { isExternalOpenableUrl, normalizeImageSrc, normalizeLinkHref } from '@/lib/url';
+import { isDocumentLink, isExternalOpenableUrl, normalizeImageSrc, normalizeLinkHref } from '@/lib/url';
 import type { ModalApi, ModalHost } from './modal';
 import { SHORTCUT_GROUPS } from './menus';
 
@@ -251,7 +251,7 @@ function LinkDialog({
           </form>
         </div>
         <DialogFooter>
-          {options.editing && isExternalOpenableUrl(options.initialHref) && (
+          {options.editing && (isExternalOpenableUrl(options.initialHref) || isDocumentLink(options.initialHref)) && (
             <Button
               type="button"
               variant="outline"
@@ -562,7 +562,7 @@ function AboutDialog({ api }: { api: ModalApi }) {
               <BrandMark size={64} idPrefix="lq-about" />
             </div>
             <div className="about-name">
-              Lullquill <span className="about-version">v0.1.4</span>
+              Lullquill <span className="about-version">v0.15.0</span>
             </div>
             <p className="about-tagline">一款用 Rust 打造的轻量、所见即所得 Markdown 编辑器。</p>
             <p className="about-sub">
@@ -619,7 +619,7 @@ export function openAboutDialog(host: ModalHost): void {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Workspace dialogs: recovery draft / external conflict / recent files       */
+/* Workspace dialogs: recovery draft / external conflict                      */
 /* -------------------------------------------------------------------------- */
 
 function formatLocalTime(timestamp: number): string {
@@ -639,11 +639,6 @@ function formatLocalTime(timestamp: number): string {
   } catch {
     return date.toISOString().slice(0, 16).replace('T', ' ');
   }
-}
-
-function safeIsoTime(timestamp: number): string | undefined {
-  const date = new Date(timestamp);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
 export type RecoveryChoice = 'restore' | 'discard' | 'dismiss';
@@ -760,6 +755,14 @@ export interface FileConflictDialogOptions {
   path: string;
   /** Whether the conflicting disk file still exists. */
   exists: boolean;
+  current?: string;
+  fingerprint?: string | null;
+  size?: number | null;
+}
+
+interface DiskPreview {
+  content: string;
+  Preview: typeof import('./version-preview').VersionPreview;
 }
 
 function FileConflictDialog({
@@ -772,6 +775,38 @@ function FileConflictDialog({
   finish: (choice: ConflictChoice) => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const [preview, setPreview] = useState<DiskPreview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  async function togglePreview() {
+    if (loading) return;
+    if (preview) {
+      setPreview(null);
+      return;
+    }
+    if ((options.size ?? 0) > 2 * 1024 * 1024) {
+      setError('磁盘文件超过 2 MiB，无法预览差异。');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const [file, { VersionPreview }] = await Promise.all([
+        desktop.readMarkdownFile(options.path),
+        import('./version-preview'),
+      ]);
+      if (options.fingerprint && file.fingerprint !== options.fingerprint) {
+        setError('磁盘文件再次发生变化，请取消后重新检查。');
+        return;
+      }
+      setPreview({ content: file.content, Preview: VersionPreview });
+    } catch {
+      setError('暂时无法读取磁盘版本，请检查文件后重试。');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   return (
     <Dialog
@@ -783,8 +818,8 @@ function FileConflictDialog({
       }}
     >
       <DialogContent
-        className="modal-card modal--conflict"
-        style={modalStyle(490)}
+        className={preview ? 'modal-card modal--conflict modal--comparing' : 'modal-card modal--conflict'}
+        style={modalStyle(preview ? 740 : 490)}
         closeLabel="关闭对话框"
         onCloseAutoFocus={api.handleCloseAutoFocus}
         onOpenAutoFocus={event => {
@@ -797,11 +832,28 @@ function FileConflictDialog({
         </DialogHeader>
         <div className="modal-body">
           <DialogDescription id="conflict-description" className="modal-text">
-            {options.exists
+            {preview ? '重新载入将替换当前未保存的内容。' : options.exists
               ? `“${options.title}”在磁盘上的内容已被其他程序修改，而当前标签页还有未保存的本地修改。请选择如何处理，Lullquill 不会在未经确认的情况下覆盖任一版本。`
               : `“${options.title}”对应的磁盘文件已被删除或移动。你的本地修改仍然保留，可以重新创建原文件，或另存到其他位置。`}
           </DialogDescription>
-          <div className="conflict-path">{options.path}</div>
+          <div className="conflict-path" title={options.path}>{options.path}</div>
+          {options.exists && options.current !== undefined && (
+            <div style={{ marginTop: 12 }}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-action="compare"
+                aria-expanded={Boolean(preview)}
+                aria-disabled={loading}
+                onClick={togglePreview}
+              >
+                {loading ? '正在读取…' : preview ? '收起预览' : '查看差异'}
+              </Button>
+              {error && <p className="modal-text" role="alert">{error}</p>}
+              {preview && <preview.Preview before={preview.content} current={options.current} label="磁盘版本" />}
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button
@@ -881,125 +933,4 @@ export function confirmFileConflict(
       onDismiss: () => finish('cancel'),
     });
   });
-}
-
-export interface RecentDialogEntry {
-  path: string;
-  title: string;
-  openedAt: number;
-}
-
-export interface RecentDialogOptions {
-  entries: RecentDialogEntry[];
-  onOpen: (entry: RecentDialogEntry) => void;
-  onClear: () => void;
-}
-
-function RecentFilesDialog({
-  options,
-  api,
-}: {
-  options: RecentDialogOptions;
-  api: ModalApi;
-}) {
-  const [entries, setEntries] = useState<RecentDialogEntry[]>(options.entries);
-  const closeRef = useRef<HTMLButtonElement>(null);
-
-  const handleOpen = (entry: RecentDialogEntry) => {
-    api.close();
-    options.onOpen(entry);
-  };
-
-  const handleClear = () => {
-    setEntries([]);
-    options.onClear();
-  };
-
-  return (
-    <Dialog
-      open
-      onOpenChange={open => {
-        if (!open) {
-          api.dismiss();
-        }
-      }}
-    >
-      <DialogContent
-        className="modal-card modal--recent"
-        style={modalStyle(560)}
-        closeLabel="关闭对话框"
-        onCloseAutoFocus={api.handleCloseAutoFocus}
-        onOpenAutoFocus={event => {
-          event.preventDefault();
-          const first = document.querySelector<HTMLButtonElement>('.recent-item');
-          (first ?? closeRef.current)?.focus({ preventScroll: true });
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>最近文件</DialogTitle>
-        </DialogHeader>
-        <div className="modal-body">
-          <DialogDescription className="sr-only">
-            最近在 Lullquill 中打开或保存过的本地 Markdown 文件，仅保存在这台设备上。
-          </DialogDescription>
-          {entries.length === 0 ? (
-            <div className="recent-empty" role="status">
-              <p className="recent-empty__title">暂无最近文件</p>
-              <p className="recent-empty__hint">打开或保存 Markdown 文件后，会出现在这里。</p>
-            </div>
-          ) : (
-            <ul className="recent-list" aria-label="最近打开的文件">
-              {entries.map(entry => (
-                <li key={entry.path}>
-                  <button
-                    type="button"
-                    className="recent-item"
-                    data-recent-path={entry.path}
-                    title={entry.path}
-                    onClick={() => handleOpen(entry)}
-                  >
-                    <span className="recent-item__text">
-                      <span className="recent-item__title">{entry.title}</span>
-                      <span className="recent-item__path">{entry.path}</span>
-                    </span>
-                    <time className="recent-item__time" dateTime={safeIsoTime(entry.openedAt)}>
-                      {formatLocalTime(entry.openedAt)}
-                    </time>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            className="btn recent-clear"
-            data-action="clear-recent"
-            disabled={entries.length === 0}
-            onClick={handleClear}
-          >
-            清空列表
-          </Button>
-          <span className="modal-footer__spacer" aria-hidden="true" />
-          <Button
-            ref={closeRef}
-            type="button"
-            variant="default"
-            className="btn btn--primary"
-            data-action="close"
-            onClick={() => api.close()}
-          >
-            关闭
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** Open the local recent-files picker. Clearing keeps the dialog open on its empty state. */
-export function openRecentDialog(host: ModalHost, options: RecentDialogOptions): void {
-  host.present(api => <RecentFilesDialog options={options} api={api} />);
 }

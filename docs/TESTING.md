@@ -95,6 +95,17 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `tests/about-github.test.ts`：关于页 GitHub 仓库链接常量与 `package.json` homepage 一致、安全 `rel`/可访问名称/Star 文案、仅桌面经 `openExternal` 且无 `window.open`/新窗口回退、≥40px 语义令牌目标与 `focus-visible` 轮廓。
 - `tests/theme.test.ts`、`tests/accessibility.test.ts`、`tests/bundle-budget.test.ts`、`tests/bridge-contract.test.ts` 的 v0.1.3 扩展：三主题 `--lq-shadow-tab` 令牌值；静止活动标签只带外阴影无 accent 内阴影、焦点为画布隔层 + 实色焦点环、视口 3px 出血与 38px 栏高；`folder-menu.tsx` 保持在懒加载模块清单；`list_folder_markdown_files` 参数/结果与拒绝错误透传。
 
+### 导出与写作交互
+
+- `tests/card-*.test.ts` 覆盖图文内容转换、中英文换行、手动和自动分页、长图上限、封面与逐页编码。首屏依赖测试检查按需加载。
+- `node scripts/e2e-check.ts card-output` 检查菜单开关、排版和源码选区、图片回退、翻页、保存取消后重试、返回文稿时的焦点与选区。浏览器解码后逐像素对比预览与第一张 PNG，并检查 JPEG 尺寸。
+- `card_export.rs` 测试格式校验、保留文件名、重复导出和失败清理。桌面验收时在同一目录连续导出两批，确认生成不同文件夹、页码顺序正确，再取消单页保存并核对源文稿。
+
+- `tests/export-render.test.ts` 覆盖双模式内容提取、选区、代码高亮、表格、任务列表、图片及链接过滤、HTML 转义和剪贴板双格式。
+- `tests/pdf-dialog.test.ts` 覆盖纸张、方向、边距、主题、内容开关、取消和平台提示。
+- `tests/focus-mode.test.ts` 覆盖专注布局切换、退出按钮、选区、滚动及标签切换。
+- `tests/folder.test.ts` 和 `tests/images.test.ts` 还覆盖文件名筛选、路径去重、混合拖放和交互阻断。
+
 ### 编辑器与工作区回归
 
 - `tests/editor-clean-baseline.test.ts`（7 项）：真实 TipTap 与 TrailingNode 下，末尾为非段落块的文档加载时先稳定尾随空段落且不产生更新事务，聚焦与仅选区事务保持干净；以段落结尾的文档不受影响。真实键入立即变脏，撤销回到加载基线且不会撤销规范化，真实 Enter 仍保持脏；保存后以已编辑内容重建基线，后续编辑再变脏并可撤销回已保存状态。解析基线与源码模式重挂载都和实际编辑器对齐，尾随段落稳定处理幂等且不掩盖对前文块的真实修改。
@@ -113,7 +124,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 
 ## 5. Rust 单元测试
 
-下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
+`printing.rs` 测试覆盖非法纸张、目标文件冲突和不完整 PDF 的写入保护。`assets.rs` 验证相对图片、目录越界、链接和格式伪装。下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
 
 | 模块 | 数量 | 覆盖点 |
 | --- | --- | --- |
@@ -145,6 +156,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 node scripts/e2e-check.ts session-race-
 node scripts/e2e-check.ts desktop-close
 node scripts/e2e-check.ts folder-menu
+node scripts/e2e-check.ts focus-mode
+node scripts/e2e-check.ts document-drop
+node scripts/e2e-check.ts document-output
 ```
 
 | 入口或场景 | 检查重点 |
@@ -155,7 +169,10 @@ node scripts/e2e-check.ts folder-menu
 | `desktop-startup.ts`、`desktop-save.ts`、`desktop-tabs.ts` | 启动合并、空会话、另存为冲突、覆盖与重建、取消模态、标签切换和溢出 |
 | `desktop-close*.ts` | 后台脏标签、保存失败、取消与原生拒绝关闭，核对磁盘、快照、活动标签、源码选区和滚动位置 |
 | `desktop-editor.ts`、`welcome-recovery.ts`、`tab-mouse.ts` | 尾随段落基线、任务转换、冷启动与欢迎占位、内嵌图片预览、中键和滚轮 |
-| `folder-*.ts`、`workspace.ts` | 同目录菜单、键盘焦点、过期读取、最近文件、自动恢复和连续输入的最大保存间隔 |
+| `folder-*.ts`、`workspace.ts` | 同目录文件名搜索、组合输入、键盘焦点、过期读取、最近文件、自动恢复和连续输入的最大保存间隔 |
+| `focus-mode.ts` | 两种模式下的切换、选区和滚动、大纲偏好、查找栏的 Esc 优先级与窄屏退出 |
+| `document-drop.ts` | 模拟原生多文件和混合拖放，检查标签复用、未保存草稿与慢读期间的输入 |
+| `document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 选项与取消、打印媒体、浏览器 PDF 生成和草稿保护 |
 | `find-*.ts`、`image-manager.ts` | 富文本和源码查找替换、撤销、换行定位、命中对比度、图片管理 |
 | 布局、菜单、快捷键、输入规则、主题与无障碍模块 | 编辑、粘贴、菜单和对话框、窄屏重排、颜色对比、键盘焦点、滚动及大纲动画 |
 
@@ -185,6 +202,13 @@ node scripts/e2e-check.ts folder-menu
 - 2026-12-26 的 v0.1.4 本地未签名安装包完成静默安装旧版、运行中从 0.1.3 升级、同版本重装和卸载。检查过快捷方式、Markdown 打开方式、默认应用保留、首次启动、Microsoft Pinyin 输入和用户数据恢复。
 - 当时的 release 安装包 SHA-256 为 `87B582AFE5EEE65E032F6FA2B0CBE1D0883C95E89EA1408DE582747868B363F7`。正式下载文件以对应版本的 `SHA256SUMS.txt` 为准。
 - 尚待实机复核的场景包括交互安装向导、Restart Manager 关闭确认、缺失或损坏的卸载程序、其他输入法和物理 macOS / Linux 设备。
+
+#### 导出与写作功能实机复核
+
+1. 冷启动后首次导出含中文、图片、代码和跨页表格的文档，再连续导出。用 PDF 阅读器核对纸张方向、四边留白、正文选择与复制、表格首尾和页码。Mac 同时检查系统页眉开关。
+2. 验证取消选择文件、打印面板取消、覆盖确认和只读目标。核对原文、已有导出文件及未保存状态。Windows 和 Linux 需分别检查 WebView2、WebKitGTK 实际生成的 PDF。
+3. 断网打开导出的 HTML，确认相对路径图片可见，远程图片显示替代文字。向富文本和纯文本应用分别粘贴选区与全文。
+4. 从文件管理器拖入多篇文档和图片。用系统中文输入法搜索文件名，确认选词时不会打开文件。切换专注布局并检查窗口控件与退出焦点。
 
 #### 候选版本检查
 

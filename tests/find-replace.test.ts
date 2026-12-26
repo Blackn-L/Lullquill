@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import { createEditorExtensions } from '../src/editor/extensions';
+import { expandAllReplacements, expandReplacement, type RegexResult } from '../src/editor/find-regex';
 import {
   clearSearchHighlights,
   findLiteralMatches,
@@ -1817,6 +1818,74 @@ function selectedText(textarea: HTMLTextAreaElement): string {
 // Keyboard isolation from editor shortcuts
 // ---------------------------------------------------------------------------
 
+describe('regex replacement safety and preview', () => {
+  it('expands numbered, named, optional and full captures only in regex mode', () => {
+    const literal = { from: 0, to: 3 };
+    const hit = { ...literal, captures: ['A12', 'A', '12', undefined], groups: { id: '12' } };
+    const template = '$2:$1:$3:$<id>:$$:$&:$0:$9:$<constructor>';
+    expect(expandReplacement(literal, template)).toBe(template);
+    expect(expandReplacement(hit, template)).toBe('12:A::12:$:A12:A12:$9:$<constructor>');
+    expect(expandReplacement(hit, '$12')).toBe('A2');
+    expect(expandReplacement(hit, '')).toBe('');
+  });
+
+  it('rejects excessive expansion before applying any part of a batch', () => {
+    const hit = { from: 0, to: 1, captures: ['a', 'x'.repeat(1001)] };
+    expect(expandReplacement(hit, '$1'.repeat(2000))).toBeNull();
+    expect(expandAllReplacements([hit, hit], '$1'.repeat(1000))).toBeNull();
+  });
+
+  it('discards superseded worker results and uses the current preview for one undoable source edit', async () => {
+    const workers: TestWorker[] = [];
+    class TestWorker {
+      onmessage!: (event: { data: RegexResult }) => void;
+      terminate = vi.fn();
+      postMessage(): void { workers.push(this); }
+    }
+    vi.stubGlobal('Worker', TestWorker);
+    try {
+      const textarea = makeTextarea('A1 A2');
+      const controller = track(new FindReplaceController({
+        getMode: () => 'source',
+        getEditor: () => null,
+        getSourceTextarea: () => textarea,
+      }));
+      controller.open('replace');
+      const query = byId<HTMLInputElement>('find-query');
+      const replacement = byId<HTMLInputElement>('replace-query');
+      const feedback = byId('find-feedback');
+      typeInto(query, 'A');
+      typeInto(replacement, '$1');
+      expect(feedback.textContent).toContain('A→$1');
+      press(query, 'r', { altKey: true });
+      await vi.waitFor(() => expect(workers).toHaveLength(1));
+      typeInto(query, 'A(\\d)');
+      expect(workers[0].terminate).toHaveBeenCalledOnce();
+      workers[0].onmessage({ data: { error: '过期结果' } });
+      expect(byId('find-count').dataset.state).toBe('pending');
+      expect(controller.replaceAll()).toBe(0);
+      expect(fakeExecCalls).toHaveLength(0);
+      await vi.waitFor(() => expect(workers).toHaveLength(2));
+      workers[1].onmessage({ data: { matches: [
+        { from: 0, to: 2, captures: ['A1', '1'] },
+        { from: 3, to: 5, captures: ['A2', '2'] },
+      ] } });
+      expect(feedback.textContent).toContain('A1→1');
+      press(query, 'Enter');
+      typeInto(replacement, '<img>$1');
+      expect(feedback.textContent).toContain('A2→<img>2');
+      expect(feedback.querySelector('img')).toBeNull();
+      expect(controller.replaceAll()).toBe(2);
+      expect(textarea.value).toBe('<img>1 <img>2');
+      expect(fakeExecCalls).toHaveLength(1);
+      controller.close();
+      expect(feedback.hidden).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('FindReplaceController keyboard isolation', () => {
   it('stops editor formatting chords while typing in the bar, keeps native defaults and lets app-level shortcuts through', () => {
     const editor = mountEditor('hello world');
@@ -1924,6 +1993,10 @@ describe('FindReplaceController keyboard isolation', () => {
       expect(outline.defaultPrevented).toBe(false);
       expect(captured).toEqual(['l']);
       captured.length = 0;
+      const focusMode = press(query, 'f', { ctrlKey: true, shiftKey: true, code: 'KeyF' });
+      expect(focusMode.defaultPrevented).toBe(false);
+      expect(captured).toEqual(['f']);
+      captured.length = 0;
       const plainL = press(query, 'l', { ctrlKey: true, code: 'KeyL' });
       expect(plainL.defaultPrevented).toBe(true);
       expect(captured).toEqual([]);
@@ -1934,16 +2007,21 @@ describe('FindReplaceController keyboard isolation', () => {
       expect(captured).toEqual(['tab', 'tab']);
       captured.length = 0;
 
+      for (const key of ['o', 't']) {
+        press(query, key, { ctrlKey: true, shiftKey: true });
+        press(query, key, { metaKey: true, shiftKey: true, code: 'Key' + key.toUpperCase() });
+        expect(captured).toEqual([key, key]);
+        captured.length = 0;
+      }
+
       // Shifted variants that are NOT app-level are blocked, cancelled and
       // never reach the app handler (Ctrl+Shift+Q would otherwise toggle a
       // blockquote in the rich editor and steal focus).
       for (const [key, code] of [
         ['q', 'KeyQ'],
         ['w', 'KeyW'],
-        ['o', 'KeyO'],
         ['n', 'KeyN'],
         ['p', 'KeyP'],
-        ['f', 'KeyF'],
         ['h', 'KeyH'],
       ] as const) {
         const shifted = press(query, key, { ctrlKey: true, shiftKey: true, code });

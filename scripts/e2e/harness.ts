@@ -121,7 +121,8 @@ export const insert = (text: string) => page.keyboard.insertText(text);
 
 export async function resetFreshWelcome() {
   await page.goto(url, { waitUntil: 'networkidle' });
-  await page.waitForSelector('.tiptap');
+  // The preceding test may have left a source-mode session to restore.
+  await page.waitForSelector('.tiptap', { state: 'attached' });
   await page.evaluate(keys => {
     localStorage.removeItem('lullquill.outline.open');
     for (const key of keys) localStorage.removeItem(key);

@@ -534,29 +534,36 @@ pub(crate) fn write_markdown_to_absolute(absolute: &Path, content: &str) -> Resu
     // 先关闭临时文件句柄：Windows 不允许重命名仍处于打开状态的文件。
     drop(temp_file);
 
+    let previous = crate::versions::capture(absolute, &write_target, content);
     if let Err(err) = fs::rename(&temp_path, &write_target) {
         let _ = fs::remove_file(&temp_path);
         return Err(map_write_error(absolute, &err));
     }
 
     sync_parent_directory(parent);
+    crate::versions::record(previous);
     Ok(())
 }
 
 /// 首次保存和重新创建必须一直到发布时仍然没有目标。其他进程抢先创建时返回 false。
 pub(crate) fn create_markdown_if_absent(absolute: &Path, content: &str) -> Result<bool, String> {
     let target = resolve_write_target(absolute)?;
+    create_bytes_if_absent(&target, content.as_bytes())
+}
+
+/// 原子发布新文件，目标路径已由调用方检查，发布时遇到其他写入则保留已有文件。
+pub(crate) fn create_bytes_if_absent(target: &Path, bytes: &[u8]) -> Result<bool, String> {
     let parent = target
         .parent()
-        .ok_or_else(|| format!("保存文件“{}”失败：无法确定目标文件夹。", absolute.display()))?;
-    let temp = create_synced_temp_file(parent, content.as_bytes())
-        .map_err(|err| map_write_error(absolute, &err))?;
-    let result = match crate::noreplace::rename_noreplace(&temp, &target) {
+        .ok_or_else(|| format!("保存文件“{}”失败：无法确定目标文件夹。", target.display()))?;
+    let temp =
+        create_synced_temp_file(parent, bytes).map_err(|err| map_write_error(target, &err))?;
+    let result = match crate::noreplace::rename_noreplace(&temp, target) {
         Ok(()) => {
             sync_parent_directory(parent);
             return Ok(true);
         }
-        Err(err) if err.kind() == io::ErrorKind::Unsupported => fs::hard_link(&temp, &target),
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => fs::hard_link(&temp, target),
         Err(err) => Err(err),
     };
     let _ = fs::remove_file(&temp);
@@ -566,7 +573,7 @@ pub(crate) fn create_markdown_if_absent(absolute: &Path, content: &str) -> Resul
             Ok(true)
         }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(err) => Err(map_write_error(absolute, &err)),
+        Err(err) => Err(map_write_error(target, &err)),
     }
 }
 

@@ -4,7 +4,7 @@ import {
 } from './harness.ts';
 import { findUi } from './find-ui.ts';
 
-await section('find-replace-table-toolbar', async () => {
+await section('find-replace-table-tools', async () => {
   await page.setViewportSize({ width: 840, height: 600 });
   await resetClean();
   await page.evaluate(() => {
@@ -13,31 +13,69 @@ await section('find-replace-table-toolbar', async () => {
     editor.commands.setContent(table, { contentType: 'markdown' });
   });
   await page.locator('.tiptap th').first().click();
-  const toolbar = page.locator('#table-toolbar');
-  await toolbar.waitFor({ state: 'visible' });
-  const initialTop = await toolbar.evaluate(el => el.getBoundingClientRect().top);
+  const trigger = page.locator('#table-tools-trigger');
+  const menu = page.locator('#table-tools-menu');
+  await trigger.waitFor({ state: 'visible' });
+  const initialTop = await trigger.evaluate(el => el.getBoundingClientRect().top);
 
+  await press('Shift+F10');
+  await menu.waitFor({ state: 'visible' });
   await press('Control+h');
   await page.locator('#find-query').fill('header');
   await page.locator('#replace-query').fill('updated');
   await sleep(200);
+  check(await menu.isHidden() && await page.locator('#replace-query:focus').count() === 1, 'opening replace dismisses the menu and accepts keyboard input');
+  await trigger.click();
+  await menu.waitFor({ state: 'visible' });
   const target = await page.evaluate(() => {
     const { rect } = window.__lqTest;
     const button = rect('[data-find-action="replace-one"]');
     const x = button.l + button.w / 2;
     const y = button.t + button.h / 2;
     const hit = document.elementFromPoint(x, y)?.closest('button');
-    return { x, y, action: hit?.dataset.findAction, top: rect('#table-toolbar').t, bar: rect('#find-bar').b };
+    return {
+      x, y, action: hit?.dataset.findAction, trigger: rect('#table-tools-trigger'), menu: rect('#table-tools-menu'),
+      bar: rect('#find-bar'), pane: rect('#editor-pane'),
+    };
   });
-  check(target.top >= target.bar, 'table tools stay below the docked find bar', JSON.stringify(target));
+  check(target.trigger.t >= target.bar.b && target.menu.t >= target.bar.b && target.menu.b <= target.pane.b,
+    'table button and menu stay inside the pane below the docked find bar', JSON.stringify(target));
   eq(target.action, 'replace-one', 'a click on Replace reaches the intended button');
   await page.mouse.click(target.x, target.y);
   await sleep(140);
+  eq(await menu.isHidden(), true, 'clicking Replace dismisses the table menu');
   eq(await page.locator('.tiptap tr').count(), 25, 'replacing a heading preserves every table row');
   eq(await page.locator('.tiptap th').first().textContent(), 'updated', 'Replace edits the first cell');
+  eq(await page.evaluate(() => window.__lqTest.active.id), 'replace-query', 'the replacement field keeps focus after the click');
   await press('Escape');
   await sleep(120);
-  eq(await toolbar.evaluate(el => el.getBoundingClientRect().top), initialTop, 'closing find restores the table toolbar position');
+  eq(await trigger.evaluate(el => el.getBoundingClientRect().top), initialTop, 'closing find restores the table button position');
+});
+
+await section('find-replace-rich-scroll', async () => {
+  await page.setViewportSize({ width: 760, height: 600 });
+  await resetClean();
+  await page.evaluate(() => {
+    const { editor } = window.__lqTest;
+    const text = '沿岸向南。\n\n'.repeat(60);
+    editor.commands.setContent(text + '远处的灯塔。\n\n灯塔旁的港口。\n\n' + text, { contentType: 'markdown' });
+    editor.commands.setTextSelection(1);
+  });
+  await press('ControlOrMeta+f');
+  await page.locator('#find-query').fill('灯塔');
+  const hit = page.locator('.find-match--active');
+  const position = await hit.evaluate(el => {
+    const pane = window.__lqTest.element('#editor-pane');
+    return {
+      top: el.getBoundingClientRect().top - pane.getBoundingClientRect().top,
+      height: pane.clientHeight,
+      scroll: pane.scrollTop,
+    };
+  });
+  check(Math.abs(position.top - position.height * 0.3) <= 2, 'a distant rich match leaves context above and below', JSON.stringify(position));
+  await press('Enter');
+  eq(await page.locator('#editor-pane').evaluate(pane => pane.scrollTop), position.scroll, 'a nearby visible rich match keeps its position');
+  await press('Escape');
 });
 
 await section('find-replace-source-soft-wrap-scroll', async () => {

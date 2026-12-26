@@ -89,9 +89,9 @@
   min-width: 108px;
   max-width: 208px;
   height: 30px;
-  /* Right padding reserves the trailing zone covered by the sibling close
-     button (24px wide, 3px inset => 27px, plus a 4px text gap). */
-  padding: 0 31px 0 12px;
+  /* Reserve both the dirty marker and the sibling close button so the
+     filename, neighbouring tabs and new-tab target stay put on first edit. */
+  padding: 0 31px 0 22px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -158,12 +158,20 @@
   font-weight: 500;
 }
 
+.tab-folder {
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--lq-text-muted);
+  font-size: 11.5px;
+}
+
 .tab-dirty {
   display: none;
-  flex: 0 0 auto;
+  position: absolute;
+  left: 10px;
   width: 6px;
   height: 6px;
-  margin-right: 1px;
   border-radius: 50%;
   background: var(--lq-attention);
 }
@@ -340,17 +348,23 @@
   text-overflow: ellipsis;
 }
 
-/* Menu internals. The Radix content/item wrappers own sizing and active/focus
-   fills through Tailwind utilities in folder-menu.tsx (utilities layer wins
-   over legacy); these rules only style the plain children we render. */
+/* Keep the folder and search field in view as the file list scrolls. */
 .folder-menu {
+  display: flex;
+  flex-direction: column;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--lq-scrollbar-thumb) transparent;
+}
+
+.folder-menu__results {
+  min-height: 32px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .folder-menu__header {
   display: flex;
+  flex: none;
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
@@ -414,6 +428,46 @@
   line-height: 1.5;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.folder-menu__search {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  margin: 2px 5px 5px;
+}
+
+.folder-menu__search > svg {
+  position: absolute;
+  left: 9px;
+  color: var(--lq-text-muted);
+  pointer-events: none;
+}
+
+.folder-menu__input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0 8px 0 30px;
+  border: 1px solid var(--lq-input-border);
+  border-radius: var(--lq-radius-sm);
+  background: var(--lq-input-bg);
+  color: var(--lq-text);
+  font-family: var(--lq-font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.folder-menu__input::placeholder {
+  color: var(--lq-input-placeholder);
+}
+
+.folder-menu__input:focus {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: -1px;
 }
 
 .folder-menu__file-icon {
@@ -774,6 +828,10 @@
     height: 30px;
     min-width: 34px;
     padding: 0 10px;
+  }
+
+  .folder-menu__input {
+    height: 36px;
   }
 
   .recent-item {

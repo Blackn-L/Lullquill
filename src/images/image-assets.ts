@@ -1,6 +1,9 @@
 import type { Editor } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { Transform } from '@tiptap/pm/transform';
 import type { ImageAsset } from './image-bridge';
 import { detectPlatform } from '../lib/platform';
+import { preservedBlockAt } from '../lib/markdown';
 
 /* -------------------------------------------------------------------------- */
 /* Constants and basic file facts                                             */
@@ -400,6 +403,7 @@ function escapeHtmlAttribute(value: string, quote: '"' | "'" | ''): string {
 }
 
 function unescapeMarkdownDestination(raw: string): string {
+  if (!raw.includes('\\')) return raw;
   let result = '';
   for (let i = 0; i < raw.length; i += 1) {
     const char = raw[i];
@@ -1432,6 +1436,22 @@ function parseHtmlImageTag(markdown: string, start: number): { token: ImageToken
   };
 }
 
+/** End of the optional destination or reference immediately following a label. */
+export function markdownLinkTargetEnd(markdown: string, start: number): number {
+  if (markdown.startsWith('()', start)) return start + 2;
+  if (markdown[start] === '(') return parseInlineDestination(markdown, start)?.end ?? start;
+  if (markdown[start] === '[') return parseBracketLabel(markdown, start)?.end ?? start;
+  return start;
+}
+
+/** Map a selected image to its syntax without scanning the rest of the file. */
+export function markdownImageEnd(markdown: string, start: number): number {
+  if (markdown[start] === '<') return parseHtmlImageTag(markdown, start)?.end ?? start;
+  if (!markdown.startsWith('![', start)) return start;
+  const label = parseBracketLabel(markdown, start + 1);
+  return label ? markdownLinkTargetEnd(markdown, label.end) : start;
+}
+
 function extractImageTokens(markdown: string, existingScan?: MarkdownScan): ImageToken[] {
   if (typeof markdown !== 'string' || !markdown) {
     return [];
@@ -1499,8 +1519,8 @@ function extractImageTokens(markdown: string, existingScan?: MarkdownScan): Imag
               kind: 'reference',
               src: definition.src,
               start: i,
-              destStart: -1,
-              destEnd: -1,
+              destStart: definition.destStart,
+              destEnd: definition.destEnd,
               angle: definition.angle,
             });
           }
@@ -1516,8 +1536,8 @@ function extractImageTokens(markdown: string, existingScan?: MarkdownScan): Imag
           kind: 'reference',
           src: shortcut.src,
           start: i,
-          destStart: -1,
-          destEnd: -1,
+          destStart: shortcut.destStart,
+          destEnd: shortcut.destEnd,
           angle: shortcut.angle,
         });
         i = label.end;
@@ -1542,6 +1562,49 @@ export function extractMarkdownImageSources(markdown: string): string[] {
   return extractImageTokens(markdown)
     .filter(token => token.kind !== 'definition')
     .map(token => token.src);
+}
+
+/** The same document-relative raster paths that the desktop export reader accepts. */
+export function localRasterPath(src: string): string | null {
+  let path: string;
+  try {
+    path = decodeURIComponent(src.trim().split(/[?#]/, 1)[0]).replace(/\\/g, '/');
+  } catch {
+    return null;
+  }
+  if (path.startsWith('/') || /[:\u0000-\u001f\u007f]/.test(path) || !hasSupportedImageExtension(path)) {
+    return null;
+  }
+  const parts = path.split('/').filter(part => part && part !== '.');
+  return parts.includes('..') ? null : parts.join('/');
+}
+
+export interface LocalImageDestination {
+  /** UTF-16 offsets of the path alone, excluding brackets, titles and query/hash suffixes. */
+  start: number;
+  end: number;
+  relativePath: string;
+}
+
+/** Only definitions reached through an image are eligible. A shared definition is edited once. */
+export function localImageDestinations(markdown: string): LocalImageDestination[] {
+  const destinations = new Map<number, LocalImageDestination>();
+  const frontMatter = preservedBlockAt(markdown, true);
+  const input = frontMatter?.kind === 'yaml'
+    ? ' '.repeat(frontMatter.raw.length) + markdown.slice(frontMatter.raw.length)
+    : markdown;
+  for (const token of extractImageTokens(input)) {
+    const { destStart: start, destEnd } = token;
+    if (token.kind === 'definition' || destinations.has(start)) continue;
+    const relativePath = localRasterPath(token.src);
+    if (!relativePath) continue;
+    const raw = markdown.slice(start, destEnd);
+    // A numeric HTML entity contains a literal #. Mask its prefix without shifting offsets.
+    const suffix = (token.kind === 'html' ? raw.replace(/&#/g, '  ') : raw).search(/[?#]/);
+    const end = suffix < 0 ? destEnd : start + suffix;
+    destinations.set(start, { start, end, relativePath });
+  }
+  return [...destinations.values()].sort((left, right) => left.start - right.start);
 }
 
 /**
@@ -1703,6 +1766,74 @@ export function replaceImageReferencesInMarkdown(
   return rewriteMarkdownTokens(markdown, targets, to);
 }
 
+function imageAttribute(node: ProseMirrorNode): 'href' | 'src' | null {
+  if (node.type.name === 'image') return 'src';
+  if (node.type.name === 'preservedInline' && node.attrs.kind === 'reference-image') return 'href';
+  return null;
+}
+
+/** A reference-style image is rendered inside the wrapper that retains its original Markdown. */
+export function forEachRenderedImage(editor: Editor, visit: (image: HTMLImageElement, src: string) => void): void {
+  editor.state.doc.descendants((node, pos) => {
+    const attribute = imageAttribute(node);
+    if (!attribute) return;
+    const dom = editor.view.nodeDOM(pos);
+    if (!(dom instanceof HTMLElement)) return;
+    const image = dom instanceof HTMLImageElement ? dom : dom.querySelector('img');
+    if (image) visit(image, String(node.attrs[attribute] ?? ''));
+  });
+}
+
+/** Keep the visible node and the serialized reference definition in one transaction. */
+export function updateImageAttributes(
+  transaction: Transform,
+  replacementFor: (path: string) => string | undefined,
+): number {
+  let count = 0;
+  const preserved: { pos: number; raw: string; start: number }[] = [];
+  let source = '';
+  transaction.doc.descendants((node, pos) => {
+    const { name } = node.type;
+    const raw = String(node.attrs.raw ?? '');
+    if (name === 'preservedInline' || name === 'preservedBlock') {
+      if (node.attrs.kind === 'yaml' || node.attrs.kind === 'comment') return;
+      preserved.push({ pos, raw, start: source.length });
+      source += raw + '\n\n';
+    }
+    const attribute = imageAttribute(node);
+    if (!attribute) return;
+    const src = String(node.attrs[attribute] ?? '');
+    const key = localRasterPath(src);
+    const replacement = key && replacementFor(key);
+    if (!replacement) return;
+    const suffix = src.search(/[?#]/);
+    const next = replacement + (suffix === -1 ? '' : src.slice(suffix));
+    if (src !== next) {
+      transaction.setNodeAttribute(pos, attribute, next);
+      count++;
+    }
+  });
+
+  // HTML and reference definitions retain their original spelling in separate raw atoms.
+  // Resolve them together so ordinary link definitions with the same path stay intact.
+  const destinations = localImageDestinations(source);
+  for (const atom of preserved.reverse()) {
+    let raw = atom.raw;
+    while (destinations.length && destinations.at(-1)!.start >= atom.start) {
+      const { start, end, relativePath } = destinations.pop()!;
+      const replacement = replacementFor(relativePath);
+      if (replacement && end <= atom.start + atom.raw.length) {
+        raw = raw.slice(0, start - atom.start) + replacement + raw.slice(end - atom.start);
+      }
+    }
+    if (raw !== atom.raw) {
+      transaction.setNodeAttribute(atom.pos, 'raw', raw);
+      if (transaction.doc.nodeAt(atom.pos)?.attrs.kind !== 'definition') count++;
+    }
+  }
+  return count;
+}
+
 /**
  * Update every matching image node's `src` inside the rich editor in a single
  * ProseMirror transaction, keeping alt/title and every other attribute. Only
@@ -1725,25 +1856,8 @@ export function renameRichImageReferences(
   const matches = createReferenceMatcher(from, resolved);
   const { state, view } = editor;
   const tr = state.tr;
-  let count = 0;
-  state.doc.descendants((node, pos) => {
-    if (node.type.name !== 'image') {
-      return true;
-    }
-    const rawSrc = typeof node.attrs.src === 'string' ? node.attrs.src : '';
-    if (!matches(normalizeAssetReference(rawSrc))) {
-      return true;
-    }
-    tr.setNodeMarkup(pos, undefined, {
-      ...node.attrs,
-      src: to,
-    });
-    count += 1;
-    return true;
-  });
-  if (count > 0) {
-    view.dispatch(tr);
-  }
+  const count = updateImageAttributes(tr, path => matches(path) ? to : undefined);
+  if (tr.docChanged) view.dispatch(tr);
   return count;
 }
 

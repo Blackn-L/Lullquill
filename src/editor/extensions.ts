@@ -22,14 +22,19 @@ import { TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
+import { localRasterPath } from '../images/image-assets';
 import {
   formatMarkdownDestination,
   isRelativeImageSrc,
   isSafeEditorHref,
 } from '../lib/url';
+import { CodeWrapping } from './code-block-actions';
+import { createMathExtensions } from './math';
 import { LullquillOrderedListMarkdown, resolveNestedTaskTail } from './ordered-list-markdown';
+import { createPreservedMarkdownExtensions } from './preserved-markdown';
 import { SearchHighlight } from './search';
 import { convertListItemToTask } from './task-marker';
+import { createTocExtensions } from './toc';
 
 export const lowlight = createLowlight(common);
 
@@ -52,6 +57,10 @@ export function joinNativePath(baseDir: string, relative: string): string {
 
 /** Folder of the active document; updated whenever an editor is mounted. */
 let currentAssetBaseDir: string | null = null;
+
+export function setAssetBaseDir(dir: string | null): void {
+  currentAssetBaseDir = dir;
+}
 
 function renderImageMarkdown(node: JSONContent): string {
   const src = formatMarkdownDestination(String(node.attrs?.src ?? ''));
@@ -83,7 +92,7 @@ const ResolvedImage = Image.extend({
     const baseDir = currentAssetBaseDir;
     if (baseDir && rawSrc && isRelativeImageSrc(rawSrc) && isTauriEnv()) {
       try {
-        attrs.src = convertFileSrc(joinNativePath(baseDir, rawSrc));
+        attrs.src = convertFileSrc(joinNativePath(baseDir, localRasterPath(rawSrc) ?? rawSrc));
       } catch {
         // Keep the original relative path; the node attribute must always stay
         // Markdown-compatible even if the asset protocol is unavailable.
@@ -323,7 +332,7 @@ export interface EditorExtensionOptions {
 }
 
 export function createEditorExtensions(options: EditorExtensionOptions = {}): Extensions {
-  currentAssetBaseDir = options.baseDir ?? null;
+  setAssetBaseDir(options.baseDir ?? null);
   return [
     StarterKit.configure({
       codeBlock: false,
@@ -371,11 +380,15 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
     Placeholder.configure({
       placeholder: '开始写作，或直接粘贴 Markdown…',
     }),
+    ...createPreservedMarkdownExtensions(),
+    ...createTocExtensions(),
+    ...createMathExtensions(),
     Markdown.configure({
       indentation: { style: 'space', size: 2 },
     }),
     LullquillOrderedListMarkdown,
     TaskInputRule,
+    CodeWrapping,
     SearchHighlight,
   ];
 }

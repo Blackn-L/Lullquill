@@ -4,7 +4,7 @@
 
 ## 先看这里
 
-1. 阅读 [`README.md`](README.md)（中文）或 [`README.en.md`](README.en.md)（English），尤其是“快速上手”“快捷键”和“范围与已知限制”。
+1. 阅读 [`README.md`](README.md)（中文）或 [`README.en.md`](README.en.md)（English），尤其是“快捷键”和“范围与已知限制”。
 2. 查阅 [`CHANGELOG.md`](CHANGELOG.md) 与 [`ROADMAP.md`](ROADMAP.md)，确认你遇到的是否是已说明的限制或计划中的方向。
 3. 在仓库的 [Issues](https://github.com/Blackn-L/Lullquill/issues) 中搜索已有问题（包括已关闭的 Issue），避免重复报告。
 4. 开发、构建或测试问题还可以查看 [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`docs/TESTING.md`](docs/TESTING.md) 与 [`docs/RELEASE.md`](docs/RELEASE.md)。
@@ -24,9 +24,9 @@
 
 信息越具体，越容易定位。请使用合成的测试内容，并在发布前移除个人路径、真实文档、邮箱、密钥等隐私。
 
-- **版本与分发形式**：`0.1.4`（当前受支持版本；在“帮助 → 关于 Lullquill”或可执行文件属性中查看），以及 NSIS 安装版、便携版还是自行构建的 commit。
-- **Windows 版本**：例如 Windows 11 24H2 x64（可运行 `winver` 查看版本与内部版本号）。
-- **WebView2 Runtime 版本**：可从系统已安装应用或 Edge 的版本信息中确认；若无法获取，请说明。
+- **版本与分发形式**　当前受支持版本为 `0.15.0`。请在“帮助 → 关于 Lullquill”中查看版本，并注明安装包类型、便携版或自行构建的 commit。
+- **操作系统与架构**　请注明 Windows、macOS 或 Linux 的版本与处理器架构。Mac 上的打印和 PDF 导出需要 macOS 11 或更高版本。
+- **Windows 的 WebView2 Runtime 版本**：可从系统已安装应用或 Edge 的版本信息中确认；若无法获取，请说明。
 - **复现步骤**：从启动或新建文档开始，逐条写出按键、点击、菜单路径或输入内容。尽量缩减到最少步骤。
 - **期望结果与实际结果**：分别说明你认为应该发生什么，以及实际发生了什么。
 - **样例 Markdown**：把触发问题的最小文档放进代码块，或作为小型 `.md` 附件。如果与特定编码有关（例如带 BOM 的 UTF-16、CRLF 换行、无扩展名保存），请注明或提供脱敏后的样例文件。
@@ -40,7 +40,7 @@
 
 - 只从官方 GitHub Releases 或自己信任的源码构建获取程序，并核对 `SHA256SUMS.txt`。
 - 便携版必须先完整解压，并保持 `WebView2Loader.dll` 与 `Lullquill.exe` 在同一目录（仅当压缩包内提供该 DLL 时需要）。
-- **文件资源管理器里没有 Lullquill 的“打开方式”？** Windows 的 Markdown“打开方式”附加登记只随 `0.1.3` 及以上的 **NSIS 安装版**（当前用户安装或升级后）写入，覆盖 `md`、`markdown`、`mdown`、`mkd`，不包含 `.txt`；**便携 zip 不注册文件关联或“打开方式”**，这是设计行为。安装版也不会修改现有默认程序：请在目标文件上右键“打开方式 → 选择其他应用”或到“设置 → 默认应用”中主动选择 Lullquill。若已安装新版仍看不到候选，请通过 Bug Report 附上版本、分发形式、安装/升级路径与是否重启过资源管理器；本版该钩子尚未在干净 Windows 实机上完成安装/卸载/右键菜单验收，相关反馈尤其宝贵。
+- **文件资源管理器里没有 Lullquill 的“打开方式”？** Windows 的 Markdown“打开方式”附加登记只随 `0.1.3` 及以上的 **NSIS 安装版**（当前用户安装或升级后）写入，覆盖 `md`、`markdown`、`mdown`、`mkd`，不包含 `.txt`；**便携 zip 不注册文件关联或“打开方式”**，这是设计行为。安装版也不会修改现有默认程序：请在目标文件上右键“打开方式 → 选择其他应用”或到“设置 → 默认应用”中主动选择 Lullquill。若已安装新版仍看不到候选，请通过 Bug Report 附上版本、分发形式、安装/升级路径与是否重启过资源管理器。
 - 同目录快速选择只读、不递归：仅当活动文档已保存时列出其所在文件夹这一层的 `md/markdown/mdown/mkd/txt` 普通文件，不读取正文、不索引子目录。若菜单显示读取失败，请确认文件夹仍存在且当前用户有读取权限；未保存的欢迎页只显示保存后启用的指引属于预期行为。
-- 当前可执行文件未做代码签名，SmartScreen 提示属于已知情况，详见 [`README.md`](README.md) 的“下载与安装”。
+- Windows 可执行文件未签名，SmartScreen 可能提示。macOS 应用采用 ad-hoc 签名且未公证。[安装与校验](docs/guide/index.md)
 - 应用没有内置自动更新器；请关注 Releases 与 [`CHANGELOG.md`](CHANGELOG.md) 了解新版本。

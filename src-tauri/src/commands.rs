@@ -61,6 +61,17 @@ pub async fn read_markdown_file(path: String) -> Result<MarkdownFile, String> {
     .await?
 }
 
+#[tauri::command]
+pub async fn read_export_image(
+    document_path: String,
+    relative_path: String,
+) -> Result<String, String> {
+    run_blocking("读取导出图片失败", move || {
+        assets::read_export_image(Path::new(&document_path), &relative_path)
+    })
+    .await?
+}
+
 /// 写入 Markdown 文件（UTF-8 无 BOM）。路径无扩展名时自动补 `.md`，返回最终写入路径。
 ///
 /// 落盘采用同目录临时文件 + 写盘同步 + 原子替换（见 [`fs_ops::write_markdown`]），

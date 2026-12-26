@@ -1,0 +1,68 @@
+.modal-card.modal--writing-stats {
+  --lq-modal-width: 520px;
+}
+
+.modal--writing-stats .modal-body {
+  margin-top: 14px;
+  padding-top: 0;
+  overscroll-behavior: contain;
+}
+
+.modal--writing-stats .modal-body:focus-visible {
+  outline-offset: -3px;
+}
+
+.writing-stats {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.writing-stats :is(th, td) {
+  padding: 7px 0 7px 12px;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
+.writing-stats th:first-child {
+  width: 100%;
+  max-width: 0;
+  padding-left: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.writing-stats thead,
+.writing-stats th[scope='rowgroup'] {
+  color: var(--lq-text-muted);
+}
+
+.writing-stats thead {
+  position: sticky;
+  top: 0;
+  background: var(--lq-surface-raised);
+  box-shadow: 0 1px var(--lq-border-subtle);
+}
+
+.writing-stats th[scope='rowgroup'] {
+  border-bottom: 1px solid var(--lq-border-subtle);
+  padding-top: 16px;
+}
+
+.writing-stats + .modal-text {
+  margin-top: 14px;
+  font-size: 12px;
+}
+
+@media (max-width: 420px) {
+  .writing-stats {
+    font-size: 12px;
+  }
+
+  .writing-stats :is(th, td) {
+    padding-inline-start: 6px;
+  }
+}

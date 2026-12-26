@@ -5,6 +5,7 @@
  * live in the recovery store instead.
  */
 
+import { normalizeMarkdown } from './markdown';
 import { PLATFORM, type DesktopPlatform } from './platform';
 
 export const WORKSPACE_STORAGE_KEY = 'lullquill.workspace.v1';
@@ -19,6 +20,7 @@ export interface TabSelection {
   from: number;
   to: number;
   mode: TabEditorMode;
+  backward?: boolean;
 }
 
 export interface WorkspaceTab {
@@ -29,6 +31,11 @@ export interface WorkspaceTab {
   baselineMarkdown: string;
   /** Canonical rich Markdown or the exact text captured from the source editor. */
   draftMarkdown: string;
+  /** Protected source is already in textarea line endings and must bypass blank-line normalization. */
+  preserveSource: boolean;
+  /** Nearest heading at detach, and a one-shot target after an external change. */
+  readingHeading?: number;
+  restoreHeading?: number;
   isDirty: boolean;
   /**
    * True when a saved doc must stay dirty even though its text still equals
@@ -85,6 +92,14 @@ export interface RecentFile {
   path: string;
   title: string;
   openedAt: number;
+  view?: FileView;
+}
+
+export interface FileView {
+  fingerprint: string;
+  selection: TabSelection;
+  scrollTop: number;
+  heading?: number;
 }
 
 export interface StorageLike {
@@ -123,6 +138,7 @@ export function createTab(init: TabInit = {}): WorkspaceTab {
     title: init.title ?? UNTITLED_TITLE,
     baselineMarkdown,
     draftMarkdown,
+    preserveSource: false,
     isDirty: init.isDirty ?? false,
     forceDirty: init.forceDirty ?? false,
     diskFingerprint: init.diskFingerprint ?? null,
@@ -134,6 +150,10 @@ export function createTab(init: TabInit = {}): WorkspaceTab {
     ephemeral: init.ephemeral ?? false,
     lastConflictKey: init.lastConflictKey ?? null,
   };
+}
+
+export function draftForSave(tab: WorkspaceTab): string {
+  return tab.preserveSource ? tab.draftMarkdown : normalizeMarkdown(tab.draftMarkdown);
 }
 
 /** Build metadata for the saved session; never includes document bodies. */
@@ -148,6 +168,7 @@ export function toPersistedTab(tab: WorkspaceTab): PersistedTab {
       from: tab.selection.from,
       to: tab.selection.to,
       mode: tab.selection.mode,
+      ...(tab.selection.backward && { backward: true }),
     };
   }
   if (Number.isFinite(tab.scrollTop) && tab.scrollTop > 0) {
@@ -266,6 +287,38 @@ export function pathsEqual(
   return normalizePathKey(left, platform) === normalizePathKey(right, platform);
 }
 
+/** Only ambiguous filenames need a folder in the tab strip. For two
+ * "notes/index.md" files, include enough of the parent path to tell them apart. */
+export function tabFolderLabels(tabs: readonly WorkspaceTab[], platform: DesktopPlatform = PLATFORM): Map<string, string> {
+  const windows = platform === 'windows';
+  const groups = new Map<string, Array<{ id: string; folders: string[] }>>();
+  for (const { id, path, title } of tabs) {
+    if (!path) continue;
+    const key = windows ? title.toLowerCase() : title;
+    const group = groups.get(key) ?? [];
+    const folders = path.split(windows ? /[\\/]+/ : /\/+/).slice(0, -1);
+    group.push({ id, folders });
+    groups.set(key, group);
+  }
+
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const { id, folders } of group) {
+      for (let depth = 1; depth <= folders.length; depth++) {
+        const label = folders.slice(-depth).join(windows ? '\\' : '/') || '/';
+        const shared = group.some(other => other.id !== id &&
+          pathsEqual(label, other.folders.slice(-depth).join('/') || '/', platform));
+        if (!shared || depth === folders.length) {
+          labels.set(id, label);
+          break;
+        }
+      }
+    }
+  }
+  return labels;
+}
+
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -281,7 +334,8 @@ export function parsePersistedSelection(value: unknown): TabSelection | undefine
   const from = Math.max(0, Math.trunc(record.from));
   const to = Math.max(0, Math.trunc(record.to));
   const mode: TabEditorMode = record.mode === 'source' ? 'source' : 'wysiwyg';
-  return from <= to ? { from, to, mode } : { from: to, to: from, mode };
+  const selection = { from: Math.min(from, to), to: Math.max(from, to), mode };
+  return record.backward === true ? { ...selection, backward: true } : selection;
 }
 
 /** Tolerant parser: corrupt/future manifests are ignored, never partially trusted. */
@@ -383,6 +437,20 @@ function fallbackFileTitle(path: string, platform: DesktopPlatform): string {
   return parts.filter(Boolean).pop() || UNTITLED_TITLE;
 }
 
+function parseFileView(value: unknown): FileView | undefined {
+  if (!value || typeof value !== 'object') return;
+  const { fingerprint, selection, scrollTop, heading } = value as Record<string, unknown>;
+  const range = parsePersistedSelection(selection);
+  if (!range || typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 128) return;
+  const view: FileView = {
+    fingerprint,
+    selection: range,
+    scrollTop: isFiniteNumber(scrollTop) ? Math.max(0, Math.round(scrollTop)) : 0,
+  };
+  if (isFiniteNumber(heading) && Number.isInteger(heading)) view.heading = heading;
+  return view;
+}
+
 /** Parse and sanitize the locally stored recent list. */
 export function normalizeRecentFiles(value: unknown, platform: DesktopPlatform = PLATFORM): RecentFile[] {
   let input = value;
@@ -419,7 +487,8 @@ export function normalizeRecentFiles(value: unknown, platform: DesktopPlatform =
       isFiniteNumber(record.openedAt) && Number.isFinite(new Date(record.openedAt).getTime())
         ? record.openedAt
         : 0;
-    result.push({ path: record.path, title, openedAt });
+    const view = parseFileView(record.view);
+    result.push({ path: record.path, title, openedAt, ...(view && { view }) });
     if (result.length >= MAX_RECENT_FILES) {
       break;
     }
@@ -442,14 +511,17 @@ export function addRecentFile(
   }
   const key = normalizePathKey(entry.path, platform);
   const openedAt = isFiniteNumber(entry.openedAt) ? entry.openedAt : now;
+  const files = normalizeRecentFiles(existing, platform);
+  const view = parseFileView(entry.view) ?? files.find(file => normalizePathKey(file.path, platform) === key)?.view;
   const next: RecentFile[] = [
     {
       path: entry.path,
       title: entry.title.trim() || fallbackFileTitle(entry.path, platform),
       openedAt,
+      ...(view && { view }),
     },
   ];
-  for (const item of normalizeRecentFiles(existing, platform)) {
+  for (const item of files) {
     if (normalizePathKey(item.path, platform) === key) {
       continue;
     }

@@ -101,9 +101,8 @@ await section('tab-new-button-native', async () => {
   }
 });
 
-// Seven narrow tabs overflow the horizontal strip. Editing the rightmost
-// active tab shows its dirty dot and widens it; revealActiveTab must keep the
-// whole active tab and its sibling close hit target inside the scroller.
+// Editing the last of seven overflowing tabs must keep the strip still
+// and the active tab and its sibling close target inside the scroller.
 await section('tab-overflow-reveal-native', async () => {
   const mock = await createNativeDesktop();
   try {
@@ -168,19 +167,19 @@ await section('tab-overflow-reveal-native', async () => {
     check(clean.tab.l >= clean.vp.l - 0.5 && clean.tab.r <= clean.vp.r + 0.5 && clean.close.l >= clean.vp.l - 0.5 && clean.close.r <= clean.vp.r + 0.5, 'before edit: clean rightmost active tab and close target are fully visible', JSON.stringify({ vp: clean.vp, tab: clean.tab, close: clean.close }));
     check(clean.closesAligned, 'before edit: every overlay close button sits inside its tab box at 3px inset', JSON.stringify(clean.closes));
 
-    // First edit on the rightmost tab: its dirty dot appears and the tab grows.
+    // The first edit reveals the dot in its reserved space.
     await p.locator('.tiptap').click();
     await p.keyboard.insertText('末页首次输入');
     await mock.sleep(240);
     const dirty = await readGeometry();
     check(dirty.dirty, 'rightmost active tab becomes dirty on first edit');
     const widthDelta = dirty.tab.w - clean.tab.w;
-    check(widthDelta >= 10, `dirty dot widens the active rightmost tab by >=10px (${clean.tab.w} -> ${dirty.tab.w})`);
-    check(dirty.vpScrollLeft > clean.vpScrollLeft + 4, 'first edit scrolls the strip to reveal the newly widened active tab', `scrollLeft ${clean.vpScrollLeft} -> ${dirty.vpScrollLeft}`);
-    check(dirty.tab.l >= dirty.vp.l - 0.5 && dirty.tab.r <= dirty.vp.r + 0.5 && dirty.close.l >= dirty.vp.l - 0.5 && dirty.close.r <= dirty.vp.r + 0.5 && dirty.close.t >= dirty.tab.t - 0.5 && dirty.close.b <= dirty.tab.b + 0.5, 'after first edit: widened dirty rightmost tab and its close hit target are fully inside the scroller', JSON.stringify({ vp: dirty.vp, tab: dirty.tab, close: dirty.close }));
+    check(Math.abs(widthDelta) < 0.5, `dirty dot preserves the active tab width (${clean.tab.w} -> ${dirty.tab.w})`);
+    check(Math.abs(dirty.vpScrollLeft - clean.vpScrollLeft) < 0.5, 'first edit keeps the overflowing strip still', `scrollLeft ${clean.vpScrollLeft} -> ${dirty.vpScrollLeft}`);
+    check(dirty.tab.l >= dirty.vp.l - 0.5 && dirty.tab.r <= dirty.vp.r + 0.5 && dirty.close.l >= dirty.vp.l - 0.5 && dirty.close.r <= dirty.vp.r + 0.5 && dirty.close.t >= dirty.tab.t - 0.5 && dirty.close.b <= dirty.tab.b + 0.5, 'after first edit: dirty rightmost tab and its close hit target are fully inside the scroller', JSON.stringify({ vp: dirty.vp, tab: dirty.tab, close: dirty.close }));
     check(dirty.vp.r - dirty.tab.r >= -0.5 && dirty.close.r <= dirty.tab.r - 2 && Math.abs(dirty.tab.r - dirty.close.r - 3) <= 0.25, 'after first edit: active tab right edge stays inside the scroller and the 3px close inset is preserved', JSON.stringify({ rightMargin: +(dirty.vp.r - dirty.tab.r).toFixed(2), closeInset: +(dirty.tab.r - dirty.close.r).toFixed(2) }));
     check(dirty.hitIsClose, 'after first edit: close button center is hit-testable, not clipped or covered');
-    check(dirty.closesAligned, 'after dirty width change: all close overlays remain aligned inside their tabs', JSON.stringify(dirty.closes));
+    check(dirty.closesAligned, 'after first edit: all close overlays remain aligned inside their tabs', JSON.stringify(dirty.closes));
     check(Math.abs(dirty.docSW - dirty.innerW) <= 0.6 && dirty.innerW === 360, 'dirty rightmost tab adds no document horizontal overflow', JSON.stringify({ docSW: dirty.docSW, innerW: dirty.innerW }));
 
     const strip = await p.evaluateHandle(() => {
@@ -196,7 +195,7 @@ await section('tab-overflow-reveal-native', async () => {
     eq(await strip.evaluate(stop => stop()), 0, 'typing into an already dirty file leaves the tab strip intact');
     await strip.dispose();
 
-    // Resize after a manual scroll-away must bring the widened active tab back.
+    // Resize after a manual scroll-away must bring the active tab back.
     await p.evaluate(() => { window.__lqTest.element('#tab-viewport').scrollLeft = 0; });
     await mock.sleep(80);
     const scrolledAway = await readGeometry();
@@ -204,7 +203,7 @@ await section('tab-overflow-reveal-native', async () => {
     await p.setViewportSize({ width: 380, height: 640 });
     await mock.sleep(320);
     const resized = await readGeometry();
-    check(resized.innerW === 380 && resized.vpScrollLeft > 0 && resized.tab.l >= resized.vp.l - 0.5 && resized.tab.r <= resized.vp.r + 0.5 && resized.close.l >= resized.vp.l - 0.5 && resized.close.r <= resized.vp.r + 0.5 && resized.hitIsClose, 'window resize re-reveals the widened dirty active tab and its close target', JSON.stringify({ vp: resized.vp, tab: resized.tab, close: resized.close, scrollLeft: resized.vpScrollLeft }));
+    check(resized.innerW === 380 && resized.vpScrollLeft > 0 && resized.tab.l >= resized.vp.l - 0.5 && resized.tab.r <= resized.vp.r + 0.5 && resized.close.l >= resized.vp.l - 0.5 && resized.close.r <= resized.vp.r + 0.5 && resized.hitIsClose, 'window resize re-reveals the dirty active tab and its close target', JSON.stringify({ vp: resized.vp, tab: resized.tab, close: resized.close, scrollLeft: resized.vpScrollLeft }));
   } finally {
     await mock.close();
   }

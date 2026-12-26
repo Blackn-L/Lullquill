@@ -11,6 +11,13 @@ export interface MarkdownFile {
   modifiedMs: number | null;
 }
 
+export interface PrintLayout {
+  widthMm: number;
+  heightMm: number;
+  marginMm: number;
+  pageNumbers: boolean;
+}
+
 /** One Markdown document directly inside a folder (native listing entry). */
 export interface FolderMarkdownFile {
   path: string;
@@ -131,6 +138,19 @@ export const desktop = {
 
   async readMarkdownFile(path: string): Promise<MarkdownFile> {
     return invoke<MarkdownFile>('read_markdown_file', { path });
+  },
+
+  async readExportImage(documentPath: string, relativePath: string): Promise<string> {
+    return invoke<string>('read_export_image', { documentPath, relativePath });
+  },
+
+  // The native side owns both save panels. Cancellation resolves to false.
+  async exportHtml(name: string, documentPath: string | null, html: string): Promise<boolean> {
+    return invoke<boolean>('export_html', { name, documentPath, html });
+  },
+
+  async printDocument(name: string | null, documentPath: string | null, options: PrintLayout): Promise<boolean> {
+    return invoke<boolean>('print_document', { name, documentPath, options });
   },
 
   async writeMarkdownFile(path: string, content: string): Promise<string> {

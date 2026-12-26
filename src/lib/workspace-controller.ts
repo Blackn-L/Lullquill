@@ -5,6 +5,7 @@ import {
   buildPersistedWorkspace,
   createTab,
   createTabId,
+  MAX_RECENT_FILES,
   mergeStartupTabs,
   normalizePathKey,
   pathsEqual,
@@ -14,12 +15,19 @@ import {
   removeWorkspace,
   writeRecentFiles,
   writeWorkspace,
+  type FileView,
   type PersistedTab,
   type PersistedWorkspace,
   type WorkspaceTab,
 } from './workspace';
 
 const PERSIST_DELAY_MS = 180;
+
+export interface ClosedFile {
+  path: string;
+  index: number;
+  view?: FileView;
+}
 
 function restoreUntitled(meta: PersistedTab, saved: PersistedWorkspace, recoveryIds: Set<string>) {
   if (recoveryIds.has(meta.id) || (meta.id !== saved.activeTabId && saved.tabs.length > 1)) {
@@ -39,6 +47,8 @@ export class WorkspaceController {
   private persistTimer: number | null = null;
   private readonly undecided = new Set<string>();
   private readonly writing = new Map<string, WorkspaceTab>();
+  private closed: ClosedFile[] = [];
+  private replacementId: string | null = null;
 
   constructor(private readonly recordView: () => void) {}
 
@@ -78,17 +88,55 @@ export class WorkspaceController {
     }
   }
 
-  add(tab: WorkspaceTab): void {
-    this.tabs.push(tab);
+  add(tab: WorkspaceTab, index = this.tabs.length): void {
+    this.tabs.splice(index, 0, tab);
     this.activate(tab);
+  }
+
+  get lastClosed(): ClosedFile | null {
+    return this.closed.at(-1) ?? null;
+  }
+
+  isEmptyReplacement(tab: WorkspaceTab): boolean {
+    return tab.id === this.replacementId && !tab.path && !tab.isDirty && !tab.forceDirty &&
+      tab.editRevision === 0 && !tab.draftMarkdown;
+  }
+
+  private forgetClosed(path: string): void {
+    this.closed = this.closed.filter(file => !pathsEqual(file.path, path));
+  }
+
+  private rememberClosed(tab: WorkspaceTab, path: string, index: number): void {
+    if (this.active === tab) this.recordView();
+    // Discarding a draft must never attach its selection to the disk version.
+    const view = !tab.isDirty && !tab.forceDirty && tab.diskFingerprint && tab.selection
+      ? {
+          fingerprint: tab.diskFingerprint,
+          selection: { ...tab.selection },
+          scrollTop: tab.scrollTop,
+          heading: tab.readingHeading,
+        }
+      : undefined;
+    this.forgetClosed(path);
+    this.closed.push({ path, index, view });
+    if (this.closed.length > MAX_RECENT_FILES) this.closed.shift();
+
+    const recent = this.recentFiles.find(file => pathsEqual(file.path, path));
+    if (recent) {
+      recent.view = view;
+      writeRecentFiles(this.recentFiles);
+    }
   }
 
   remove(tab: WorkspaceTab): void {
     const index = this.tabs.indexOf(tab);
     if (index < 0) return;
+    if (tab.path) this.rememberClosed(tab, tab.path, index);
     this.tabs.splice(index, 1);
     if (this.tabs.length === 0) {
-      this.add(createTab());
+      const replacement = createTab();
+      this.replacementId = replacement.id;
+      this.add(replacement);
     } else if (this.currentId === tab.id) {
       this.activate(this.tabs[Math.min(index, this.tabs.length - 1)]);
     }
@@ -204,16 +252,19 @@ export class WorkspaceController {
   }
 
   recordRecentFile(path: string, title: string): void {
+    this.forgetClosed(path);
     this.recentFiles = addRecentFile(this.recentFiles, { path, title });
     writeRecentFiles(this.recentFiles);
   }
 
   forgetRecentFile(path: string): void {
+    this.forgetClosed(path);
     this.recentFiles = removeRecentFile(this.recentFiles, path);
     writeRecentFiles(this.recentFiles);
   }
 
   clearRecentFiles(): void {
+    this.closed = [];
     this.recentFiles = [];
     writeRecentFiles(this.recentFiles);
   }

@@ -16,6 +16,7 @@ import {
   readWorkspace,
   removeRecentFile,
   removeWorkspace,
+  tabFolderLabels,
   toPersistedTab,
   writeRecentFiles,
   writeWorkspace,
@@ -36,6 +37,29 @@ class MemoryStorage implements StorageLike {
     this.map.delete(key);
   }
 }
+
+describe('tabFolderLabels', () => {
+  it('uses the shortest distinguishing folder suffix only on same-name files', () => {
+    const tabs = [
+      createTab({ id: 'a', path: '/work/甲/笔记/计划.md', title: '计划.md' }),
+      createTab({ id: 'b', path: '/work/乙/笔记/计划.md', title: '计划.md' }),
+      createTab({ id: 'c', path: '/work/资料/计划.md', title: '计划.md' }),
+      createTab({ id: 'd', path: '/work/资料/草图.md', title: '草图.md' }),
+      createTab({ id: 'draft', title: '草图.md' }),
+    ];
+    expect(Object.fromEntries(tabFolderLabels(tabs, 'macos'))).toEqual({ a: '甲/笔记', b: '乙/笔记', c: '资料' });
+    expect(tabFolderLabels(tabs.slice(2), 'macos').size).toBe(0);
+  });
+
+  it('recognizes Windows filename and folder case variants across drives', () => {
+    const tabs = [
+      createTab({ id: 'c', path: 'C:\\Notes\\one.md', title: 'one.md' }),
+      createTab({ id: 'd', path: 'D:/notes/ONE.md', title: 'ONE.md' }),
+      createTab({ id: 'e', path: 'E:\\ONE.md', title: 'ONE.md' }),
+    ];
+    expect(Object.fromEntries(tabFolderLabels(tabs, 'windows'))).toEqual({ c: 'C:\\Notes', d: 'D:\\notes', e: 'E:' });
+  });
+});
 
 describe('normalizePathKey / pathsEqual', () => {
   it('dedupes Windows paths regardless of case, separator and dot segments', () => {

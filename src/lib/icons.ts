@@ -3,6 +3,8 @@ export type IconName =
   | 'folderOpen'
   | 'save'
   | 'saveAs'
+  | 'exportFile'
+  | 'print'
   | 'quit'
   | 'undo'
   | 'redo'
@@ -32,6 +34,7 @@ export type IconName =
   | 'image'
   | 'clearFormat'
   | 'outline'
+  | 'focus'
   | 'source'
   | 'shortcuts'
   | 'about'
@@ -55,6 +58,8 @@ const paths: Record<IconName, string> = {
   folderOpen: '<path d="M3.5 7.5V6a1.5 1.5 0 0 1 1.5-1.5h4l2 2h6A1.5 1.5 0 0 1 18.5 8v1"/><path d="M3.5 8.5h16.2a1 1 0 0 1 1 1.2l-1.5 7.2a2 2 0 0 1-2 1.6H5a1.5 1.5 0 0 1-1.5-1.5V8.5Z"/>',
   save: '<path d="M5 3.5h11l3.5 3.5v11.5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 6 3.5Z"/><path d="M7.5 3.5v5h7v-5"/><rect x="7" y="13" width="10" height="7" rx="1"/>',
   saveAs: '<path d="M11 4.5H5.5A1.5 1.5 0 0 0 4 6v12.5A1.5 1.5 0 0 0 5.5 20H18a1.5 1.5 0 0 0 1.5-1.5V13"/><path d="M8 4.5v4.5h6V6.2"/><path d="m14.6 14.6 1.8 1.8 5-5-1.8-1.8-5 5Z"/><path d="m14.6 14.6-.4 2.2 2.2-.4"/>',
+  exportFile: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8"/><path d="M11 12l9-9m-5 0h5v5"/>',
+  print: '<path d="M6 8V3h12v5M6 17H3V8h18v9h-3M17 11h1"/><path d="M6 14h12v7H6z"/>',
   quit: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4"/><path d="M19 12H9"/>',
   undo: '<path d="M8.5 5.5 4 10l4.5 4.5"/><path d="M4 10h9.5a5.5 5.5 0 0 1 0 11H9"/>',
   redo: '<path d="M15.5 5.5 20 10l-4.5 4.5"/><path d="M20 10h-9.5a5.5 5.5 0 0 0 0 11H15"/>',
@@ -84,6 +89,7 @@ const paths: Record<IconName, string> = {
   image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m3.5 17 5-5 4 4 2.5-2.5 5.5 5"/>',
   clearFormat: '<path d="M4 20 15 4M8 8l5 5M14 4h6M17 4l-2 4"/><path d="M13 20h7"/>',
   outline: '<path d="M4 5.5h6M7 5.5v13M4 18.5h6"/><path d="M12 6.5h8M12 12h8M12 17.5h8"/>',
+  focus: '<path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4"/><circle cx="12" cy="12" r="3"/>',
   source: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.8 4.8l-3.6 14.4"/>',
   shortcuts: '<rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9.5h.01M9.5 9.5h.01M13 9.5h.01M16.5 9.5h.01M6 13h.01M18 13h.01M9 14.2h6"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.6" r="1" fill="currentColor" stroke="none"/>',

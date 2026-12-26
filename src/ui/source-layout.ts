@@ -52,21 +52,32 @@ export function copySourceStyles(textarea: HTMLTextAreaElement, mirror: HTMLDivE
 /** Measure the rendered lines without changing the selection or undo history. */
 export function measureSourceHeadings(textarea: HTMLTextAreaElement, headings: SourceHeading[]): number[] {
   if (!headings.length) return [];
+  return measureSource(textarea, top => headings.map(({ pos }) => top(pos)));
+}
+
+/** Share a single layout pass for headings, caret and reading position. */
+export function measureSource<T>(
+  textarea: HTMLTextAreaElement,
+  read: (top: (offset: number) => number) => T,
+  width = textarea.clientWidth,
+): T {
   const mirror = document.createElement('div');
   mirror.setAttribute('aria-hidden', 'true');
   mirror.style.cssText = 'position:fixed; top:0; left:0; visibility:hidden; pointer-events:none';
-  mirror.style.width = `${textarea.clientWidth}px`;
+  mirror.style.width = `${width}px`;
   copySourceStyles(textarea, mirror);
-  const text = document.createTextNode(textarea.value);
+  // Give the caret on the final empty line a measurable rectangle.
+  const text = document.createTextNode(textarea.value + '\u200b');
   mirror.append(text);
   document.body.append(mirror);
   try {
     const range = document.createRange();
     const origin = mirror.getBoundingClientRect().top;
-    return headings.map(({ pos }) => {
+    return read(offset => {
       // Analysis can still describe the previous revision during the debounce.
-      range.setStart(text, Math.min(pos, text.length));
-      range.setEnd(text, Math.min(pos + 1, text.length));
+      const pos = Math.min(offset, text.length - 1);
+      range.setStart(text, pos);
+      range.setEnd(text, pos + 1);
       return range.getBoundingClientRect().top - origin;
     });
   } finally {

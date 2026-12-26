@@ -1,15 +1,21 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { desktop, toErrorMessage, type FileStamp, type WrittenFileResult } from '../bridge';
+import { desktop, toErrorMessage, type CheckedWriteResult, type FileStamp, type WrittenFileResult } from '../bridge';
 import type { EditorSession } from '../editor/editor-session';
+import { localImageDestinations, type LocalImageDestination } from '../images/image-assets';
+import {
+  changesDirectory, refreshImageDirectory, rewriteImagePaths, rewriteImageSnapshot, writeWithImages, type ImagePaths,
+} from '../images/save-with-images';
 import type { ConflictChoice, FileConflictDialogOptions } from '../ui/dialogs';
+import type { ModalHost } from '../ui/modal';
 import { conflictKey, expectedFingerprintForChosenTarget } from './file-conflict';
 import type { FileSessionController } from './file-session-controller';
-import { normalizeMarkdown } from './markdown';
 import { defaultSaveFileName, fileNameFromPath } from './url';
-import { pathsEqual, type WorkspaceTab } from './workspace';
+import { draftForSave, pathsEqual, type WorkspaceTab } from './workspace';
 import type { WorkspaceController } from './workspace-controller';
 
 interface SaveActions {
+  getModalHost(): ModalHost;
+  getSourceEditor(): HTMLTextAreaElement;
   confirm(options: FileConflictDialogOptions): Promise<ConflictChoice>;
   refresh(tab: WorkspaceTab): void;
   scheduleAutosave(id: string): void;
@@ -25,12 +31,14 @@ interface SaveRequest {
   markdown: string;
   sourceRaw: string | null;
   richDoc: ProseMirrorNode | null;
+  next?: SaveRequest;
 }
 
 interface SaveTarget {
   path: string;
   expected: string | null;
   confirmed?: 'overwrite' | 'recreate';
+  images?: LocalImageDestination[];
 }
 
 interface QueuedSave {
@@ -76,7 +84,7 @@ export class SaveController {
     if (active && !editor) return Promise.resolve(false);
     const request: SaveRequest = {
       tab, generation: tab.generation, revision: tab.editRevision, saveAs,
-      markdown: active ? this.session.getCurrentMarkdown() : normalizeMarkdown(tab.draftMarkdown),
+      markdown: active ? this.session.getCurrentMarkdown() : draftForSave(tab),
       sourceRaw: active && this.session.mode === 'source' ? this.session.sourceText : null,
       richDoc: editor && this.session.mode === 'wysiwyg' ? editor.state.doc : null,
     };
@@ -89,6 +97,7 @@ export class SaveController {
       }
     }
 
+    if (previous) previous.request.next = request;
     const run = async () => {
       // A dependent Save must never fall back to the old path after a failed
       // or cancelled Save As. A new Save As chooses its own destination.
@@ -113,13 +122,23 @@ export class SaveController {
     return this.workspace.tabs.includes(request.tab) && request.tab.generation === request.generation;
   }
 
-  private async chooseTarget(tab: WorkspaceTab): Promise<SaveTarget | null> {
+  private async chooseTarget(request: SaveRequest): Promise<SaveTarget | null> {
+    const { tab } = request;
     const chosen = await desktop.pickSaveFile(defaultSaveFileName(tab.title));
     if (!chosen) return null;
     const stamp = await desktop.fileStamp(chosen);
     const path = stamp.path || chosen;
     const sameFile = tab.path && pathsEqual(tab.path, path);
-    return { path, expected: sameFile ? tab.diskFingerprint : expectedFingerprintForChosenTarget(stamp) };
+    const target = { path, expected: sameFile ? tab.diskFingerprint : expectedFingerprintForChosenTarget(stamp) };
+    if (!tab.path || !changesDirectory(tab.path, path) || !this.current(request)) return target;
+    const images = localImageDestinations(request.markdown);
+    if (!images.length) return target;
+    const { confirmSaveWithImages } = await import('../ui/save-with-images');
+    if (!this.current(request)) return null;
+    const count = new Set(images.map(image => image.relativePath)).size;
+    const choice = await confirmSaveWithImages(this.actions.getModalHost(), count);
+    if (choice === 'cancel') return null;
+    return choice === 'copy' ? { ...target, images } : target;
   }
 
   private confirmedTarget(path: string, stamp: FileStamp): SaveTarget {
@@ -132,12 +151,18 @@ export class SaveController {
     };
   }
 
-  private async prompt(tab: WorkspaceTab, path: string, stamp: FileStamp): Promise<ConflictChoice> {
+  private async prompt(tab: WorkspaceTab, path: string, stamp: FileStamp, markdown?: string): Promise<ConflictChoice> {
     if (this.prompting) return 'cancel';
     this.prompting = true;
     try {
       const title = tab.path && pathsEqual(tab.path, path) ? tab.title : fileNameFromPath(path) || tab.title;
-      return await this.actions.confirm({ title, path, exists: stamp.exists });
+      return await this.actions.confirm({
+        title, path, exists: stamp.exists,
+        current: markdown ?? (tab === this.workspace.active
+          ? this.session.getCurrentMarkdown() : draftForSave(tab)),
+        fingerprint: stamp.fingerprint,
+        size: stamp.size,
+      });
     } finally {
       this.prompting = false;
     }
@@ -165,7 +190,7 @@ export class SaveController {
     if (confirmed) {
       target = this.confirmedTarget(tab.path ?? confirmed.path, confirmed);
     } else if (request.saveAs || !tab.path) {
-      target = await this.chooseTarget(tab);
+      target = await this.chooseTarget(request);
     } else {
       target = { path: tab.path, expected: tab.diskFingerprint };
     }
@@ -181,10 +206,19 @@ export class SaveController {
 
       let stamp: FileStamp;
       try {
-        const result = await desktop.writeMarkdownFileChecked(path, request.markdown, expected);
+        let result: CheckedWriteResult;
+        let paths: ImagePaths | undefined;
+        if (target.images) {
+          if (!tab.path) return false;
+          const copy = await writeWithImages(tab.path, path, request.markdown, expected, target.images);
+          result = copy.outcome;
+          paths = copy.paths;
+        } else {
+          result = await desktop.writeMarkdownFileChecked(path, request.markdown, expected);
+        }
         if (!this.current(request)) return false;
         if (result.status === 'written') {
-          await this.applySuccess(request, target, result);
+          await this.applySuccess(request, target, result, paths);
           return true;
         }
         stamp = result.current;
@@ -193,23 +227,57 @@ export class SaveController {
       }
 
       if (tab.path && pathsEqual(tab.path, path)) tab.lastConflictKey = conflictKey(stamp);
-      const choice = await this.prompt(tab, path, stamp);
+      const choice = await this.prompt(tab, path, stamp, request.markdown);
       if (!this.current(request) || choice === 'cancel') return false;
       if (choice === 'reload') return this.files.reload(tab, path, true);
       if (choice === 'saveAs') {
-        target = await this.chooseTarget(tab);
+        target = await this.chooseTarget(request);
       } else {
         if ((choice === 'overwrite') !== stamp.exists) return false;
-        target = this.confirmedTarget(path, stamp);
+        target = { ...this.confirmedTarget(path, stamp), images: target.images };
       }
     }
     this.actions.toast('保存失败：冲突未能解决', 'error');
     return false;
   }
 
-  private async applySuccess(request: SaveRequest, target: SaveTarget, result: WrittenFileResult): Promise<void> {
+  private applyImagePaths(request: SaveRequest, paths: ImagePaths): void {
+    const { tab } = request;
+    // Saves queued while the picker or copy was pending captured the previous folder's references too.
+    for (let pending: SaveRequest | undefined = request; pending; pending = pending.next) {
+      if (pending.generation !== request.generation) break;
+      const original = pending.markdown;
+      pending.markdown = rewriteImagePaths(original, paths);
+      if (pending.sourceRaw !== null) {
+        pending.sourceRaw = pending.sourceRaw === original ? pending.markdown : rewriteImagePaths(pending.sourceRaw, paths);
+      }
+      if (pending.richDoc) pending.richDoc = rewriteImageSnapshot(pending.richDoc, paths);
+    }
+    if (tab !== this.workspace.active) {
+      const selection = tab.selection?.mode === 'source' ? tab.selection : undefined;
+      tab.draftMarkdown = rewriteImagePaths(tab.draftMarkdown, paths, selection);
+    } else if (this.session.mode === 'source') {
+      const editor = this.actions.getSourceEditor();
+      const selection = { from: editor.selectionStart, to: editor.selectionEnd };
+      const direction = editor.selectionDirection;
+      const scroll = editor.scrollTop;
+      const raw = rewriteImagePaths(editor.value, paths, selection);
+      if (raw === editor.value) return;
+      editor.value = raw;
+      this.session.sourceText = raw;
+      editor.setSelectionRange(selection.from, selection.to, direction);
+      editor.scrollTop = scroll;
+      this.session.recordSelection(tab);
+    }
+  }
+
+  private async applySuccess(
+    request: SaveRequest, target: SaveTarget, result: WrittenFileResult, paths?: ImagePaths,
+  ): Promise<void> {
+    if (paths) this.applyImagePaths(request, paths);
     const { tab, markdown, revision } = request;
     const path = result.path || target.path;
+    const moved = changesDirectory(tab.path, path);
     tab.path = path;
     tab.title = fileNameFromPath(path) || tab.title;
     tab.baselineMarkdown = markdown;
@@ -226,14 +294,15 @@ export class SaveController {
       state.diskFingerprint = result.fingerprint;
       state.diskModifiedMs = null;
       state.savedRevision = revision;
+      if (moved && this.session.editor) refreshImageDirectory(this.session.editor, path, paths);
       this.session.markSaved(markdown, request.richDoc, request.sourceRaw);
       tab.draftMarkdown = this.session.getDraftMarkdown();
       tab.isDirty = this.session.mode === 'source'
-        ? normalizeMarkdown(tab.draftMarkdown) !== markdown
+        ? draftForSave(tab) !== markdown
         : this.session.isDirty();
       state.isDirty = tab.isDirty;
     } else {
-      tab.isDirty = normalizeMarkdown(tab.draftMarkdown) !== markdown;
+      tab.isDirty = draftForSave(tab) !== markdown;
     }
 
     this.actions.refresh(tab);

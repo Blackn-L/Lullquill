@@ -1,0 +1,35 @@
+.tiptap [data-toc] {
+  margin: 0 0 1.25em;
+  padding-inline-start: 1em;
+  border-inline-start: 2px solid var(--lq-border);
+  color: var(--lq-text-muted);
+  font-size: 0.94em;
+  line-height: 1.6;
+}
+
+.tiptap [data-toc] > strong {
+  display: block;
+  margin-bottom: 0.25em;
+}
+
+.tiptap [data-toc] a {
+  display: block;
+  width: fit-content;
+  max-width: calc(100% - var(--toc-depth) * min(1.25em, 5%));
+  margin-inline-start: calc(var(--toc-depth) * min(1.25em, 5%));
+  padding-block: 0.08em;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.tiptap [data-toc] a:hover,
+.tiptap [data-toc] a:focus-visible {
+  text-decoration: underline;
+}
+
+.tiptap [data-toc] a:focus-visible,
+.tiptap [data-toc].ProseMirror-selectednode {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: 2px;
+}

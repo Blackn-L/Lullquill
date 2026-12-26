@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import type { Editor } from '@tiptap/core';
+import { open } from '@tauri-apps/plugin-dialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -21,14 +22,19 @@ import {
 import { Input } from '@/components/ui/input';
 import {
   ASSETS_DIRECTORY,
+  IMAGE_EXTENSIONS,
   classifyImageAssets,
   defaultReferenceCaseInsensitive,
   fileNameOfPath,
   formatBytes,
+  forEachRenderedImage,
+  normalizeAssetReference,
   normalizeRenamedImageFileName,
   planImageReferenceRewrite,
   renameRichImageReferences,
   type ImageReferenceMatchOptions,
+  type ImageReferenceRewritePlan,
+  type MissingImageReference,
 } from '@/images/image-assets';
 import {
   createNativeImageGateway,
@@ -36,6 +42,7 @@ import {
   type ImageAsset,
   type ImageGateway,
   type ImageToastKind,
+  type TrashedImage,
 } from '@/images/image-bridge';
 import type { ModalApi, ModalHost } from './modal';
 import '@/styles/images.css';
@@ -59,6 +66,7 @@ export type ImageReferenceUpdater = (
 export interface ImageManagerOptions {
   documentPath: string | null;
   getMarkdown: () => string;
+  isCurrentDocument?: () => boolean;
   mode: 'wysiwyg' | 'source';
   editor: Editor | null;
   onToast: (message: string, kind: ImageToastKind) => void;
@@ -77,7 +85,23 @@ interface RenameDraft {
   error: string | null;
 }
 
-type Operation = { kind: 'trash' } | { kind: 'rename'; relativePath: string };
+type Operation = { kind: 'trash' | 'restore' | 'repair' } | { kind: 'rename'; relativePath: string };
+
+// Restoring the same path doesn't dispatch an editor transaction. Retry only
+// matching rendered images, keeping the original Markdown and undo history.
+function reloadImage(editor: Editor, path: string, caseInsensitive: boolean) {
+  forEachRenderedImage(editor, (image, raw) => {
+    const src = normalizeAssetReference(raw);
+    if (src !== path && !(caseInsensitive && src?.toLowerCase() === path.toLowerCase())) return;
+    const url = image.getAttribute('src');
+    if (url) image.setAttribute('src', url);
+  });
+}
+
+function batchTime(batch: string) {
+  const date = new Date(Number(batch));
+  return Number.isNaN(date.getTime()) ? batch : date.toLocaleString('zh-CN', { hour12: false });
+}
 
 function modalStyle(width: number): CSSProperties {
   return { '--lq-modal-width': `${width}px` } as CSSProperties;
@@ -100,6 +124,9 @@ function ImageManagerDialog({
   );
 
   const [assets, setAssets] = useState<ImageAsset[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashed, setTrashed] = useState<TrashedImage[] | null>(null);
+  const [trashError, setTrashError] = useState<string | null>(null);
   const [status, setStatus] = useState<LoadState>(() => (documentPath ? 'loading' : 'ready'));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -201,7 +228,32 @@ function ImageManagerDialog({
     void loadAssets();
   }, [loadAssets]);
 
+  // A long-lived document can have many batches. Scan them only on demand.
+  useEffect(() => {
+    if (!trashOpen || !documentPath || status !== 'ready' || !gateway.listTrashedImages) return;
+    let cancelled = false;
+    setTrashed(null);
+    setTrashError(null);
+    void gateway.listTrashedImages(documentPath).then(
+      entries => {
+        if (!cancelled) setTrashed(entries);
+      },
+      error => {
+        if (!cancelled) setTrashError(imageErrorMessage(error));
+      },
+    );
+    return () => { cancelled = true; };
+  }, [assets, documentPath, gateway, status, trashOpen]);
+
   const caseInsensitive = useMemo(() => defaultReferenceCaseInsensitive(), []);
+  const matchOptions: ImageReferenceMatchOptions = useMemo(() => ({
+    caseInsensitive,
+    existingAssetPaths: assets.map(item => item.relativePath),
+  }), [assets, caseInsensitive]);
+  const updater = options.onRenameReference ?? options.renameReference;
+  const richEditor = options.mode === 'wysiwyg' && options.editor && !options.editor.isDestroyed
+    ? options.editor
+    : null;
   let markdown = '';
   if (documentPath) {
     markdown = readMarkdownSnapshot() ?? '';
@@ -304,6 +356,84 @@ function ImageManagerDialog({
     }
   };
 
+  const updateReferences = async (
+    oldRel: string,
+    newRel: string,
+    plan: ImageReferenceRewritePlan | null,
+    action: 'rename' | 'repair',
+  ) => {
+    let referenceError: string | null = null;
+    if (newRel !== oldRel) {
+      try {
+        if (updater) {
+          await updater(oldRel, newRel, matchOptions);
+        } else if (richEditor) {
+          const updatedCount = renameRichImageReferences(richEditor, oldRel, newRel, matchOptions);
+          if (plan && plan.replacementCount > 0 && updatedCount < plan.replacementCount) {
+            throw new Error(`编辑器仅更新了 ${updatedCount}/${plan.replacementCount} 处图片引用`);
+          }
+          if (updatedCount === 0 && plan && plan.renderedReferenceCount > 0) {
+            throw new Error('未能定位富文本编辑器中的图片引用');
+          }
+        } else if (action === 'repair') {
+          throw new Error('没有可用的文档引用更新方式');
+        }
+
+        // Independently verify through the host's live snapshot that no old
+        // live reference remains (a silent no-op callback is caught here).
+        const afterMarkdown = readMarkdownSnapshot();
+        if (action === 'repair') {
+          const verified = afterMarkdown !== null
+            && planImageReferenceRewrite(afterMarkdown, newRel, newRel, matchOptions).renderedReferenceCount > 0;
+          if (!verified) throw new Error('未能确认新的图片引用');
+        }
+        if (afterMarkdown !== null) {
+          const remaining = planImageReferenceRewrite(afterMarkdown, oldRel, newRel, matchOptions);
+          if (
+            remaining.replacementCount > 0
+            || remaining.renderedReferenceCount > 0
+            || remaining.unresolved.length > 0
+          ) {
+            throw new Error('文档中仍存在未更新的图片引用');
+          }
+        }
+      } catch (error) {
+        referenceError = imageErrorMessage(error);
+      }
+    }
+
+    // An updater can throw after it already changed the document (or leave it
+    // partially updated). Inspect the live snapshot before deciding whether a
+    // disk rollback is safe: rolling back a fully updated document would
+    // itself break every rewritten reference.
+    let skipRollback = false;
+    let callbackErrorNotice: string | null = null;
+    if (referenceError && newRel !== oldRel) {
+      const failureSnapshot = readMarkdownSnapshot();
+      if (action === 'repair' && failureSnapshot === null) skipRollback = true;
+      if (failureSnapshot !== null) {
+        const oldRemaining = planImageReferenceRewrite(failureSnapshot, oldRel, newRel, matchOptions);
+        const newRemaining = planImageReferenceRewrite(failureSnapshot, newRel, newRel, matchOptions);
+        const oldPresent = oldRemaining.replacementCount > 0
+          || oldRemaining.renderedReferenceCount > 0
+          || oldRemaining.unresolved.length > 0;
+        const newPresent = newRemaining.replacementCount > 0
+          || newRemaining.renderedReferenceCount > 0
+          || newRemaining.unresolved.length > 0;
+        if (!oldPresent && newPresent) {
+          // The document is already fully migrated; keep disk and doc at newRel.
+          callbackErrorNotice = referenceError;
+          referenceError = null;
+        } else if (oldPresent && newPresent) {
+          // Partial update: rolling back would break the refs already moved.
+          skipRollback = true;
+        }
+      }
+    }
+
+    return { referenceError, skipRollback, callbackErrorNotice };
+  };
+
   const submitRename = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!documentPath || !rename || operationRef.current !== null) {
@@ -329,15 +459,6 @@ function ImageManagerDialog({
     }
 
     const expectedNewRel = `${ASSETS_DIRECTORY}/${validated.fileName}`;
-    const existingAssetPaths = assets.map(item => item.relativePath);
-    const matchOptions: ImageReferenceMatchOptions = { caseInsensitive, existingAssetPaths };
-    const updater = options.onRenameReference ?? options.renameReference;
-    const richEditor =
-      options.mode === 'wysiwyg' && options.editor && !options.editor.isDestroyed
-        ? options.editor
-        : null;
-    const canAutoUpdateRich = !updater && richEditor !== null;
-
     // Preflight against the live Markdown before touching the disk. Anything
     // that looks like a live image/link reference but was not covered by the
     // rewrite is refused explicitly instead of renaming into a broken link.
@@ -365,7 +486,7 @@ function ImageManagerDialog({
         || plan.renderedReferenceCount > 0
         || plan.unresolved.length > 0
       : wasReferenced;
-    if (!updater && !canAutoUpdateRich && needsDocumentUpdate) {
+    if (!updater && !richEditor && needsDocumentUpdate) {
       const message = options.mode === 'source'
         ? '当前为源码模式且未接入引用更新适配器，无法自动更新文档中的图片引用，已取消重命名（未修改文件）。'
         : '富文本编辑器不可用，无法自动更新文档中的图片引用，已取消重命名（未修改文件）。';
@@ -409,68 +530,8 @@ function ImageManagerDialog({
     // even if the component was force-unmounted: closing the dialog through
     // normal routes is blocked while the operation is active, and an external
     // unmount must still not leave disk and document inconsistent.
-    let referenceError: string | null = null;
-    if (newRel !== oldRel) {
-      try {
-        if (updater) {
-          await updater(oldRel, newRel, matchOptions);
-        } else if (canAutoUpdateRich && richEditor) {
-          const updatedCount = renameRichImageReferences(richEditor, oldRel, newRel, matchOptions);
-          if (plan && plan.replacementCount > 0 && updatedCount < plan.replacementCount) {
-            throw new Error(`编辑器仅更新了 ${updatedCount}/${plan.replacementCount} 处图片引用`);
-          }
-          if (updatedCount === 0 && plan && plan.renderedReferenceCount > 0) {
-            throw new Error('未能定位富文本编辑器中的图片引用');
-          }
-        } else if (needsDocumentUpdate) {
-          throw new Error('没有可用的文档引用更新方式');
-        }
-
-        // Independently verify through the host's live snapshot that no old
-        // live reference remains (a silent no-op callback is caught here).
-        const afterMarkdown = readMarkdownSnapshot();
-        if (afterMarkdown !== null) {
-          const remaining = planImageReferenceRewrite(afterMarkdown, oldRel, newRel, matchOptions);
-          if (
-            remaining.replacementCount > 0
-            || remaining.renderedReferenceCount > 0
-            || remaining.unresolved.length > 0
-          ) {
-            throw new Error('文档中仍存在未更新的图片引用');
-          }
-        }
-      } catch (error) {
-        referenceError = imageErrorMessage(error);
-      }
-    }
-
-    // An updater can throw after it already changed the document (or leave it
-    // partially updated). Inspect the live snapshot before deciding whether a
-    // disk rollback is safe: rolling back a fully updated document would
-    // itself break every rewritten reference.
-    let skipRollback = false;
-    let callbackErrorNotice: string | null = null;
-    if (referenceError && newRel !== oldRel) {
-      const failureSnapshot = readMarkdownSnapshot();
-      if (failureSnapshot !== null) {
-        const oldRemaining = planImageReferenceRewrite(failureSnapshot, oldRel, newRel, matchOptions);
-        const newRemaining = planImageReferenceRewrite(failureSnapshot, newRel, newRel, matchOptions);
-        const oldPresent = oldRemaining.replacementCount > 0
-          || oldRemaining.renderedReferenceCount > 0
-          || oldRemaining.unresolved.length > 0;
-        const newPresent = newRemaining.replacementCount > 0
-          || newRemaining.renderedReferenceCount > 0
-          || newRemaining.unresolved.length > 0;
-        if (!oldPresent && newPresent) {
-          // The document is already fully migrated; keep disk and doc at newRel.
-          callbackErrorNotice = referenceError;
-          referenceError = null;
-        } else if (oldPresent && newPresent) {
-          // Partial update: rolling back would break the refs already moved.
-          skipRollback = true;
-        }
-      }
-    }
+    const { referenceError, skipRollback, callbackErrorNotice } =
+      await updateReferences(oldRel, newRel, plan, 'rename');
 
     if (referenceError) {
       // Best-effort rollback so disk and document stay consistent. The old
@@ -599,6 +660,91 @@ function ImageManagerDialog({
     }
   };
 
+  const recover = async (
+    kind: 'restore' | 'repair',
+    action: (documentPath: string) => Promise<string | null>,
+  ) => {
+    if (!documentPath || busy || operationRef.current !== null) return;
+    beginOperation({ kind });
+    setRename(null);
+    setActionError(null);
+    try {
+      const restored = await action(documentPath);
+      if (!restored) return; // The picker was cancelled.
+      if (richEditor && !richEditor.isDestroyed && options.isCurrentDocument?.() !== false) {
+        reloadImage(richEditor, restored, caseInsensitive);
+      }
+      const verb = kind === 'restore' ? '已还原' : '已重新定位';
+      toast(`${verb}：${restored}`, 'success');
+      notifyChanged();
+    } catch (error) {
+      const message = imageErrorMessage(error);
+      if (aliveRef.current) setActionError(message);
+      toast(message, 'error');
+    } finally {
+      endOperation();
+    }
+    if (aliveRef.current) await loadAssets();
+  };
+
+  const restore = (item: TrashedImage) => {
+    const restoreImage = gateway.restoreTrashedImage;
+    if (!restoreImage) return;
+    void recover('restore', path => restoreImage(path, item.batch, item.fileName));
+  };
+
+  const repair = (missing: MissingImageReference) => {
+    const repairImage = gateway.repairMissingImage;
+    if (!repairImage) return;
+    void recover('repair', async path => {
+      const snapshot = readMarkdownSnapshot();
+      if (snapshot === null) throw new Error('无法读取当前文档，请重新打开图片资源。');
+      const source = await open({
+        title: `重新定位 ${missing.fileName}`,
+        multiple: false,
+        directory: false,
+        filters: [{ name: '图片', extensions: [...IMAGE_EXTENSIONS] }],
+      });
+      if (typeof source !== 'string' || !source) return null;
+      const isCurrent = () => aliveRef.current && options.isCurrentDocument?.() !== false
+        && readMarkdownSnapshot() === snapshot;
+      if (!isCurrent()) throw new Error('文档已变化，请重新打开图片资源。');
+
+      const oldRel = missing.relativePath;
+      const direct = oldRel === `${ASSETS_DIRECTORY}/${missing.fileName}`;
+      const asset = await repairImage(path, direct ? oldRel : null, source);
+      const newRel = asset.relativePath;
+      if (newRel === oldRel) return newRel;
+
+      // A format change, occupied target or nested reference needs a fresh
+      // asset. Reuse rename verification, but only undo the newly made copy.
+      const plan = planImageReferenceRewrite(snapshot, oldRel, newRel, matchOptions);
+      let error: string;
+      if (!isCurrent()) {
+        error = '文档已变化，请重新打开图片资源。';
+      } else if (plan.unresolved.length || !plan.replacementCount) {
+        error = '无法安全地自动更新全部图片引用。';
+      } else {
+        const result = await updateReferences(oldRel, newRel, plan, 'repair');
+        if (!result.referenceError) {
+          if (result.callbackErrorNotice) toast(result.callbackErrorNotice, 'error');
+          return newRel;
+        }
+        if (result.skipRollback) {
+          throw new Error(`${result.referenceError}，已保留 ${newRel}，请检查文档引用。`);
+        }
+        error = result.referenceError;
+      }
+      try {
+        const moved = await gateway.trashImageAssets(path, [newRel]);
+        if (!moved.includes(newRel)) throw new Error('未能移入回收站');
+      } catch (rollbackError) {
+        throw new Error(`${error} 副本 ${newRel} 回收失败：${imageErrorMessage(rollbackError)}`);
+      }
+      throw new Error(`${error} 新副本已移到回收站。`);
+    });
+  };
+
   return (
     <Dialog
       open
@@ -639,8 +785,7 @@ function ImageManagerDialog({
           aria-busy={operation !== null ? true : undefined}
         >
           <DialogDescription className="image-manager__intro">
-            本地图片保存在当前文档的 assets 目录。未引用的图片可以移到回收目录
-            .lullquill-trash，之后仍可从那里恢复。
+            本地图片保存在文档同级的 assets 目录。未引用的图片可移到回收站。
           </DialogDescription>
 
           {!documentPath ? (
@@ -844,7 +989,7 @@ function ImageManagerDialog({
                         缺失引用 ({classification.missing.length})
                       </h3>
                       <p className="image-manager__section-hint">
-                        文档引用了这些图片，但 assets 目录中没有对应文件。
+                        选择本地图片补回缺失文件。格式不同或原名已被占用时，将另存副本并更新引用。
                       </p>
                       <ul className="image-manager__list image-manager__list--missing">
                         {classification.missing.map(reference => (
@@ -868,13 +1013,83 @@ function ImageManagerDialog({
                             <span className="image-manager__badge image-manager__badge--missing">
                               引用缺失
                             </span>
-                            <span className="image-manager__missing-spacer" aria-hidden="true" />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              data-action="repair-image"
+                              aria-label={`重新定位 ${reference.fileName}`}
+                              onClick={() => repair(reference)}
+                              disabled={busy || !gateway.repairMissingImage}
+                            >
+                              重新定位…
+                            </Button>
                           </li>
                         ))}
                       </ul>
                     </section>
                   )}
                 </>
+              )}
+              {gateway.listTrashedImages && gateway.restoreTrashedImage && (
+                <section className="image-manager__recycle" aria-label="图片回收站">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-action="toggle-image-trash"
+                    aria-expanded={trashOpen}
+                    disabled={busy}
+                    onClick={() => setTrashOpen(value => !value)}
+                  >
+                    <span className="image-manager__chevron" aria-hidden="true" />
+                    回收站
+                  </Button>
+                  {trashOpen && (
+                    trashError ? (
+                      <p className="image-manager__alert" role="alert">{trashError}</p>
+                    ) : !trashed?.length ? (
+                      <p className="image-manager__section-hint" role="status">
+                        {trashed ? '回收站为空' : '正在读取回收站…'}
+                      </p>
+                    ) : (
+                      <>
+                        <p className="image-manager__section-hint">
+                          还原到 assets 目录。遇到同名文件时保留两份，现有引用不变。
+                        </p>
+                        <ul className="image-manager__list image-manager__list--recycle">
+                          {trashed.map(item => (
+                            <li
+                              key={`${item.batch}/${item.fileName}`}
+                              className="image-manager__row image-manager__row--recycle"
+                            >
+                              <div className="image-manager__file">
+                                <span className="image-manager__name" title={item.fileName}>
+                                  {item.fileName}
+                                </span>
+                                <span className="image-manager__path" title={item.batch}>
+                                  {batchTime(item.batch)} 移入
+                                </span>
+                              </div>
+                              <span className="image-manager__size">{formatBytes(item.bytes)}</span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                data-action="restore-image"
+                                aria-label={`还原 ${item.fileName}（${batchTime(item.batch)} 移入）`}
+                                disabled={busy}
+                                onClick={() => restore(item)}
+                              >
+                                还原
+                              </Button>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )
+                  )}
+                </section>
               )}
             </>
           )}

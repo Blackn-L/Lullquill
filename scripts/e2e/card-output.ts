@@ -1,0 +1,158 @@
+import path from 'node:path';
+import { check, createNativeDesktop, eq, mockRoot, required, section, url } from './harness.ts';
+
+await section('card-output', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const file = path.join(mockRoot, '湖边手记.md');
+    mock.startupFile = file;
+    mock.setFile(file, '磁盘原稿');
+    mock.setFile('图 1.png', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=');
+    const item = p.locator('[data-menu-item="file.exportCards"]');
+    const toggle = p.locator('[data-menu-item="view.showCardExport"]');
+    const dialog = p.locator('.modal--cards');
+    const canvas = dialog.locator('canvas');
+    const scope = p.locator('#cards-scope');
+    const paging = p.locator('.cards-paging [aria-live]');
+    const text = () => canvas.getAttribute('aria-label');
+    const open = async () => {
+      await p.locator('#menubar-button-file').click();
+      await item.click();
+      await dialog.waitFor();
+    };
+    const dismiss = async () => {
+      await p.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+    };
+    const calls = () => mock.calls.filter(call => call.cmd === 'export_card_images');
+    const remote: string[] = [];
+    p.on('request', req => {
+      if (req.url().includes('example.invalid')) remote.push(req.url());
+    });
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await p.locator('#menubar-button-view').click();
+    eq(await toggle.getAttribute('aria-checked'), 'true', 'image export is available by default');
+    await toggle.click();
+    await p.reload({ waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await p.locator('#menubar-button-file').click();
+    eq(await item.count(), 0, 'hidden command stays out of the file menu after restart');
+    await p.keyboard.press('Escape');
+    await p.locator('#menubar-button-view').click();
+    await toggle.click();
+
+    await p.evaluate(() => {
+      const editor = window.__lqTest.editor;
+      editor.commands.setContent('前**选中文字**后', { contentType: 'markdown' });
+      editor.commands.setTextSelection({ from: 2, to: 6 });
+    });
+    await open();
+    await canvas.waitFor();
+    eq(await scope.inputValue(), 'selection', 'rich selection is the default scope');
+    check((await text())?.endsWith('选中文字'), 'preview contains only the selected text');
+    await scope.selectOption('document');
+    await canvas.waitFor();
+    check((await text())?.includes('前选中文字后'), 'scope switch renders the whole draft');
+    await dismiss();
+    check(await p.evaluate(() => window.__lqTest.editor.isFocused && window.getSelection()?.toString() === '选中文字'),
+      'closing restores rich focus and selection');
+
+    await p.keyboard.press('ControlOrMeta+/');
+    const source = p.locator('#source-editor');
+    const raw = [
+      '# 湖畔', '![木屋](图%201.png)', '<!-- page -->', '**第二张**', '![远山](https://example.invalid/photo.jpg)',
+      '## 回家', '最后一页',
+    ].join('\n\n');
+    await source.fill(raw);
+    await source.evaluate(() => {
+      const field = window.__lqTest.source;
+      const from = field.value.indexOf('**');
+      field.setSelectionRange(from, from + 7, 'backward');
+    });
+    const before = await mock.state();
+    await open();
+    await canvas.waitFor();
+    check((await text())?.endsWith('第二张'), 'selected source renders Markdown marks');
+    eq(mock.calls.filter(c => c.cmd === 'read_export_image').length, 0, 'selection leaves other images unread');
+    await scope.selectOption('document');
+    await canvas.waitFor();
+    eq(await paging.textContent(), '1 / 3', 'manual and heading breaks create three pages');
+    check((await text())?.includes('木屋'), 'first page includes the decoded local image');
+    check((await dialog.locator('.cards-warnings').textContent())?.includes('1 张'), 'missing image is reported once');
+    eq(remote.length, 0, 'the preview never requests a remote image');
+    const png = await canvas.evaluate(el => (el as HTMLCanvasElement).toDataURL().split(',')[1]);
+    await p.locator('#cards-next').click();
+    check((await text())?.includes('远山'), 'remote image keeps its alt text');
+    await p.keyboard.press('ArrowRight');
+    check((await text())?.includes('最后一页'), 'arrow keys page through the preview');
+    await p.locator('#cards-save-all').click();
+    await dialog.locator('.cards-notice', { hasText: '已导出' }).waitFor();
+    const batch = required(calls()[0], 'image export call').args;
+    eq(batch.documentPath, file, 'native command receives the original path');
+    eq(batch.name, '湖边手记', 'batch name uses the original stem');
+    eq(batch.images.length, 3, 'all pages reach the native dialog');
+    // Chromium's toBlob and toDataURL can compress the same pixels differently.
+    check(await p.evaluate(async sources => {
+      const pixels = await Promise.all(sources.map(async data => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,' + data;
+        await image.decode();
+        const sheet = document.createElement('canvas');
+        sheet.width = image.naturalWidth;
+        sheet.height = image.naturalHeight;
+        const context = sheet.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, sheet.width, sheet.height).data;
+      }));
+      return pixels[0].length === pixels[1].length && pixels[0].every((value, i) => value === pixels[1][i]);
+    }, [png, batch.images[0]]), 'first exported PNG matches every pixel of the preview');
+    const bytes = Buffer.from(batch.images[2], 'base64');
+    eq(bytes.readUInt32BE(16), 1080, 'PNG width');
+    eq(bytes.readUInt32BE(20), 1440, 'PNG height');
+    await p.locator('#cards-settings').click();
+    await p.locator('#cards-by-heading').uncheck();
+    eq(await paging.textContent(), '1 / 2', 'manual break still applies without heading pagination');
+    await p.locator('#cards-cover').check();
+    await p.locator('#cards-cover-title').fill('封面题字');
+    check((await text())?.includes('封面题字'), 'cover can have a different title');
+    await p.locator('#cards-ratio').selectOption('1:1');
+    await p.locator('#cards-theme').selectOption('night');
+    await p.locator('#cards-format').selectOption('jpeg');
+    await p.locator('#cards-next').click();
+    mock.cardExportResult = false;
+    await p.locator('#cards-save').click();
+    await dialog.locator('.cards-notice', { hasText: '取消' }).waitFor();
+    mock.cardExportResult = true;
+    await p.locator('#cards-save').click();
+    await dialog.locator('.cards-notice', { hasText: '已导出' }).waitFor();
+    const single = required(calls()[2], 'retried image save').args;
+    eq(single.format, 'jpeg', 'save this page uses the chosen format');
+    eq(single.images.length, 1, 'save this page sends exactly one image');
+    eq(await p.evaluate(async data => {
+      const image = new Image();
+      image.src = 'data:image/jpeg;base64,' + data;
+      await image.decode();
+      return image.naturalWidth + 'x' + image.naturalHeight;
+    }, single.images[0]), '1080x1080', 'JPEG decodes at the chosen size');
+    await p.locator('#cards-ratio').selectOption('long');
+    check((await text())?.includes('最后一页') && (await text())?.includes('封面题字'), 'long image combines all pages');
+    await dismiss();
+    eq(await source.inputValue(), raw, 'layout changes do not edit Markdown');
+    eq((await mock.state()).revision, before.revision, 'draft revision stays intact');
+    eq(mock.files.get(file), '磁盘原稿', 'export leaves the disk document intact');
+    check(await p.evaluate(() => {
+      const field = window.__lqTest.source;
+      return field === document.activeElement && field.selectionDirection === 'backward'
+        && field.value.slice(field.selectionStart, field.selectionEnd) === '**第二张**';
+    }), 'focus and backward selection return to the source');
+    await source.fill('');
+    await open();
+    await dialog.getByText(/没有可导出|暂无可导出/).first().waitFor();
+    check(await p.locator('#cards-save').isDisabled(), 'empty drafts cannot be saved as blank images');
+    await dismiss();
+  } finally {
+    await mock.close();
+  }
+});

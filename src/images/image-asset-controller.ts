@@ -1,5 +1,7 @@
 import type { Editor } from '@tiptap/core';
+import { MARKDOWN_EXTENSIONS, toErrorMessage } from '../bridge';
 import { formatShortcut } from '../lib/platform';
+import { normalizePathKey } from '../lib/workspace';
 import {
   insertTextareaTextUndoable,
   type TextareaEditFallbackInfo,
@@ -21,6 +23,7 @@ import {
   collectDroppedImageFiles,
   encodeBase64,
   escapeMarkdownAlt,
+  fileExtension,
   fileNameOfPath,
   formatAssetDestination,
   hasFileTransferPayload,
@@ -45,13 +48,15 @@ export interface ImageAssetHost {
   getDocumentId?(): string | null;
   /**
    * Optional interaction guard consulted before accepting any image paste,
-   * drop or queued save/insert (including Tauri native drag-drop payloads).
+   * drop or queued save/insert/open (including Tauri native drag-drop payloads).
    * Return true when the shell is owned by a modal dialog or other blocking
    * interaction: the gesture is ignored silently and nothing is saved or
    * inserted into the editor behind it. Omit the field for the legacy
    * always-open behaviour. Throwing is treated as blocked (fail closed).
    */
   isInteractionBlocked?(): boolean;
+  /** Open a native drop's unique document paths in the order they were dropped. */
+  openDroppedDocuments?: (paths: string[]) => Promise<void>;
   getMode(): 'wysiwyg' | 'source';
   getEditor(): Editor | null;
   getSourceTextarea(): HTMLTextAreaElement | null;
@@ -98,6 +103,12 @@ const MESSAGE_INSERT_FAILED = '图片已保存，但插入编辑器失败';
 const MESSAGE_SOURCE_UNDO_UNAVAILABLE = `图片已插入，但当前环境不支持原生撤销，无法用 ${formatShortcut('Ctrl+Z')} 撤回`;
 const MESSAGE_TOO_LARGE = '图片超过 20 MB 大小限制，无法保存';
 
+/** Only native filesystem paths may reach the host's document reader. */
+function isDroppedDocumentPath(path: string): boolean {
+  const absolute = /^(?:\/|[a-zA-Z]:[\\/]|\\\\)/.test(path);
+  return absolute && !/[\\/\s]$/.test(path) && MARKDOWN_EXTENSIONS.includes(fileExtension(path));
+}
+
 /**
  * Self-contained paste/drop pipeline for local image assets.
  *
@@ -108,7 +119,8 @@ const MESSAGE_TOO_LARGE = '图片超过 20 MB 大小限制，无法保存';
  *   `save_image_asset`; Tauri's native drag-drop listener imports real paths
  *   via `import_image_asset_file`. When the native listener is active DOM file
  *   drops are ignored so one gesture can never insert twice.
- * - All saves and insertions run through one sequential queue.
+ * - Document drops use that same native listener and queue. A mixed drop
+ *   opens documents without inserting images into either the old or new tab.
  */
 export class ImageAssetController {
   private readonly gateway: ImageGateway;
@@ -135,7 +147,7 @@ export class ImageAssetController {
     return !this.usingDefaultGateway || isTauriRuntime();
   }
 
-  /** True while at least one image is queued, saving or inserting. */
+  /** True while an image import or native document drop is pending. */
   get isImporting(): boolean {
     return this.pendingCount > 0;
   }
@@ -200,27 +212,52 @@ export class ImageAssetController {
    * the native listener and tests share one entry point.
    */
   importNativePaths(paths: readonly string[]): Promise<void> {
-    if (this.disposed || this.isInteractionBlocked()) {
+    if (this.disposed || this.isInteractionBlocked() || !Array.isArray(paths)) {
       return Promise.resolve();
     }
-    const uniqueImages: string[] = [];
-    const seen = new Set<string>();
-    if (Array.isArray(paths)) {
-      for (const path of paths) {
-        if (typeof path === 'string' && isImageFilePath(path) && !seen.has(path)) {
-          seen.add(path);
-          uniqueImages.push(path);
+    const images = new Set<string>();
+    const documents: string[] = [];
+    const seenDocuments = new Set<string>();
+    for (const path of paths) {
+      if (typeof path !== 'string' || path.includes('\0')) {
+        continue;
+      }
+      if (isImageFilePath(path)) {
+        images.add(path);
+      } else if (this.host.openDroppedDocuments && isDroppedDocumentPath(path)) {
+        const key = normalizePathKey(path);
+        if (!seenDocuments.has(key)) {
+          seenDocuments.add(key);
+          documents.push(path);
         }
       }
     }
-    if (uniqueImages.length === 0) {
+    if (documents.length > 0) {
+      // Opening a document needs neither a saved destination nor an editor.
+      return this.enqueue(async () => {
+        if (this.isInteractionBlocked()) {
+          return;
+        }
+        if (images.size > 0) {
+          this.toast('本次仅打开文档。如需插入图片，请单独拖入。', 'info');
+        }
+        try {
+          await this.host.openDroppedDocuments?.(documents);
+        } catch (error) {
+          if (!this.disposed && !this.isInteractionBlocked()) {
+            this.toast(`打开失败：${toErrorMessage(error)}`, 'error');
+          }
+        }
+      });
+    }
+    if (images.size === 0) {
       return Promise.resolve();
     }
     const snapshot = this.prepareDestination('drop');
     if (!snapshot) {
       return Promise.resolve();
     }
-    return this.enqueue(() => this.processNativePaths(snapshot, uniqueImages));
+    return this.enqueue(() => this.processNativePaths(snapshot, [...images]));
   }
 
   /* ------------------------------------------------------------------------ */
@@ -277,8 +314,12 @@ export class ImageAssetController {
       return;
     }
     const drop = event as DragEvent;
+    // A DOM File has no trusted local path. Avoid navigating away from the
+    // draft or importing the images from a mixed drop in browser preview.
+    const hasDocument = this.host.openDroppedDocuments && Array.from(drop.dataTransfer?.files ?? [])
+      .some(file => MARKDOWN_EXTENSIONS.includes(fileExtension(file.name)));
     const files = collectDroppedImageFiles(drop.dataTransfer);
-    if (files.length === 0) {
+    if (!hasDocument && files.length === 0) {
       return;
     }
     if (!this.isDropTargetAllowed(drop.target)) {
@@ -287,6 +328,12 @@ export class ImageAssetController {
     drop.preventDefault();
     drop.stopPropagation();
     drop.stopImmediatePropagation();
+    if (hasDocument) {
+      if (!this.isInteractionBlocked()) {
+        this.toast('当前环境无法拖入文档，请使用桌面版的“打开”命令。', 'info');
+      }
+      return;
+    }
     this.startFileImport(files, 'drop');
   };
 

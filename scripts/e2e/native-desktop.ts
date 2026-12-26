@@ -4,18 +4,31 @@ import type { EventCallback, EventTarget } from '@tauri-apps/api/event';
 import type { OpenDialogOptions, SaveDialogOptions } from '@tauri-apps/plugin-dialog';
 import type {
   CheckedWriteArgs, CheckedWriteResult, FileStamp, FolderListing, MarkdownFile,
-  NativeSourceAnalysis, NativeTextStats, RecoverySnapshot,
+  NativeSourceAnalysis, NativeTextStats, PrintLayout, RecoverySnapshot,
 } from '../../src/bridge.ts';
 
 type EmptyArgs = Record<string, never>;
+interface VersionEntry {
+  id: string;
+  savedMs: number;
+  size: number;
+}
+
 export interface CommandArgs {
   get_startup_file: EmptyArgs;
   read_markdown_file: { path: string };
+  read_export_image: { documentPath: string; relativePath: string };
+  export_html: { name: string; documentPath: string | null; html: string };
+  export_card_images: { name: string; documentPath: string | null; format: 'png' | 'jpeg'; images: string[] };
+  print_document: { name: string | null; documentPath: string | null; options: PrintLayout };
   write_markdown_file: { path: string; content: string };
   file_stamp: { path: string };
   save_recovery_snapshot: { snapshot: RecoverySnapshot };
   list_recovery_snapshots: EmptyArgs;
   delete_recovery_snapshot: { id: string };
+  list_versions: { path: string };
+  read_version: { path: string; id: string };
+  clear_versions: { path: string | null };
   write_markdown_file_checked: CheckedWriteArgs;
   count_text_stats: { text: string };
   list_folder_markdown_files: { documentPath: string };
@@ -35,8 +48,8 @@ export interface CommandArgs {
 type Command = keyof CommandArgs;
 export type NativeRequest = { [K in Command]: [cmd: K, args: CommandArgs[K]] }[Command];
 type NativeCall = { [K in Command]: { cmd: K; args: CommandArgs[K] } }[Command];
-export type NativeResponse = string | number | null | MarkdownFile | FileStamp | CheckedWriteResult
-  | RecoverySnapshot[] | FolderListing | NativeSourceAnalysis | NativeTextStats;
+export type NativeResponse = string | number | boolean | null | MarkdownFile | FileStamp | CheckedWriteResult
+  | RecoverySnapshot[] | VersionEntry[] | FolderListing | NativeSourceAnalysis | NativeTextStats;
 
 export function nativeDeferred<T = void>() {
   return { ...Promise.withResolvers<T>(), claimed: false };
@@ -81,6 +94,7 @@ export class NativeDesktop {
   readonly context: BrowserContext;
   readonly files = new Map<string, string>();
   readonly recovery = new Map<string, RecoverySnapshot>();
+  readonly versions = new Map<string, Map<string, string>>();
   readonly mtimes = new Map<string, number>();
   readonly eventHandlers = new Map<string, { handler: number; id: number }>();
   clock = 1000;
@@ -88,6 +102,7 @@ export class NativeDesktop {
   calls: NativeCall[] = [];
   nextOpen: string | null = null;
   nextSave: string | null = null;
+  cardExportResult = true;
   startupFile: string | null = null;
   forceCloseCount = 0;
   forceCloseError: string | Error | null = null;
@@ -144,6 +159,12 @@ export class NativeDesktop {
       ? args.overwrite || (expected !== null && expected === current.fingerprint)
       : expected === null;
     if (!mayWrite) return { status: 'conflict', current };
+    const previous = this.files.get(args.path);
+    if (previous !== undefined && previous !== args.content) {
+      const versions = this.versions.get(args.path) ?? new Map<string, string>();
+      versions.set(String(this.clock), previous);
+      this.versions.set(args.path, versions);
+    }
     this.setFile(args.path, args.content);
     return { status: 'written', path: args.path, fingerprint: this.fp(args.content) };
   }
@@ -192,6 +213,13 @@ export class NativeDesktop {
       }
       case 'write_markdown_file':
         throw new Error('legacy unchecked write must not be used for saves');
+      case 'read_export_image':
+        return this.files.get(args.relativePath) ?? null;
+      case 'export_card_images':
+        return this.cardExportResult;
+      case 'export_html':
+      case 'print_document':
+        return true;
       case 'file_stamp':
         return this.stamp(args.path);
       case 'save_recovery_snapshot':
@@ -208,6 +236,19 @@ export class NativeDesktop {
       }
       case 'delete_recovery_snapshot':
         this.recovery.delete(args.id);
+        return null;
+      case 'list_versions':
+        return Array.from(this.versions.get(args.path) ?? [], ([id, text]) => ({
+          id, savedMs: Number(id), size: Buffer.byteLength(text),
+        })).reverse();
+      case 'read_version': {
+        const text = this.versions.get(args.path)?.get(args.id);
+        if (text === undefined) throw new Error('版本不存在');
+        return text;
+      }
+      case 'clear_versions':
+        if (args.path === null) this.versions.clear();
+        else this.versions.delete(args.path);
         return null;
       case 'write_markdown_file_checked':
         return this.checkedWrite(args);
@@ -289,7 +330,7 @@ export class NativeDesktop {
   }
 
   async waitReady() {
-    await this.page.waitForSelector('.tiptap');
+    await this.page.waitForSelector('.tiptap', { state: 'attached' });
     await this.page.waitForFunction(() => window.__lullquill?.getWorkspaceState().ready === true, null, { timeout: 8000 });
     await this.sleep(160);
   }

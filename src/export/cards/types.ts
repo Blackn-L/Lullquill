@@ -1,0 +1,54 @@
+export type CardScope = 'document' | 'selection';
+export type CardFormat = 'png' | 'jpeg';
+
+export interface CardOptions {
+  ratio: '3:4' | '1:1' | '9:16' | 'long';
+  theme: 'paper' | 'white' | 'night';
+  font: 'sans' | 'serif';
+  fontSize: number;
+  lineHeight: number;
+  margin: number;
+  byHeading: boolean;
+  pageNumbers: boolean;
+  signature: string;
+  cover: boolean;
+  coverTitle: string;
+  coverImage: boolean;
+}
+
+export const DEFAULT_CARD_OPTIONS: CardOptions = {
+  ratio: '3:4', theme: 'paper', font: 'sans', fontSize: 49, lineHeight: 1.65, margin: 90,
+  byHeading: true, pageNumbers: true, signature: '', cover: false, coverTitle: '', coverImage: true,
+};
+
+export interface CardRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  strike?: boolean;
+  code?: boolean;
+}
+
+export type CardBlock =
+  | { kind: 'heading'; level: number; runs: CardRun[] }
+  | { kind: 'paragraph' | 'list' | 'quote' | 'code'; runs: CardRun[] }
+  | { kind: 'image'; image: HTMLImageElement; alt: string }
+  | { kind: 'break' | 'rule' };
+
+export interface CardContent {
+  blocks: CardBlock[];
+  title: string;
+  warnings: string[];
+}
+
+export interface CardBook {
+  pages: ReadonlyArray<{ width: number; height: number; text: string }>;
+  draw(canvas: HTMLCanvasElement, index: number): void;
+}
+
+export interface CardsInput {
+  name: string;
+  path: string | null;
+  hasSelection: boolean;
+  load(scope: CardScope): Promise<CardContent>;
+}

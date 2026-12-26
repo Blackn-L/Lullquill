@@ -3,12 +3,13 @@ import { classifyDiskStamp, conflictKey, shouldPromptDirtyConflict } from './fil
 import { normalizeMarkdown } from './markdown';
 import { fileNameFromPath } from './url';
 import { createTab, pathsEqual, UNTITLED_TITLE, type WorkspaceTab } from './workspace';
-import type { WorkspaceController } from './workspace-controller';
+import type { ClosedFile, WorkspaceController } from './workspace-controller';
 
 type OpenFocus = 'editor' | 'preserve';
 
 interface OpenOptions {
   reusePlaceholder?: boolean;
+  closed?: ClosedFile;
   shouldCommit?(): boolean;
   focus?(): OpenFocus;
 }
@@ -44,10 +45,28 @@ export class FileSessionController {
     return {
       path: finalPath,
       title: file.name || fileNameFromPath(finalPath) || UNTITLED_TITLE,
+      draftMarkdown: file.content.replace(/\r\n?/g, '\n'),
       baselineMarkdown: normalizeMarkdown(file.content),
       diskFingerprint: file.fingerprint,
       diskModifiedMs: file.modifiedMs,
     };
+  }
+
+  async reopenClosed(): Promise<boolean> {
+    const closed = this.workspace.lastClosed;
+    if (!closed) {
+      this.actions.toast('没有可重新打开的文件', 'info');
+      return false;
+    }
+    const { active, activeEpoch } = this.workspace;
+    const revision = active?.editRevision;
+    const generation = active?.generation;
+    return this.open(closed.path, {
+      closed,
+      shouldCommit: () => this.workspace.lastClosed === closed &&
+        this.workspace.activeEpoch === activeEpoch && active?.editRevision === revision &&
+        active?.generation === generation,
+    });
   }
 
   async open(path: string, options: OpenOptions = {}): Promise<boolean> {
@@ -84,16 +103,24 @@ export class FileSessionController {
     }
 
     const active = this.workspace.active;
-    const placeholder = options.reusePlaceholder && this.workspace.tabs.length === 1 && active?.ephemeral
-      ? active : null;
+    const placeholder = active && this.workspace.tabs.length === 1 &&
+      ((options.reusePlaceholder && active.ephemeral) ||
+        (options.closed && this.workspace.isEmptyReplacement(active))) ? active : null;
     const recovery = placeholder ? null : this.actions.flush();
     const tab = createTab(file);
-    this.workspace.add(tab);
+    const view = options.closed?.view ?? this.workspace.recentFiles.find(entry => pathsEqual(entry.path, file.path))?.view;
+    if (view && view.fingerprint === file.diskFingerprint) {
+      tab.selection = { ...view.selection };
+      tab.scrollTop = view.scrollTop;
+    } else if (view) {
+      tab.restoreHeading = view.heading;
+    }
+    this.workspace.add(tab, options.closed?.index);
     if (placeholder) {
       this.actions.releasePlaceholder(placeholder);
       this.workspace.remove(placeholder);
     }
-    this.actions.mount(tab, false, focus);
+    this.actions.mount(tab, Boolean(view), focus);
     this.actions.renderTabs();
     this.workspace.recordRecentFile(file.path, file.title);
     this.workspace.persist();
@@ -104,6 +131,7 @@ export class FileSessionController {
   /** Reload may discard only the revision for which the user chose that action. */
   async reload(tab: WorkspaceTab, path: string, confirmed: boolean): Promise<boolean> {
     const { id, generation, editRevision, path: originalPath, diskFingerprint } = tab;
+    const { activeEpoch } = this.workspace;
     if (!confirmed && (tab.isDirty || tab.forceDirty)) return false;
     if (this.workspace.find(id) !== tab) return false;
     let file;
@@ -119,7 +147,8 @@ export class FileSessionController {
       if (confirmed) this.actions.toast('载入期间有新编辑，已保留当前草稿。', 'info');
       return false;
     }
-    if (!confirmed && (tab.isDirty || tab.forceDirty || this.actions.monitorBlocked(tab))) return false;
+    if (!confirmed && (this.workspace.activeEpoch !== activeEpoch ||
+        tab.isDirty || tab.forceDirty || this.actions.monitorBlocked(tab))) return false;
     if (this.workspace.pathTaken(file.path, tab)) {
       this.actions.toast('该文件已在其他标签中打开或保存。', 'info');
       return false;
@@ -129,7 +158,9 @@ export class FileSessionController {
     this.actions.forgetAutosave(id);
     Object.assign(tab, file);
     tab.generation += 1;
-    tab.draftMarkdown = file.baselineMarkdown;
+    tab.preserveSource = false;
+    tab.readingHeading = undefined;
+    tab.restoreHeading = undefined;
     tab.isDirty = false;
     tab.forceDirty = false;
     tab.lastConflictKey = null;
@@ -149,7 +180,8 @@ export class FileSessionController {
     const tab = this.workspace.active;
     if (!desktop.isTauri || !this.workspace.ready || !tab?.path || this.checking.has(tab)) return;
     const { path, generation, diskFingerprint } = tab;
-    const current = () => this.workspace.active === tab && tab.path === path &&
+    const { activeEpoch } = this.workspace;
+    const current = () => this.workspace.activeEpoch === activeEpoch && this.workspace.active === tab && tab.path === path &&
       tab.generation === generation && tab.diskFingerprint === diskFingerprint &&
       !this.actions.monitorBlocked(tab);
     if (!current()) return;

@@ -1,6 +1,6 @@
 [package]
 name = "lullquill"
-version = "0.1.4"
+version = "0.15.0"
 description = "Lullquill：轻量、所见即所得的 Markdown 编辑器"
 authors = ["Lullquill Contributors"]
 license = "MIT"
@@ -11,14 +11,19 @@ rust-version = "1.77.2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 # `protocol-asset` 对应 tauri.conf.json 中 app.security.assetProtocol.enable = true，
 # tauri-build 会校验这里的 features 与配置一致。
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+# 系统打印接口只能按路径输出，完成并验证后再原子写入用户选择的位置。
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+same-file = "1"
+sha2 = "0.11"
 url = "2"
 # 便携式 Base64 解码（纯 Rust，无系统依赖），用于粘贴图片资源时解码 data URL / 原始 Base64。
 base64 = "0.22"
@@ -37,6 +42,12 @@ libc = "0.2"
 # Windows MoveFileExW（不传 MOVEFILE_REPLACE_EXISTING）。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+webview2-com = "0.39.1"
+windows = "0.62.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = "3.1"
 
 [features]
 # 与 `tauri build` 产出的正式版本保持一致：启用内嵌资源自定义协议（关闭 dev 模式）。

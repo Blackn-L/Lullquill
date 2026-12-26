@@ -36,7 +36,7 @@ await section('desktop-clean-trailing-blocks', async () => {
         lastTag: last?.tagName ?? null,
         lastText: (last?.textContent ?? '').trim(),
         tipText: tip?.textContent ?? '',
-        dirtyDotVisible: document.querySelector('#dirty-dot')?.hasAttribute('hidden') === false,
+        dirtyDotVisible: window.__lqTest.element('.tab-item.is-active .tab-dirty').offsetWidth > 0,
         dirtyTabs: document.querySelectorAll('.tab-item.is-dirty').length,
         saveText: document.querySelector('#save-state-text')?.textContent?.trim() ?? null,
       };
@@ -77,8 +77,14 @@ await section('desktop-clean-trailing-blocks', async () => {
     await mock.sleep(240);
     await p.locator('.tiptap').click();
     await p.keyboard.press(editKeys.documentEnd);
+    const tabLayout = () => p.evaluate(() => {
+      const { rect } = window.__lqTest;
+      return [rect('.tab-item.is-active .tab-title').l, rect('.tab-close.is-active').l, rect('.tab-new').l];
+    });
+    const cleanLayout = await tabLayout();
     await p.keyboard.type(' typed-after-heading');
     await mock.sleep(140);
+    eq(JSON.stringify(await tabLayout()), JSON.stringify(cleanLayout), 'first edit keeps filename, close and new-tab buttons in place');
     let st = await mock.state();
     let tab = await tabFor(files.heading.path);
     let ui = await readUi();

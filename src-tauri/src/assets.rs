@@ -33,6 +33,11 @@ use serde::Serialize;
 
 use crate::{fs_ops, noreplace, path_lock};
 
+#[path = "repair_images.rs"]
+pub mod repair_images;
+#[path = "save_with_images.rs"]
+pub mod save_with_images;
+
 /// 文档同级资源目录名。
 pub const ASSETS_DIR_NAME: &str = "assets";
 /// 可恢复回收站根目录名（位于文档所在目录下）。
@@ -776,6 +781,59 @@ pub fn save_image_asset(
     })
 }
 
+/// A document can refer to images outside assets/. Only embed ordinary raster
+/// files below its directory, never a link to another location or a device.
+pub fn read_export_image(document_path: &Path, relative_path: &str) -> Result<String, String> {
+    let root = resolve_document_root(document_path)?;
+    let (kind, bytes) = read_relative_image(&root, relative_path)?;
+    Ok(format!(
+        "data:{};base64,{}",
+        kind.mime(),
+        STANDARD.encode(bytes)
+    ))
+}
+
+fn read_relative_image(root: &Path, relative_path: &str) -> Result<(ImageKind, Vec<u8>), String> {
+    let (kind, canonical) = resolve_relative_image(root, relative_path)?;
+    let bytes = read_source_image(&canonical)?;
+    if inspect_image_bytes(&bytes)? != kind {
+        return Err("图片内容与扩展名不匹配。".into());
+    }
+    Ok((kind, bytes))
+}
+
+fn resolve_relative_image(
+    root: &Path,
+    relative_path: &str,
+) -> Result<(ImageKind, PathBuf), String> {
+    let relative = relative_path.replace('\\', "/");
+    let mut path = root.to_path_buf();
+    if relative.contains(':') || relative.contains('\0') {
+        return Err("图片路径无效。".into());
+    }
+    for component in Path::new(&relative).components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => path.push(name),
+            _ => return Err("图片必须位于文档所在目录内。".into()),
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|err| fs_ops::describe_os_error(&err))?;
+        if meta.is_symlink() || !(meta.is_file() || meta.is_dir()) {
+            return Err("无法嵌入链接或特殊文件。".into());
+        }
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let kind = ImageKind::from_extension(ext).ok_or("不支持此图片格式。")?;
+    let canonical = fs::canonicalize(&path).map_err(|err| fs_ops::describe_os_error(&err))?;
+    if !canonical_stays_at_expected_dir(root, &path, &canonical) {
+        return Err("图片路径经过重定向。".into());
+    }
+    Ok((kind, canonical))
+}
+
 fn read_source_image(source_path: &Path) -> Result<Vec<u8>, String> {
     let raw = source_path.to_string_lossy();
     if raw.trim().is_empty() || raw.contains('\0') {
@@ -1424,6 +1482,36 @@ mod tests {
 
     fn encode(bytes: &[u8]) -> String {
         STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn export_image_only_embeds_document_local_rasters() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("笔记");
+        fs::create_dir_all(root.join("图片")).unwrap();
+        let doc = root.join("草稿.md");
+        let png = root.join("图片/图 1.PNG");
+        fs::write(&png, PNG_BYTES).unwrap();
+        assert_eq!(
+            read_export_image(&doc, "./图片/图 1.PNG").unwrap(),
+            format!("data:image/png;base64,{}", encode(PNG_BYTES))
+        );
+        fs::write(root.join("fake.png"), b"<svg />").unwrap();
+        fs::write(dir.path().join("outside.png"), PNG_BYTES).unwrap();
+        for path in [
+            "fake.png",
+            "../outside.png",
+            r"..\outside.png",
+            "file:///图.png",
+            "/图.png",
+        ] {
+            assert!(read_export_image(&doc, path).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path(), root.join("link")).unwrap();
+            assert!(read_export_image(&doc, "link/outside.png").is_err());
+        }
     }
 
     fn asset_path(dir: &TempDir, relative_path: &str) -> PathBuf {

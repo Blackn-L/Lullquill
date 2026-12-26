@@ -13,7 +13,7 @@ await section('find-replace-rich', async () => {
   await openMenu('编辑');
   const editIds = await page.locator('.menu-panel [data-menu-item]').evaluateAll(items => items.map(item => item.dataset.menuItem));
   check(
-    JSON.stringify(editIds) === JSON.stringify(['edit.undo', 'edit.redo', 'edit.find', 'edit.replace', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.selectAll']),
+    JSON.stringify(editIds) === JSON.stringify(['edit.undo', 'edit.redo', 'edit.find', 'edit.replace', 'edit.cut', 'edit.copy', 'edit.copyRich', 'edit.paste', 'edit.selectAll']),
     'Edit menu keeps existing items and places 查找…/替换… after undo/redo',
     JSON.stringify(editIds),
   );
@@ -182,7 +182,7 @@ await section('find-replace-rich', async () => {
   const welcomeId = required((await workspaceState()).activeTabId, 'active tab id');
   const cleanState = await state();
   eq(cleanState.isDirty, false, 'welcome document starts clean before replace');
-  eq(await page.locator('#dirty-dot').isVisible(), false, 'dirty dot hidden before replace');
+  eq(await page.locator('.tab-item.is-active .tab-dirty').isVisible(), false, 'dirty dot hidden before replace');
   eq(await page.locator('.tab-item.is-active').evaluate(el => el.classList.contains('is-dirty')), false, 'active tab starts without dirty indicator');
   await press('Control+h');
   await sleep(90);
@@ -206,7 +206,7 @@ await section('find-replace-rich', async () => {
   let afterReplace = await state();
   eq(afterReplace.isDirty, true, 'rich Replace All marks a previously clean document dirty');
   check(afterReplace.revision > cleanState.revision, 'rich Replace All goes through the normal editor update path');
-  eq(await page.locator('#dirty-dot').isVisible(), true, 'dirty dot appears after replace');
+  eq(await page.locator('.tab-item.is-active .tab-dirty').isVisible(), true, 'dirty dot appears after replace');
   eq((await page.locator('#save-state-text').textContent())?.trim(), '未保存', 'status switches to 未保存 after replace');
   eq(await page.locator('.tab-item.is-active').evaluate(el => el.classList.contains('is-dirty')), true, 'active tab shows its dirty indicator after replace');
   await sleep(280);
@@ -360,7 +360,7 @@ await section('find-replace-source', async () => {
   ui = await findUi();
   check(ui.count === '1/6' && ui.sourceMatches === 6 && ui.sourceActive === 1, 'source replace-one advances to the next raw match and repaints mirrors', `${ui.count} / ${ui.sourceMatches}`);
   check((await sourceSelectionText()) === 'Alpha' && (await page.locator('.find-source-match--active').textContent()) === 'Alpha', 'after replacing, the next raw match becomes selected and active');
-  check((await state()).isDirty === true && (await page.locator('#dirty-dot').isVisible()), 'source replace-one keeps the document dirty');
+  check((await state()).isDirty === true && (await page.locator('.tab-item.is-active .tab-dirty').isVisible()), 'source replace-one keeps the document dirty');
   await page.screenshot({ path: path.join(shots, '132-find-replace-source.png') });
 
   // Replace All rewrites every remaining match once with literal text.

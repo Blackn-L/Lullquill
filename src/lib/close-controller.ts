@@ -50,10 +50,12 @@ export class CloseController {
     return this.pending;
   }
 
-  /** Only a live source edit may supersede the original raw text and its offsets. */
+  /** Save As can rewrite image paths and offsets without counting as a user edit. */
   beforeDetach(tab: WorkspaceTab): void {
+    this.session.recordReadingHeading(tab);
     const view = this.sourceView;
-    if (view?.tabId === tab.id && view.editRevision !== tab.editRevision) {
+    if (view?.tabId === tab.id && (view.editRevision !== tab.editRevision ||
+        (this.session.mode === 'source' && view.rawText !== this.session.sourceText))) {
       this.sourceView = this.session.captureSourceView(tab);
     }
   }
@@ -83,9 +85,14 @@ export class CloseController {
         await pending.done;
         if (this.active || this.saves.has(tab) || this.workspace.find(id) !== tab) return false;
       }
+      const { generation, editRevision } = tab;
       if (isDirty(tab) && !(await this.resolveChanges(tab, 'tab'))) return false;
-      if (this.active || this.workspace.find(id) !== tab) return false;
-      return await this.actions.remove(id);
+      if (this.active || this.workspace.find(id) !== tab || this.saves.has(tab) ||
+          tab.generation !== generation || tab.editRevision !== editRevision) return false;
+      if (this.workspace.active === tab && !isDirty(tab)) this.session.recordReadingHeading(tab);
+      const removed = await this.actions.remove(id);
+      if (removed) this.session.forgetTab(tab);
+      return removed;
     } finally {
       this.closingTabs.delete(id);
     }

@@ -48,8 +48,8 @@ await section('ux-welcome-new-tab', async () => {
   eq(ui.markdown, '', 'U2 Ctrl+N: editor Markdown is empty after conversion');
   check(ui.text.trim() === '' && !ui.text.includes('欢迎') && !ui.html.includes('欢迎使用') && !ui.html.includes('把注意力还给文字'), 'U2 Ctrl+N: no welcome body remains in the editor DOM', JSON.stringify({ text: ui.text.slice(0, 80), html: ui.html.slice(0, 160) }));
   eq(ui.placeholder, '开始写作，或直接粘贴 Markdown…', 'U2 Ctrl+N: converted tab shows only the normal empty-editor placeholder hint');
-  eq(ui.saveText, '已保存', 'U2 Ctrl+N: status shows saved');
-  eq(ui.saveState, 'saved', 'U2 Ctrl+N: save indicator is in the saved state');
+  eq(ui.saveText, '', 'U2 Ctrl+N: new document has no saved announcement');
+  eq(ui.saveState, 'untitled', 'U2 Ctrl+N: blank tab has no disk baseline');
   eq(ui.docTitle, '未命名', 'U2 Ctrl+N: titlebar shows 未命名');
   eq(ui.tabTitles.length, 1, 'U2 Ctrl+N: exactly one tab title is rendered');
   eq(ui.tabTitles[0], '未命名', 'U2 Ctrl+N: the single rendered tab is 未命名');
@@ -112,7 +112,7 @@ await section('ux-welcome-new-tab', async () => {
   ui = await readWelcomeUi();
   check(ui.markdown === '' && ui.text.trim() === '' && !ui.html.includes('欢迎使用') && !ui.html.includes('把注意力还给文字'), 'U2 +: welcome body is gone and the editor is blank', JSON.stringify({ markdown: ui.markdown.slice(0, 80), text: ui.text.slice(0, 80) }));
   eq(ui.placeholder, '开始写作，或直接粘贴 Markdown…', 'U2 +: normal empty-editor placeholder is shown');
-  eq(ui.saveText, '已保存', 'U2 +: status shows saved');
+  eq(ui.saveText, '', 'U2 +: new document has no saved announcement');
   eq(ui.tabTitles.length, 1, 'U2 +: exactly one 未命名 tab is rendered');
   eq(ui.tabTitles[0], '未命名', 'U2 +: rendered tab title is 未命名');
 
@@ -204,8 +204,8 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
         snapshot.title === '未命名' &&
         snapshot.path === null &&
         snapshot.dirty === false &&
-        snapshot.saveText === '已保存',
-      `${label}: pending fresh placeholder is a single clean untitled saved-state tab`,
+        snapshot.saveText === '',
+      `${label}: pending fresh placeholder is a single clean untitled tab without a saved announcement`,
       JSON.stringify({ ready: snapshot.ready, tabs: snapshot.tabs, active: snapshot.activeTabId, title: snapshot.title, path: snapshot.path, dirty: snapshot.dirty, saveText: snapshot.saveText }),
     );
     check(
@@ -294,7 +294,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       eq(ws.activeTabId, pendingId, 'U3 null: welcome document fills the same placeholder tab in place');
       check(ws.tabs[0].id === pendingId && ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false, 'U3 null: welcome tab keeps the clean untitled placeholder identity', JSON.stringify({ id: ws.tabs[0].id, title: ws.tabs[0].title, dirty: ws.tabs[0].isDirty }));
       check(snap.markdown.includes('欢迎使用 Lullquill') && snap.text.includes('把注意力还给文字') && snap.text.includes('所见即所得，专注写作'), 'U3 null: control launch eventually shows the full welcome document', JSON.stringify({ text: snap.text.slice(0, 100) }));
-      check(snap.title === '未命名' && snap.dirty === false && snap.path === null && snap.saveText === '已保存', 'U3 null: welcome document is clean and saved', JSON.stringify({ title: snap.title, dirty: snap.dirty, path: snap.path, saveText: snap.saveText }));
+      check(snap.title === '未命名' && snap.dirty === false && snap.path === null && snap.saveText === '', 'U3 null: welcome document is clean without a saved announcement', JSON.stringify({ title: snap.title, dirty: snap.dirty, path: snap.path, saveText: snap.saveText }));
       const flash = await readFlash(p);
       check(flash.beforeRelease === false, 'U3 null: welcome copy never appeared while get_startup_file was still gated', JSON.stringify(flash));
       check(flash.ever === true, 'U3 null: welcome copy appeared only after the null startup-file answer was released', JSON.stringify(flash));
@@ -418,7 +418,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       snap = await readEditor(p);
       check(ws.tabs.length === 1 && ws.activeTabId === pendingId && ws.tabs[0].id === pendingId, 'U2 desktop-pending: Ctrl+N converts the waiting blank placeholder in place instead of stacking tabs', JSON.stringify(ws.tabs));
       check(ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false && ws.tabs[0].baselineMarkdown === '' && ws.tabs[0].draftMarkdown === '', 'U2 desktop-pending: converted tab is an ordinary clean empty untitled document', JSON.stringify(ws.tabs[0]));
-      check(snap.markdown === '' && snap.text.trim() === '' && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '已保存', 'U2 desktop-pending: converted tab shows only the normal empty-editor hint in saved state', JSON.stringify({ markdown: snap.markdown, placeholder: snap.placeholder, saveText: snap.saveText }));
+      check(snap.markdown === '' && snap.text.trim() === '' && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '', 'U2 desktop-pending: converted tab shows only the normal empty-editor hint', JSON.stringify({ markdown: snap.markdown, placeholder: snap.placeholder, saveText: snap.saveText }));
 
       await markRelease(p);
       gate.resolve();
@@ -426,7 +426,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       snap = await readEditor(p);
       ws = await mock.workspace();
       check(!snap.text.includes('欢迎使用') && !snap.markdown.includes('欢迎使用 Lullquill') && snap.text.trim() === '' && snap.markdown === '', 'U2 desktop-pending: cancelled welcome never fills after get_startup_file returns null', JSON.stringify({ text: snap.text.slice(0, 80), markdown: snap.markdown.slice(0, 80) }));
-      check(ws.tabs.length === 1 && ws.activeTabId === pendingId && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '已保存', 'U2 desktop-pending: tab stays the single clean ordinary blank tab after startup settles', JSON.stringify({ tabs: ws.tabs, placeholder: snap.placeholder, saveText: snap.saveText }));
+      check(ws.tabs.length === 1 && ws.activeTabId === pendingId && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '', 'U2 desktop-pending: tab stays the single clean ordinary blank tab after startup settles', JSON.stringify({ tabs: ws.tabs, placeholder: snap.placeholder, saveText: snap.saveText }));
 
       await p.locator('.tiptap').click();
       await p.keyboard.insertText('桌面待定期间新建');

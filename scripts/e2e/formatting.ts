@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   check, clearDoc, context, editKeys, eq, insert, markdown, menuItem, openMenu, page,
-  press, resetClean, section, shots, sleep,
+  pasteText, press, resetClean, section, shots, sleep,
 } from './harness.ts';
 
 await section('links-and-images', async () => {
@@ -125,7 +125,7 @@ await section('links-and-images', async () => {
   check(imageInfo.md.includes('![示意图](assets/demo.png)'), 'image serialises to Markdown', imageInfo.md);
 });
 
-await section('formatting-and-table-toolbar', async () => {
+await section('formatting-and-table-tools', async () => {
   await resetClean();
   await page.locator('.tiptap').click();
   await insert('格式测试');
@@ -165,24 +165,27 @@ await section('formatting-and-table-toolbar', async () => {
   await insert('表格前');
   await press('Enter');
   await press('ControlOrMeta+t');
-  await sleep(200);
+  const trigger = page.getByRole('button', { name: '表格操作' });
+  const menu = page.locator('#table-tools-menu');
+  await trigger.waitFor({ state: 'visible' });
   const tableInfo = await page.evaluate(() => ({
     tables: document.querySelectorAll('.tiptap table').length,
     rows: document.querySelectorAll('.tiptap table tr').length,
     cols: document.querySelectorAll('.tiptap table tr:first-child th, .tiptap table tr:first-child td').length,
     headers: document.querySelectorAll('.tiptap table th').length,
-    toolbarHidden: window.__lqTest.element('#table-toolbar').hidden,
   }));
   check(tableInfo.tables === 1 && tableInfo.rows === 3 && tableInfo.cols === 3 && tableInfo.headers === 3, 'Ctrl+T inserts 3×3 table with header row', JSON.stringify(tableInfo));
-  eq(tableInfo.toolbarHidden, false, 'table context toolbar visible');
-  await sleep(120);
-  const toolbar = await page.evaluate(() => {
-    const t = window.__lqTest.element('#table-toolbar').getBoundingClientRect().toJSON();
-    const table = window.__lqTest.element('.tiptap table').getBoundingClientRect().toJSON();
-    return { t, table, winW: innerWidth, winH: innerHeight };
+  eq(await page.locator('[data-table-action]:visible').count(), 0, 'inserting a table keeps the commands hidden');
+  const initial = await trigger.evaluate(el => {
+    const { rect } = window.__lqTest;
+    return { button: rect(el), editor: rect('.tiptap'), table: rect('.tableWrapper'), pane: rect('#editor-pane') };
   });
-  check(toolbar.t.left >= 0 && toolbar.t.right <= toolbar.winW && toolbar.t.top >= 40 && toolbar.t.bottom <= toolbar.winH - 32, 'table toolbar within viewport', JSON.stringify(toolbar));
-  await page.screenshot({ path: path.join(shots, '70-table-toolbar-1180.png') });
+  check(
+    initial.button.l >= initial.pane.l && initial.button.r <= initial.editor.l &&
+      initial.button.t >= initial.table.t && initial.button.b <= initial.table.b,
+    'table button sits in the margin beside the table', JSON.stringify(initial),
+  );
+  await page.screenshot({ path: path.join(shots, '70-table-trigger-1180.png') });
   // Type into header cells, then work from a body cell so deleting the current
   // row/column does not touch the header content we want to verify afterwards.
   await page.locator('.tiptap th').first().click();
@@ -193,30 +196,39 @@ await section('formatting-and-table-toolbar', async () => {
   check((await page.locator('.tiptap').innerText()).includes('列一') && (await page.locator('.tiptap').innerText()).includes('列二'), 'typing and Tab work inside table cells');
   await page.locator('.tiptap td').first().click();
   await insert('数据');
-  await sleep(60);
-  await page.locator('[data-table-action="addRowAfter"]').click();
-  await sleep(140);
-  let counts = await page.evaluate(() => ({ rows: document.querySelectorAll('.tiptap table tr').length, cols: document.querySelectorAll('.tiptap table tr:first-child > *').length }));
-  eq(counts.rows, 4, 'toolbar 加行 adds a row below');
-  await page.locator('[data-table-action="addColumnAfter"]').click();
-  await sleep(140);
-  counts = await page.evaluate(() => ({ rows: document.querySelectorAll('.tiptap table tr').length, cols: document.querySelectorAll('.tiptap table tr:first-child > *').length }));
-  eq(counts.cols, 4, 'toolbar 加列 adds a column to the right');
-  await page.locator('[data-table-action="deleteRow"]').click();
-  await sleep(140);
-  counts = await page.evaluate(() => ({ rows: document.querySelectorAll('.tiptap table tr').length, cols: document.querySelectorAll('.tiptap table tr:first-child > *').length }));
-  eq(counts.rows, 3, 'toolbar 删行 removes current row');
-  await page.locator('[data-table-action="deleteColumn"]').click();
-  await sleep(140);
-  counts = await page.evaluate(() => ({ rows: document.querySelectorAll('.tiptap table tr').length, cols: document.querySelectorAll('.tiptap table tr:first-child > *').length }));
-  eq(counts.cols, 3, 'toolbar 删列 removes current column');
-  const tableText = await page.locator('.tiptap').innerText();
-  check(tableText.includes('列二'), 'untouched header content survives toolbar row/column actions', tableText.replace(/\s+/g, ' '));
-  await page.screenshot({ path: path.join(shots, '71-table-after-actions-1180.png') });
-  await page.locator('[data-table-action="deleteTable"]').click();
-  await sleep(160);
-  eq(await page.locator('.tiptap table').count(), 0, 'toolbar 删除表格 removes table');
-  eq(await page.locator('#table-toolbar').isHidden(), true, 'toolbar hides after table deleted');
+  eq(await menu.isHidden(), true, 'clicking and typing in cells leaves the menu closed');
+  eq(await trigger.evaluate(el => window.__lqTest.rect(el).t), initial.button.t, 'the button stays put as the caret moves');
+  await trigger.click();
+  eq(await trigger.getAttribute('aria-expanded'), 'true', 'the gutter button opens its menu');
+  eq(await menu.locator('[data-table-action]').count(), 12, 'the menu includes move and alignment commands');
+  await page.screenshot({ path: path.join(shots, '71-table-menu-1180.png') });
+  await menu.locator('[data-table-action="addRowAfter"]').click();
+  eq(await page.locator('.tiptap tr').count(), 4, 'add row inserts a row below');
+  eq(await menu.isHidden(), true, 'running a command dismisses the menu');
+  eq(await page.locator('.tiptap:focus').count(), 1, 'table commands return focus to the editor');
+  await page.keyboard.type('x');
+  eq(await page.locator('.tiptap td').first().textContent(), '数据x', 'typing after a mouse command continues at the original caret');
+
+  await press('Shift+F10');
+  await press('ArrowDown');
+  eq(await page.evaluate(() => window.__lqTest.active.dataset.tableAction), 'addColumnAfter', 'Shift+F10 and arrows reach add column');
+  await press('Enter');
+  eq(await page.locator('.tiptap th').count(), 4, 'add column inserts a column to the right');
+  await trigger.click();
+  await menu.locator('[data-table-action="deleteRow"]').click();
+  eq(await page.locator('.tiptap tr').count(), 3, 'delete row removes the current row');
+  eq(await page.locator('.tiptap td', { hasText: '数据' }).count(), 0, 'the selected body row was removed');
+
+  await page.locator('.tiptap th', { hasText: '列二' }).click();
+  await page.locator('.tiptap th', { hasText: '列一' }).click({ button: 'right' });
+  await menu.locator('[data-table-action="deleteColumn"]').click();
+  eq(await page.locator('.tiptap th').count(), 3, 'delete column removes one column');
+  const headers = await page.locator('.tiptap th').allTextContents();
+  check(headers.includes('列二') && !headers.includes('列一'), 'right-click targets the clicked cell instead of the old caret', JSON.stringify(headers));
+  await press('ContextMenu');
+  await menu.locator('[data-table-action="deleteTable"]').click();
+  eq(await page.locator('.tiptap table').count(), 0, 'the keyboard context menu can delete the table');
+  check(await trigger.isHidden() && await menu.isHidden(), 'deleting a table hides both controls');
 
   // Source mode disables rich-only menus.
   await press('ControlOrMeta+/');
@@ -237,10 +249,183 @@ await section('formatting-and-table-toolbar', async () => {
   );
   await press('Escape');
   await openMenu('文件');
-  eq(await page.locator('.menu-panel .menu-item:disabled').count(), 0, 'file menu remains enabled in source mode');
+  const disabledFileCommands = await page.locator('.menu-panel .menu-item:disabled')
+    .evaluateAll(items => items.map(item => item.getAttribute('data-menu-item')));
+  check(
+    disabledFileCommands.includes('file.versions') &&
+      disabledFileCommands.every(id => id === 'file.versions' || id === 'file.reopenClosed'),
+    'only history-dependent file commands can be disabled for an untitled source tab', JSON.stringify(disabledFileCommands),
+  );
   await press('Escape');
   await press('ControlOrMeta+/');
   await sleep(180);
+});
+
+await section('table-tools-interactions', async () => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  try {
+    await resetClean();
+    await page.evaluate(() => {
+      const table = '| 标题 | [链接](https://example.org) | C | D | E |\n| --- | --- | --- | --- | --- |\n| 正文 | 2 | 3 | 4 | 5 |';
+      window.__lqTest.editor.commands.setContent(`表格前\n\n${table}\n\n${'表格后\n\n'.repeat(20)}`, { contentType: 'markdown' });
+    });
+    const trigger = page.locator('#table-tools-trigger');
+    const menu = page.locator('#table-tools-menu');
+    const wrapper = page.locator('.tiptap .tableWrapper');
+    const before = await wrapper.boundingBox();
+    await page.locator('.tiptap th').first().click();
+    await trigger.waitFor({ state: 'visible' });
+    const bounds = await trigger.evaluate(el => {
+      const { rect } = window.__lqTest;
+      const button = rect(el);
+      const hit = document.elementFromPoint(button.l + button.w / 2, button.t + button.h / 2);
+      return { button, left: rect('.tiptap').l, visible: hit?.closest('button') === el };
+    });
+    check(bounds.visible && bounds.button.l >= 0 && bounds.button.r <= bounds.left, '320px keeps the trigger clickable outside the text', JSON.stringify(bounds));
+    eq(JSON.stringify(await wrapper.boundingBox()), JSON.stringify(before), 'entering a narrow table leaves its layout intact');
+
+    await trigger.focus();
+    await page.keyboard.down('Alt');
+    await page.keyboard.down('Space');
+    await page.keyboard.up('Alt');
+    await page.keyboard.up('Space');
+    eq(await menu.isHidden(), true, 'releasing Alt before Space leaves the focused menu button alone');
+    await press('Enter');
+    eq(await page.evaluate(() => window.__lqTest.active.dataset.tableAction), 'addRowAfter', 'keyboard activation focuses the first command');
+    await press('Meta+ArrowDown');
+    await press('Meta+Space');
+    eq(await page.evaluate(() => window.__lqTest.active.dataset.tableAction), 'addRowAfter', 'Meta shortcuts neither navigate nor execute menu commands');
+    await press('Escape');
+    eq(await page.evaluate(() => window.__lqTest.active.id), 'table-tools-trigger', 'Esc returns to the invoking button');
+    await press('ArrowDown');
+    await page.locator('.tiptap > p').first().click();
+    await trigger.waitFor({ state: 'hidden' });
+    check(await menu.isHidden() && await page.locator('.tiptap:focus').count() === 1, 'outside click dismisses tools and places the caret in prose');
+
+    await page.locator('.tiptap td').first().dblclick();
+    const native = await page.evaluate(() => {
+      const { element } = window.__lqTest;
+      const context = (selector: string) => element(selector).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const selection = window.getSelection()?.toString();
+      const copy = context('.tiptap td p');
+      const link = context('.tiptap th a');
+      window.__lqTest.editor.commands.selectAll();
+      return { selection, copy, link, all: context('.tiptap td') };
+    });
+    check(native.selection && native.copy && native.link && native.all && await menu.isHidden(), 'selected text, links and Select All retain their native context menus', JSON.stringify(native));
+    await page.locator('.tiptap td').first().click();
+    await page.locator('.tiptap td').nth(1).click({ modifiers: ['Shift'] });
+    await page.locator('.tiptap td').first().click({ button: 'right' });
+    await menu.waitFor({ state: 'visible' });
+    await press('Escape');
+    eq(await page.locator('.tiptap td.selectedCell').count(), 2, 'right-click inside a cell selection preserves its range');
+    await trigger.click();
+    await wrapper.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+    await menu.waitFor({ state: 'hidden' });
+    eq(await trigger.evaluate(el => window.__lqTest.rect(el).l), bounds.button.l, 'horizontal scroll dismisses the menu and keeps the gutter anchored');
+    await page.locator('#editor-pane').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await trigger.waitFor({ state: 'hidden' });
+    eq(await menu.isHidden(), true, 'scrolling past the table hides its controls');
+
+    await page.evaluate(() => {
+      window.__lqTest.editor.commands.setContent('| 唯一 |\n| --- |', { contentType: 'markdown' });
+    });
+    await page.locator('.tiptap th').click();
+    await press('ControlOrMeta+Shift+f');
+    await press('Shift+F10');
+    eq(await menu.locator('[data-table-action="deleteRow"]').isDisabled(), true, 'the only row cannot be deleted');
+    eq(await menu.locator('[data-table-action="deleteColumn"]').isDisabled(), true, 'the only column cannot be deleted');
+    await press('End');
+    await press('ArrowUp');
+    eq(await page.evaluate(() => window.__lqTest.active.dataset.tableAction), 'alignRight', 'up skips disabled delete commands');
+    await press('ArrowDown');
+    eq(await page.evaluate(() => window.__lqTest.active.dataset.tableAction), 'deleteTable', 'down skips both disabled commands');
+    await press('Escape');
+    check(await menu.isHidden() && await page.locator('.is-focus-mode .tiptap:focus').count() === 1, 'Esc from the cell menu restores editing in focus mode');
+    await press('Escape');
+    eq(await page.locator('.is-focus-mode').count(), 0, 'the next Esc exits focus mode');
+    await trigger.click();
+    await press('ControlOrMeta+/');
+    await page.locator('#source-editor').waitFor({ state: 'visible' });
+    check(await trigger.isHidden() && await menu.isHidden(), 'source mode dismisses the table controls');
+    await press('ControlOrMeta+/');
+    await page.locator('.tiptap').waitFor({ state: 'visible' });
+  } finally {
+    await page.setViewportSize({ width: 1180, height: 800 });
+  }
+});
+
+await section('block-tools-table-paste', async () => {
+  await resetClean();
+  await page.locator('.tiptap').click();
+  await pasteText('名称\t单价\t库存\r\n苹果\t18\t5\r\n梨\t9\t3\r\n');
+  eq(await page.locator('.tiptap th').count(), 3, 'plain TSV creates a 3-column header');
+  eq(await page.locator('.tiptap td').count(), 6, 'TSV fills two data rows');
+  await press(editKeys.undo);
+  eq(await page.locator('.tiptap table').count(), 0, 'one undo removes the complete pasted table');
+  await press(editKeys.redo);
+  await page.locator('.tiptap td').first().click();
+  await press('Shift+F10');
+  await page.locator('[data-table-action="alignCenter"]').click();
+  eq(await page.locator('.tiptap tr > :first-child').evaluateAll(cells =>
+    cells.every(cell => getComputedStyle(cell).textAlign === 'center')), true, 'column alignment includes header and body');
+  await press('ControlOrMeta+Alt+ArrowRight');
+  await press('ControlOrMeta+Alt+ArrowDown');
+  eq(await page.locator('.tiptap tr').last().locator('td').nth(1).textContent(), '苹果', 'move shortcuts follow the same cell');
+  check(/\| -+ \| :-+: \| -+ \|/.test(await markdown()), 'alignment follows the moved column in Markdown');
+  await pasteText('红苹果\t4\n青苹果\t7');
+  eq(await page.locator('.tiptap tr').count(), 4, 'pasting into a cell expands the same table');
+  eq(await page.locator('.tiptap table').count(), 1, 'TSV never nests tables');
+  await press(editKeys.undo);
+  eq(await page.locator('.tiptap tr').count(), 3, 'one undo restores the replaced range and removes new rows');
+});
+
+await section('block-tools-code', async () => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  try {
+    await resetClean();
+    const text = 'const value = "' + 'abcdef'.repeat(18) + '";  \n\n// 末尾';
+    await page.evaluate(code => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { async writeText(value: string) { document.body.dataset.copied = value; } },
+      });
+      window.__lqTest.editor.commands.setContent('```js\n' + code + '\n```', { contentType: 'markdown' });
+    }, text);
+    const pre = page.locator('.tiptap pre');
+    await pre.click({ position: { x: 20, y: 20 } });
+    const trigger = page.locator('#code-tools-trigger');
+    const menu = page.locator('#code-tools-menu');
+    await trigger.waitFor({ state: 'visible' });
+    check(await trigger.evaluate(el => window.__lqTest.rect(el).r <= window.__lqTest.rect('.tiptap pre').l),
+      'narrow code block trigger stays in the margin');
+    await pre.click({ button: 'right', position: { x: 6, y: 6 } });
+    check(await menu.evaluate(el => window.__lqTest.rect(el).t >= window.__lqTest.rect('.tiptap pre').b),
+      'context menu uses available space below the code');
+    await menu.locator('[data-code-action="copyCode"]').click();
+    eq(await page.evaluate(() => document.body.dataset.copied), text, 'copy excludes fences and keeps whitespace');
+    const initial = await markdown();
+    await press('Shift+F10');
+    await press('End');
+    await press('Enter');
+    eq(await pre.evaluate(el => el.scrollWidth <= el.clientWidth), true, 'wrapping fits a long token in the pane');
+    eq(await markdown(), initial, 'wrapping does not modify Markdown');
+    await trigger.click();
+    eq(await menu.getByRole('menuitemcheckbox').getAttribute('aria-checked'), 'true', 'wrap check follows the current code block');
+    await menu.locator('[data-code-action="setLanguage"]').click();
+    const field = page.locator('#code-language');
+    await field.waitFor({ state: 'visible' });
+    eq(await field.inputValue(), 'js', 'language dialog starts with the current fence language');
+    await field.fill('typescript');
+    await press('Enter');
+    await field.waitFor({ state: 'hidden' });
+    eq(await markdown(), initial.replace('```js', '```typescript'), 'language change only edits the fence');
+    await press(editKeys.undo);
+    eq(await markdown(), initial, 'undo reverts the language change');
+    eq(await pre.evaluate(el => getComputedStyle(el).whiteSpace), 'pre-wrap', 'wrap survives the language undo');
+  } finally {
+    await page.setViewportSize({ width: 1180, height: 800 });
+  }
 });
 
 await section('nested-list-styles', async () => {

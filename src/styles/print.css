@@ -1,0 +1,140 @@
+/* WebKit can paginate a display:none snapshot before painting its content
+   on the first print. Lay it out off-screen so fonts and images are ready. */
+@media screen {
+  #print-document {
+    position: fixed;
+    left: -150vw;
+    top: 0;
+    width: var(--print-content-width);
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+@media print {
+  html.is-printing,
+  html.is-printing body {
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    color-scheme: light;
+    background: white;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  html.is-printing body > :not(#print-document) {
+    display: none !important;
+  }
+}
+
+/* Use the same typography when measuring the off-screen sheet and printing it. */
+#print-document {
+  display: block;
+  font-size: 10.5pt;
+  line-height: 1.75;
+  orphans: 2;
+  widows: 2;
+  overflow-wrap: anywhere;
+  --lq-code-font-family: Menlo, Consolas, 'STHeiti', 'Microsoft YaHei', monospace;
+}
+
+/* On macOS the system UI font can map copied characters to CJK radicals. */
+#print-document[data-theme='github-light'] {
+  --lq-editor-font-family: Arial, 'STHeiti', 'Microsoft YaHei', sans-serif;
+}
+
+#print-document[data-theme='paper'] {
+  --lq-editor-font-family: Georgia, 'STHeiti', 'Noto Serif CJK SC', serif;
+  background: var(--lq-canvas);
+  padding: 1em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+#print-document nav {
+  margin-bottom: 1em;
+  font-size: .95em;
+}
+
+#print-document nav strong {
+  display: block;
+}
+
+#print-document details,
+#print-document div[id^='lq-fn-'] {
+  margin-bottom: .5em;
+}
+
+#print-document div[id^='lq-fn-'] {
+  font-size: .9em;
+  color: var(--lq-text-muted);
+}
+
+#print-document details > div,
+#print-document div[id^='lq-fn-'] > span {
+  white-space: pre-wrap;
+}
+
+#print-document nav ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+#print-document nav > ul {
+  padding-left: 0;
+}
+
+#print-document nav a {
+  text-decoration: none;
+}
+
+#print-document :is(h1, h2, h3, h4, h5, h6, summary, nav strong) {
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+#print-document thead {
+  display: table-header-group;
+}
+
+#print-document :is(tr, thead, img, .table-page, .figure-group) {
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+#print-document .table-page + .table-page {
+  page-break-before: always;
+  break-before: page;
+}
+
+#print-document pre {
+  break-inside: auto;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+#print-document pre,
+#print-document pre code {
+  position: static;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+#print-document :is(th, td) {
+  position: static;
+  min-width: 0;
+  padding-inline: .5em;
+  overflow-wrap: anywhere;
+}
+
+#print-document img {
+  max-height: var(--print-image-height);
+}
+
+#print-document > :last-child {
+  margin-bottom: 0;
+}

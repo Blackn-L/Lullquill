@@ -126,6 +126,11 @@ function valuesEqual(left: unknown, right: unknown): boolean {
   return aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) && valuesEqual(a[key], b[key]));
 }
 
+/** A location hint for changed files. Recent metadata never stores heading text. */
+export function headingFingerprint(text: string): number {
+  return finish(mixString(0x811c9dc5, text.trim()));
+}
+
 function mix(hash: number, value: number): number {
   return Math.imul((hash ^ value) >>> 0, 0x01000193) >>> 0;
 }

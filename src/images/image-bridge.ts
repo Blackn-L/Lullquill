@@ -11,12 +11,29 @@ export interface ImageAsset {
 
 export type ImageToastKind = 'success' | 'info' | 'error';
 
+export interface TrashedImage {
+  /** Directory name under .lullquill-trash/assets, in Unix milliseconds. */
+  batch: string;
+  fileName: string;
+  bytes: number;
+}
+
+interface ImageRecoveryGateway {
+  listTrashedImages(documentPath: string): Promise<TrashedImage[]>;
+  restoreTrashedImage(documentPath: string, batch: string, fileName: string): Promise<string>;
+  repairMissingImage(
+    documentPath: string,
+    relativePath: string | null,
+    sourcePath: string,
+  ): Promise<ImageAsset>;
+}
+
 /**
  * Commands the image controller and resource manager need from the desktop
  * shell. Everything is expressed with plain arguments so tests (and future
  * transports) can inject a fake gateway without a Tauri runtime.
  */
-export interface NativeImageGateway {
+interface ImageAssetGateway {
   saveImageAsset(
     documentPath: string,
     dataBase64: string,
@@ -32,8 +49,10 @@ export interface NativeImageGateway {
   trashImageAssets(documentPath: string, relativePaths: string[]): Promise<string[]>;
 }
 
-/** Plain name used by the controller / manager options. */
-export type ImageGateway = NativeImageGateway;
+export type NativeImageGateway = ImageAssetGateway & ImageRecoveryGateway;
+
+/** The controller and older transports only need the basic asset commands. */
+export type ImageGateway = ImageAssetGateway & Partial<ImageRecoveryGateway>;
 
 /** True when running inside the Tauri webview (same probe as `desktop.isTauri`). */
 export function isTauriRuntime(): boolean {
@@ -95,6 +114,18 @@ export function createNativeImageGateway(): NativeImageGateway {
     async trashImageAssets(documentPath, relativePaths) {
       const result = await invoke<string[]>('trash_image_assets', { documentPath, relativePaths });
       return Array.isArray(result) ? result : [];
+    },
+
+    listTrashedImages(documentPath) {
+      return invoke<TrashedImage[]>('list_trashed_images', { documentPath });
+    },
+
+    restoreTrashedImage(documentPath, batch, fileName) {
+      return invoke<string>('restore_trashed_image', { documentPath, batch, fileName });
+    },
+
+    repairMissingImage(documentPath, relativePath, sourcePath) {
+      return invoke<ImageAsset>('repair_missing_image', { documentPath, relativePath, sourcePath });
     },
   };
 }

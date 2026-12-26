@@ -93,8 +93,14 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    // The React-free entry is ~882 kB raw; React lives in lazy shared chunks.
-    // 950 kB leaves feature headroom while flagging the old ~1.10 MB layout.
+    // Cache the bundled code grammars independently of changes to the editor.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'highlight', test: /node_modules[\\/]highlight\.js[\\/]/, includeDependenciesRecursively: false }],
+        },
+      },
+    },
     chunkSizeWarningLimit: 950,
   },
   test: {

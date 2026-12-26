@@ -80,7 +80,10 @@ await section('shortcuts-commands-and-source-outline', async () => {
   eq(sourceJump.active, '目标章节', 'clicked source heading becomes active');
   await press('Escape');
   await press('Tab');
-  eq(await page.evaluate(() => document.activeElement?.id), 'theme-tag', 'Escape then Tab leaves the source field');
+  eq(await page.evaluate(() => document.activeElement?.id), 'word-stats', 'Escape then Tab reaches writing statistics');
+  await press('Tab');
+  eq(await page.evaluate(() => document.activeElement?.id), 'theme-tag', 'the next Tab reaches the theme menu');
+  await press('Shift+Tab');
   await press('Shift+Tab');
   await press('Escape');
   await press('Shift+Tab');
