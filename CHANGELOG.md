@@ -6,10 +6,15 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
+一篇 Markdown 可以直接排成多张图片、长图、PDF 或离线 HTML。这个版本也带来了快速打开、专注写作和本地版本历史。
+
 ### Added
 
 - “文件 → 导出 PDF…”支持 A4、A5 和 Letter、横竖版、三档页边距、两种主题及页码、代码高亮、图片开关。按 `Ctrl+P`（macOS 用 `⌘P`）可直接打印。
 - “文件 → 导出 HTML…”将正文、样式和可嵌入的图片保存为一个离线文件。导出和打印均包含当前草稿的修改。
+- “文件 → 导出图文…”可将全文或选区排成分页图片或长图，选择主题、设置封面和署名，翻页预览后将本页或全部页面保存为 PNG 或 JPEG。入口默认显示，可在“视图”菜单隐藏。
 - “编辑 → 复制为富文本”同时写入排版内容和纯文本。优先复制选区，未选择时复制全文，源码模式会先解析 Markdown。
 - 可拖入多篇 Markdown 或文本文件按顺序打开。重复文件复用已有标签，混合拖入文档和图片时只打开文档。
 - 同目录菜单支持按文件名或扩展名筛选，按方向键选择、回车打开。
@@ -176,7 +181,8 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
-[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.15.0
 [0.1.4]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.2

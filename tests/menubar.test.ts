@@ -86,6 +86,7 @@ describe('MenuBar pointer and keyboard interaction', () => {
   it.each([
     ['file', 'file.exportPdf', '导出 PDF…', ''],
     ['file', 'file.exportHtml', '导出 HTML…', ''],
+    ['file', 'file.exportCards', '导出图文…', ''],
     ['file', 'file.print', '打印…', 'Ctrl+P'],
     ['edit', 'edit.copyRich', '复制为富文本', ''],
     ['view', 'view.focus', '专注写作', 'Ctrl+Shift+F'],

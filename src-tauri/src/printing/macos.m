@@ -103,12 +103,15 @@ void lullquill_print(void *webview, const char *path, double widthMM, double hei
             [[info dictionary] removeObjectForKey:NSPrintJobSavingURL];
         }
 
-        if (@available(macOS 11.0, *)) {
-            job.operation = [view printOperationWithPrintInfo:info];
-        } else {
+        // Rust 以 -nodefaultlibs 链接，不能依赖 Clang 为 @available 注入的运行时。
+        if (![view respondsToSelector:@selector(printOperationWithPrintInfo:)]) {
             [job finish:"打印和 PDF 导出需要 macOS 11 或更高版本。"];
             return;
         }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new" // 由上面的 WebKit 方法检查保护。
+        job.operation = [view printOperationWithPrintInfo:info];
+#pragma clang diagnostic pop
         NSPrintOperation *operation = job.operation;
         if (!operation.view) {
             [job finish:"无法创建打印任务。"];

@@ -102,6 +102,12 @@ function entryGraph(): { modules: string[]; packages: Set<string> } {
 describe('entry bundle budget guard (P3 #14)', () => {
   const graph = entryGraph();
 
+  it('loads the optional image export and ZIP encoder only on demand', () => {
+    expect(graph.modules.filter(path => path.startsWith('src/export/cards/'))).toEqual([]);
+    expect(graph.modules).not.toContain('src/ui/cards-dialog.tsx');
+    expect(graph.packages.has('fflate')).toBe(false);
+  });
+
   it('keeps the entry static graph free of React, React DOM and React-only remount stacks', () => {
     expect(graph.modules).toContain('src/main.ts');
     expect(graph.modules).toContain('src/app.ts');

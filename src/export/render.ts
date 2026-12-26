@@ -10,7 +10,9 @@ import { prepareNavigation, type TocMode } from './navigation';
 // missing image fallbacks) gain a textual representation in the DOM.
 const headingLabels = new WeakMap<HTMLElement, string[]>();
 
-function documentContent(editor: Editor, source: string | null, selectionOnly: boolean): Fragment {
+type DocumentSnapshot = Pick<Editor, 'schema' | 'markdown' | 'state'>;
+
+function documentContent(editor: DocumentSnapshot, source: string | null, selectionOnly: boolean): Fragment {
   if (source !== null) {
     if (!editor.markdown) throw new Error('无法解析 Markdown 源码');
     return editor.schema.nodeFromJSON(editor.markdown.parse(source)).content;
@@ -55,7 +57,7 @@ function highlightSpans(nodes: HighlightNode[]): (DOMOutputSpec | string)[] {
   return spans;
 }
 
-function codeBlock(node: PMNode): DOMOutputSpec {
+function codeBlock(node: PMNode, highlight: boolean): DOMOutputSpec {
   const language = String(node.attrs.language ?? '').split(/\s/, 1)[0];
   const className = /^[\w.+-]+$/.test(language) ? `language-${language}` : null;
   const text = node.textContent;
@@ -63,7 +65,7 @@ function codeBlock(node: PMNode): DOMOutputSpec {
   // plain source instead of expanding them into thousands of token spans.
   const known = language && lowlight.registered(language);
   const plain: DOMOutputSpec = ['pre', ['code', { class: className }, text]];
-  if (language === 'mermaid' || text.length > (known ? 64_000 : 8_000)) return plain;
+  if (!highlight || language === 'mermaid' || text.length > (known ? 64_000 : 8_000)) return plain;
   try {
     const tree = known ? lowlight.highlight(language, text) : lowlight.highlightAuto(text);
     return ['pre', ['code', { class: className }, ...highlightSpans(tree.children)]];
@@ -79,7 +81,9 @@ function newArticle(): HTMLElement {
 }
 
 /** Keep this snapshot detached until image resolution and safeArticle have finished. */
-export function captureDocument(editor: Editor, source: string | null, selectionOnly: boolean): HTMLElement {
+export function captureDocument(
+  editor: DocumentSnapshot, source: string | null, selectionOnly: boolean, target?: 'cards',
+): HTMLElement {
   const content = documentContent(editor, source, selectionOnly);
   const article = newArticle();
   const nodes = DOMSerializer.nodesFromSchema(editor.schema);
@@ -93,7 +97,15 @@ export function captureDocument(editor: Editor, source: string | null, selection
     // Bypass the editor's asset protocol and keep the Markdown destination verbatim.
     image: ({ attrs }) => ['img', { src: attrs.src, alt: attrs.alt ?? '', title: attrs.title }],
     table: () => ['table', ['tbody', 0]],
-    codeBlock,
+    codeBlock: node => codeBlock(node, target !== 'cards'),
+    preservedBlock: node => {
+      // Only a standalone comment is a page break. Keep inline notes, code
+      // fences and the other export formats on their normal paths.
+      if (target === 'cards' && node.attrs.kind === 'comment' && /^<!--[ \t]*page[ \t]*-->$/i.test(node.attrs.raw.trim())) {
+        return ['div', { 'data-card-break': '' }];
+      }
+      return nodes.preservedBlock(node);
+    },
   }, {
     ...DOMSerializer.marksFromSchema(editor.schema),
     link: ({ attrs }) => {
@@ -145,6 +157,7 @@ function copyElement(source: HTMLElement, doc: Document): Node | null {
   const tag = source.localName;
   if (!CONTENT_TAGS.has(tag)) return null;
   const target = doc.createElement(tag);
+  if (tag === 'div' && source.hasAttribute('data-card-break')) target.dataset.cardBreak = '';
   if (/^lq-fn(?:ref)?-\d+$/.test(source.id)) target.id = source.id;
   if (tag === 'details' && source.hasAttribute('open')) target.setAttribute('open', '');
   if ((tag === 'span' || tag === 'div') && (source.dataset.math === 'inline' || source.dataset.math === 'block')) {

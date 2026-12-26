@@ -44,7 +44,7 @@ impl PrintOptions {
     }
 }
 
-struct Destination {
+pub(crate) struct Destination {
     path: PathBuf,
     expected: Option<String>,
 }
@@ -101,7 +101,7 @@ impl Destination {
         Ok(Self { path, expected })
     }
 
-    fn write(self, data: &[u8]) -> Result<bool, String> {
+    pub(crate) fn write(self, data: &[u8]) -> Result<bool, String> {
         path_lock::with_path_lock(&file_stamp::target_lock_key(&self.path), || {
             if self.expected.is_some() {
                 // The system may take time to paginate after the overwrite prompt.
@@ -120,13 +120,17 @@ impl Destination {
     }
 }
 
-async fn choose_destination(
+pub(crate) async fn choose_destination(
     window: &WebviewWindow,
     name: String,
     extension: &'static str,
     source: Option<PathBuf>,
 ) -> Result<Option<Destination>, String> {
-    let label = format!("{} 文档", extension.to_ascii_uppercase());
+    let kind = match extension {
+        "png" | "jpg" | "jpeg" => "图片",
+        _ => "文档",
+    };
+    let label = format!("{} {kind}", extension.to_ascii_uppercase());
     let filename = Path::new(&name)
         .file_name()
         .and_then(|s| s.to_str())

@@ -4,6 +4,7 @@ import { MENUS, type MenuItemDef } from './menus';
 
 export interface MenuItemState {
   disabled: boolean;
+  hidden?: boolean;
   checked?: boolean;
 }
 
@@ -131,6 +132,7 @@ export class MenuBar {
       }
 
       const state = this.options.getItemState(item);
+      if (state.hidden) continue;
       const element = document.createElement('button');
       element.type = 'button';
       element.className = 'menu-item';

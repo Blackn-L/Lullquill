@@ -33,6 +33,7 @@ try {
   await import('./e2e/folder-menu.ts');
   await import('./e2e/document-drop.ts');
   await import('./e2e/document-output.ts');
+  await import('./e2e/card-output.ts');
   await import('./e2e/long-document-output.ts');
   await import('./e2e/technical-nodes.ts');
   await import('./e2e/accessibility.ts');

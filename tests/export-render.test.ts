@@ -53,6 +53,27 @@ describe('captureDocument', () => {
     expect(Array.from(article.querySelectorAll('table td'), td => td.textContent)).toEqual(['二', '四']);
   });
 
+  it('only turns standalone page comments into breaks for image export', () => {
+    const raw = [
+      '第一页', '<!-- page -->', '第二页', '行内 <!-- page --> 文字', '<!-- 私人批注 -->',
+      '---', '~~~md\n<!-- page -->\n~~~',
+    ].join('\n\n');
+    makeEditor(raw);
+    const { state, markdown, schema } = editor;
+    editor.commands.setContent('其他文稿');
+    for (const source of [raw, null]) {
+      const snapshot = { state, markdown, schema };
+      const cards = safeArticle(captureDocument(snapshot, source, false, 'cards'));
+      expect(cards.querySelectorAll('[data-card-break]')).toHaveLength(1);
+      expect(cards.querySelector('[data-card-break]')?.nextElementSibling?.textContent).toBe('第二页');
+      expect(cards.querySelector('pre')?.textContent).toBe('<!-- page -->');
+      expect(cards.querySelector('hr')).not.toBeNull();
+      expect(cards.textContent).not.toMatch(/私人批注|其他文稿/);
+      const normal = captureDocument(snapshot, source, false);
+      expect(normal.querySelector('[data-card-break], [data-preserved="comment"]')).toBeNull();
+    }
+  });
+
   it('uses a separate document and raw src for both modes, leaving asset resolution intact', () => {
     const convertFileSrc = vi.fn(() => 'http://asset.localhost/private/folder/a.png');
     vi.stubGlobal('__TAURI_INTERNALS__', { convertFileSrc });

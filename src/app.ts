@@ -66,7 +66,7 @@ import { FocusMode } from './ui/focus-mode';
 import type { FolderOpenResult } from './ui/folder-menu';
 import { installImagePreview } from './ui/image-preview';
 import { loadDialogs } from './ui/lazy-dialogs';
-import { MenuBar } from './ui/menubar';
+import { MenuBar, type MenuItemState } from './ui/menubar';
 import { ModalHost, preloadModalRuntime } from './ui/modal';
 import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition, trackReadingPosition } from './ui/mode-view';
 import { measureSourceHeadings } from './ui/source-layout';
@@ -120,6 +120,7 @@ declare global {
 }
 
 const OUTLINE_STORAGE_KEY = 'lullquill.outline.open';
+const CARD_EXPORT_STORAGE_KEY = 'lullquill.export.cards';
 const SAVE_LABELS = { untitled: '', unsaved: '未保存', saved: '已保存' };
 /** Derived statistics may lag a pause in typing; the dirty dot never waits for them. */
 const RICH_ANALYSIS_DEBOUNCE_MS = 120;
@@ -152,6 +153,7 @@ export class LullquillApp {
   private readonly menuBar: MenuBar;
   private readonly focusMode: FocusMode;
   private outputBusy = false;
+  private showCardExport = true;
 
   private readonly shell: HTMLElement;
   private readonly titlebar: HTMLElement;
@@ -470,7 +472,7 @@ export class LullquillApp {
     mountToaster(this.must('#toaster-root'));
 
     this.bindEvents();
-    this.restoreOutlinePreference();
+    this.restoreViewPreferences();
     this.applyModeUi();
     if (desktop.isTauri) {
       // Desktop restores saved tabs and resolves the startup file
@@ -2393,9 +2395,10 @@ export class LullquillApp {
     if (this.wordStats.textContent !== stats) this.wordStats.textContent = stats;
   }
 
-  private restoreOutlinePreference(): void {
+  private restoreViewPreferences(): void {
     try {
       this.dockedOutlineOpen = window.localStorage.getItem(OUTLINE_STORAGE_KEY) === '1';
+      this.showCardExport = window.localStorage.getItem(CARD_EXPORT_STORAGE_KEY) !== '0';
     } catch {
       // Storage is optional.
     }
@@ -2866,12 +2869,14 @@ export class LullquillApp {
     id: string,
     richOnly: boolean,
     checkable: boolean,
-  ): { disabled: boolean; checked?: boolean } {
+  ): MenuItemState {
     if (richOnly && this.mode === 'source') {
       return { disabled: true, ...(checkable ? { checked: false } : {}) };
     }
     if (id === 'file.reopenClosed') return { disabled: !this.workspace.lastClosed };
     if (id === 'file.versions') return { disabled: !desktop.isTauri || !this.workspace.active?.path };
+    if (id === 'file.exportCards') return { disabled: this.outputBusy, hidden: !this.showCardExport };
+    if (id === 'view.showCardExport') return { disabled: false, checked: this.showCardExport };
     if (id === 'view.back') return { disabled: !this.navigation.canGoBack };
     if (id === 'view.outline') {
       return { disabled: false, checked: this.state.outlineOpen };
@@ -2886,7 +2891,8 @@ export class LullquillApp {
   }
 
   private async handleMenuAction(id: string): Promise<void> {
-    if (id === 'file.exportPdf' || id === 'file.exportHtml' || id === 'file.print' || id === 'edit.copyRich') {
+    if (id === 'file.exportPdf' || id === 'file.exportHtml' || id === 'file.exportCards'
+      || id === 'file.print' || id === 'edit.copyRich') {
       await this.runOutput(id);
       return;
     }
@@ -2917,6 +2923,14 @@ export class LullquillApp {
         this.toggleSourceMode();
       } else if (id === 'view.focus') {
         this.focusMode.toggle();
+      } else if (id === 'view.showCardExport') {
+        this.showCardExport = !this.showCardExport;
+        try {
+          if (this.showCardExport) window.localStorage.removeItem(CARD_EXPORT_STORAGE_KEY);
+          else window.localStorage.setItem(CARD_EXPORT_STORAGE_KEY, '0');
+        } catch {
+          // The current window still honours the setting without storage.
+        }
       }
       return;
     }
@@ -2969,6 +2983,13 @@ export class LullquillApp {
   private async runOutput(command: OutputCommand): Promise<void> {
     const editor = this.editor;
     if (!editor || this.close.active || this.modalHost.isOpen || this.outputBusy) return;
+    const epoch = this.workspace.activeEpoch;
+    const mode = this.mode;
+    if (command === 'file.exportCards') {
+      if (!this.showCardExport) return;
+      // Give ModalHost the original editing selection as its return target.
+      this.focusEditor();
+    }
     this.outputBusy = true;
     try {
       await outputDocument(command, {
@@ -2977,7 +2998,8 @@ export class LullquillApp {
         path: this.state.path,
         title: this.state.title,
         host: this.modalHost,
-        canShowDialog: () => !this.close.active && !this.modalHost.isOpen && this.editor === editor,
+        canShowDialog: () => !this.close.active && !this.modalHost.isOpen && this.editor === editor
+          && this.workspace.activeEpoch === epoch && this.mode === mode,
       });
     } catch (error) {
       this.toast(toErrorMessage(error), 'error');

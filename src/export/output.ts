@@ -5,12 +5,13 @@ import { getThemeId } from '../lib/theme-store';
 import { fileNameFromPath, isRelativeImageSrc } from '../lib/url';
 import { preloadModalRuntime, type ModalHost } from '../ui/modal';
 import { notify } from '../ui/toaster';
+import type { CardContent, CardScope } from './cards/types';
 import { copyRichText } from './clipboard';
 import { DEFAULT_PDF_OPTIONS } from './layout';
 import { initialToc } from './navigation';
-import { captureDocument, exportHtmlAsync, isRasterDataUrl } from './render';
+import { captureDocument, exportHtmlAsync, isRasterDataUrl, prepareOutput } from './render';
 
-export type OutputCommand = 'file.exportPdf' | 'file.exportHtml' | 'file.print' | 'edit.copyRich';
+export type OutputCommand = 'file.exportPdf' | 'file.exportHtml' | 'file.exportCards' | 'file.print' | 'edit.copyRich';
 
 interface OutputContext {
   editor: Editor;
@@ -73,16 +74,56 @@ function downloadHtml(name: string, html: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
+async function exportCards(context: OutputContext, name: string): Promise<void> {
+  const { editor, source, path } = context;
+  // Hold the immutable ProseMirror state or raw textarea value, but only
+  // parse and resolve images for the scope the user actually previews.
+  const { state, schema, markdown } = editor;
+  const raw = source?.value ?? null;
+  const selected = source?.value.slice(source.selectionStart, source.selectionEnd) ?? null;
+  const [{ openCardsDialog }, { cardContent }] = await Promise.all([
+    import('../ui/cards-dialog'), import('./cards/content'), preloadModalRuntime(),
+  ]);
+  if (!context.canShowDialog()) return;
+
+  async function prepare(scope: CardScope): Promise<CardContent> {
+    const selectionOnly = scope === 'selection';
+    const article = captureDocument({ state, schema, markdown }, selectionOnly ? selected : raw, selectionOnly, 'cards');
+    let missing = 0;
+    await embedImages(article, path, false, () => { missing++; });
+    const content = await cardContent(await prepareOutput(article, undefined), name);
+    if (missing) content.warnings.unshift(`${missing} 张图片无法离线嵌入，已用文字代替。`);
+    return content;
+  }
+
+  const cache = new Map<CardScope, Promise<CardContent>>();
+  await openCardsDialog(context.host, {
+    name, path,
+    hasSelection: source ? !!selected : !state.selection.empty,
+    load(scope) {
+      const cached = cache.get(scope);
+      if (cached) return cached;
+      const pending = prepare(scope).catch(error => {
+        cache.delete(scope);
+        throw error;
+      });
+      cache.set(scope, pending);
+      return pending;
+    },
+  });
+}
+
 export async function outputDocument(command: OutputCommand, context: OutputContext): Promise<void> {
   // Snapshot both content and path before the first await. The live editor can
   // be destroyed on a tab switch, and the draft can differ from the saved file.
   const { editor, source, path, title, host } = context;
+  const name = fileNameFromPath(title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') || '未命名';
+  if (command === 'file.exportCards') return exportCards(context, name);
   const theme = getThemeId();
   const copying = command === 'edit.copyRich';
   const selected = copying && source && source.selectionStart !== source.selectionEnd;
   const raw = selected ? source.value.slice(source.selectionStart, source.selectionEnd) : source?.value ?? null;
   const article = captureDocument(editor, raw, copying);
-  const name = fileNameFromPath(title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') || '未命名';
   let options = DEFAULT_PDF_OPTIONS;
   if (command === 'file.exportPdf') {
     const [{ openPdfDialog }] = await Promise.all([import('../ui/pdf-dialog'), preloadModalRuntime()]);

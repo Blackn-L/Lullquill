@@ -19,6 +19,7 @@ export interface CommandArgs {
   read_markdown_file: { path: string };
   read_export_image: { documentPath: string; relativePath: string };
   export_html: { name: string; documentPath: string | null; html: string };
+  export_card_images: { name: string; documentPath: string | null; format: 'png' | 'jpeg'; images: string[] };
   print_document: { name: string | null; documentPath: string | null; options: PrintLayout };
   write_markdown_file: { path: string; content: string };
   file_stamp: { path: string };
@@ -101,6 +102,7 @@ export class NativeDesktop {
   calls: NativeCall[] = [];
   nextOpen: string | null = null;
   nextSave: string | null = null;
+  cardExportResult = true;
   startupFile: string | null = null;
   forceCloseCount = 0;
   forceCloseError: string | Error | null = null;
@@ -213,6 +215,8 @@ export class NativeDesktop {
         throw new Error('legacy unchecked write must not be used for saves');
       case 'read_export_image':
         return this.files.get(args.relativePath) ?? null;
+      case 'export_card_images':
+        return this.cardExportResult;
       case 'export_html':
       case 'print_document':
         return true;

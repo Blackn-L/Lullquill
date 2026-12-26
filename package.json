@@ -1,7 +1,7 @@
 {
   "name": "lullquill",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.15.0",
   "description": "Lullquill — a quiet, lightweight WYSIWYG Markdown editor",
   "license": "MIT",
   "engines": {
@@ -40,6 +40,7 @@
     "@tiptap/starter-kit": "3.35.3",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
+    "fflate": "0.8.4",
     "katex": "0.19.2",
     "lowlight": "3.3.0",
     "lucide-react": "1.96.0",

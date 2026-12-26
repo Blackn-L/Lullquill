@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod card_export;
 mod close_state;
 mod commands;
 mod engine;
@@ -59,6 +60,7 @@ fn main() {
             assets::save_with_images::write_markdown_with_images_checked,
             printing::print_document,
             printing::export_html,
+            card_export::export_card_images,
             commands::read_export_image,
             // 图片资源管理
             commands::save_image_asset,
