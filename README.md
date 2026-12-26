@@ -17,7 +17,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ![Lullquill 默认浅色主题](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.4 准备中**。这次更新改进了 Windows 原地升级、工作区恢复和多标签退出流程，支持鼠标中键关闭标签，并加快了长文档的 Markdown 解析。详见[更新日志](CHANGELOG.md)。
+> **v0.1.4** 改进了 Windows 原地升级、草稿恢复和多标签保存流程，支持鼠标中键关闭标签，优化了键盘导航、查找定位和长文档滚动。详见[更新日志](CHANGELOG.md)。
 
 ## 为什么是 Lullquill
 
@@ -54,7 +54,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ### 专注的写作工作流
 
 - **大纲侧栏**（`Ctrl+Shift+L`）：按标题层级缩进，随光标与滚动高亮当前章节；点击标题定位光标并滚动到视野中部。开合偏好保存在本地，不写入文档。
-- **源码模式**（`Ctrl+/`）：在所见即所得与原始 Markdown 之间切换。源码输入即时更新文本与脏标记，字数、大纲与规范化在短暂停顿后统一刷新；`Tab` 插入两个空格，`Shift+Tab` 取消行首缩进。
+- **源码模式**（`Ctrl+/`）：在所见即所得与原始 Markdown 之间切换。源码输入即时更新文本与脏标记，字数、大纲与规范化在短暂停顿后统一刷新；`Tab` 插入两个空格，`Shift+Tab` 取消行首缩进。先按 `Esc`，再按 `Tab` 或 `Shift+Tab` 可将焦点移出编辑区。
 - **链接与图片**：对话框支持添加、编辑、移除链接，校验协议并自动补全裸域名；图片支持远程 `http(s)`、`data:image/` 与本地相对路径；相对路径按当前文档目录解析，写回 Markdown 时仍保留原始相对路径。
 - 链接、图片、快捷键速查与关于对话框；菜单支持鼠标、方向键、Enter、Esc 与点击外部关闭；Toast 单条展示最新消息并自动消失。
 - **关于页 GitHub Star 入口（v0.1.3）**：“帮助 → 关于 Lullquill”显示版本、品牌标识与仓库链接 <https://github.com/Blackn-L/Lullquill>，可点击“在 GitHub 上为 Lullquill 点个 Star”。桌面端经白名单校验的 `open_external` 交给系统默认浏览器；浏览器预览不会回退到 `window.open`、新标签页或弹窗。
@@ -76,8 +76,8 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 - **原子写入与条件保存**：Rust 在目标同目录独占创建临时文件，完整写入并 `sync_all` 后原子重命名替换；中途失败会清理临时文件并保留原文件。普通保存使用内容指纹检查外部变化，冲突时不会直接覆盖；保存与恢复副本写入均为每标签串行，读取、写入与分析均在阻塞线程池执行，不阻塞窗口消息循环。
 - **编辑热路径不序列化全文**：所见即所得模式每次编辑只重算变更 ProseMirror 节点及祖先的结构指纹，并递增修订号；不再逐键调用整篇 Markdown 序列化/规范化/字数/大纲遍历。异步返回的过期结果按修订号丢弃。
 - **Rust 原生文本引擎**：桌面端由 `pulldown-cmark` 拉取可见正文并统计字数；源码分析一次返回统计、大纲与规范化 Markdown，避免为统计重建 ProseMirror 文档。含原始 HTML、`<br>`、自动链接或空任务标记等富文本特有写法的源码自动使用同一富文本解析口径统计可见文本，确保切换模式数字一致；浏览器预览与非 Tauri 环境整体使用同口径 TypeScript 回退。
-- 外部链接默认只移动光标；`Ctrl+单击` 才交给系统默认程序，且仅允许 `http://`、`https://`、`mailto:`。
-- **Windows 安装版附加 Markdown“打开方式”（v0.1.3）**：NSIS 安装包通过 `src-tauri/nsis/file-associations.nsh`（`bundle.windows.nsis.installerHooks`）在安装或升级到本版后，为当前用户注册自有的 `Lullquill.Markdown` ProgID，并在 `md`、`markdown`、`mdown`、`mkd` 的 `OpenWithProgids` 下附加候选；同时登记 `Applications\<可执行文件>.exe` 的 `SupportedTypes`/打开命令与每用户 `Capabilities`/`RegisteredApplications`，使资源管理器“打开方式”与 Windows“设置 → 默认应用”能够发现 Lullquill。钩子刻意不使用 Tauri `bundle.fileAssociations`（其宏会覆盖扩展名默认处理程序，重装时的备份也可能在卸载后留下悬空 ProgID），从不写入扩展名默认值或受保护的 `UserChoice`，不改变现有默认应用，也不登记 `.txt`；卸载只移除钩子自有的键值，共享容器仅在为空时删除。**便携 zip 不运行安装钩子，不会注册文件关联或“打开方式”**；v0.1.4 最终稳定工作树的 debug 与 release 优化两种 NSIS 均已在真实 Windows 机器验证登记、旧版运行时静默就地升级、运行中覆盖重装后保留及卸载清理（见下文验证结果；release 产物为本地未签名构建，尚未上传 GitHub 或对外发布）。
+- 在外部链接上按 `Ctrl+K` 并选择“打开链接”，或按住 `Ctrl` 单击，即可用系统默认程序打开 `http://`、`https://` 或 `mailto:` 链接。
+- **Windows 安装版附加 Markdown“打开方式”（v0.1.3）**：NSIS 安装包通过 `src-tauri/nsis/file-associations.nsh`（`bundle.windows.nsis.installerHooks`）在安装或升级到本版后，为当前用户注册自有的 `Lullquill.Markdown` ProgID，并在 `md`、`markdown`、`mdown`、`mkd` 的 `OpenWithProgids` 下附加候选；同时登记 `Applications\<可执行文件>.exe` 的 `SupportedTypes`/打开命令与每用户 `Capabilities`/`RegisteredApplications`，使资源管理器“打开方式”与 Windows“设置 → 默认应用”能够发现 Lullquill。钩子刻意不使用 Tauri `bundle.fileAssociations`（其宏会覆盖扩展名默认处理程序，重装时的备份也可能在卸载后留下悬空 ProgID），从不写入扩展名默认值或受保护的 `UserChoice`，不改变现有默认应用，也不登记 `.txt`；卸载只移除钩子自有的键值，共享容器仅在为空时删除。**便携 zip 不运行安装钩子，不会注册文件关联或“打开方式”**。v0.1.4 本地构建的安装包已在 Windows 实机验证登记、运行中升级、重装和卸载，详见[测试指南](docs/TESTING.md)。
 
 ## 界面预览
 
@@ -93,7 +93,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 
 ## 快捷键
 
-应用内“帮助 → 快捷键速查”列出同样的内容；菜单项会显示当前模式和可用状态。界面暂为中文。
+下表使用 Windows 和 Linux 键位。macOS 上大多数命令用 `⌘` 代替 `Ctrl`，切换标签、替换和引用使用 `⌃`，重做用 `⇧⌘Z`。在“帮助 → 快捷键速查”中查看当前系统的按键。
 
 | 分类 | 快捷键 |
 | --- | --- |
@@ -259,7 +259,7 @@ Lullquill 面向跨平台写作，同时坚持只发布经过真实验证的平�
 | 平台 | 当前状态 |
 | --- | --- |
 | Windows x64 | Tauri 2.13 与 WebView2，自定义无边框标题栏。提供 NSIS 安装包和便携 zip。安装版支持原地替换旧版本并注册 Markdown 打开方式。 |
-| macOS（Apple Silicon / Intel） | 原生 Tauri Overlay 标题栏与系统交通灯、macOS `⌘/⇧/⌥` 快捷键显示；由 macOS arm64 与 Intel runner 构建并运行完整测试，发布 `macos-aarch64.dmg` 与 `macos-x64.dmg`。当前为 ad-hoc 签名的未公证构建，首次打开可能需在“系统设置 → 隐私与安全性”中允许 |
+| macOS（Apple Silicon / Intel） | 原生 Tauri Overlay 标题栏与系统交通灯、macOS `⌃/⌥/⇧/⌘` 快捷键显示；由 macOS arm64 与 Intel runner 构建并运行完整测试，发布 `macos-aarch64.dmg` 与 `macos-x64.dmg`。当前为 ad-hoc 签名的未公证构建，首次打开可能需在“系统设置 → 隐私与安全性”中允许 |
 | Linux x86_64 | 原生窗口装饰、应用内菜单工具栏与 `Ctrl` 快捷键；在 Ubuntu 22.04 runner 构建并运行完整测试，发布 `linux-x86_64.deb` 与 `linux-x86_64.AppImage`（AppImage 已设置可执行位） |
 | Web | 前端可在浏览器中运行，主题切换、编辑与 TS 文本回退可用；浏览器预览不支持原生文件对话框、任意路径保存、文件关联登记与窗口控制，也没有原生目录读取——同目录快速选择在无桌面桥时于菜单内提示读取失败且不落盘（自动化 E2E 通过注入的桌面桥替身验证该菜单）。“关于”页的 GitHub 入口在预览中不打开新标签页、窗口或弹窗。完整 Web 版需要接入浏览器持久化适配（如 File System Access API 或浏览器存储），原生 Rust 引擎可通过共享 WASM 核心等方案复用 |
 | iOS / Android | 未支持。Tauri 2 的移动端能力可作为未来基础，但桌面优先的标题栏、悬停菜单、快捷键与最小宽度需要针对触控、软键盘、安全区和原生文件选择重新设计，并补充移动端打包签名 |
