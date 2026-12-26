@@ -1157,7 +1157,15 @@ export class LullquillApp {
 
     this.on(this.outlineToggle, 'click', () => this.setOutlineOpen(!this.state.outlineOpen, true));
     this.on(this.outlineClose, 'click', () => this.setOutlineOpen(false, true));
-    this.on(this.must('#find-host'), 'focusin', () => this.dismissOverlayOutline());
+    const findHost = this.must('#find-host');
+    this.on(findHost, 'focusin', () => this.dismissOverlayOutline());
+    // Docking or wrapping the find bar moves the pane without a window resize.
+    // Re-anchor fixed table tools before paint so they cannot cover Replace.
+    if (typeof ResizeObserver !== 'undefined') {
+      const findLayout = new ResizeObserver(() => this.updateTableToolbar());
+      findLayout.observe(findHost);
+      this.disposers.push(() => findLayout.disconnect());
+    }
     if (this.winMin) {
       this.on(this.winMin, 'click', () => void this.minimizeWindow());
     }

@@ -4,6 +4,42 @@ import {
 } from './harness.ts';
 import { findUi } from './find-ui.ts';
 
+await section('find-replace-table-toolbar', async () => {
+  await page.setViewportSize({ width: 840, height: 600 });
+  await resetClean();
+  await page.evaluate(() => {
+    const { editor } = window.__lqTest;
+    const table = '| header | B | C |\n| --- | --- | --- |\n' + '| row | 2 | 3 |\n'.repeat(24);
+    editor.commands.setContent(table, { contentType: 'markdown' });
+  });
+  await page.locator('.tiptap th').first().click();
+  const toolbar = page.locator('#table-toolbar');
+  await toolbar.waitFor({ state: 'visible' });
+  const initialTop = await toolbar.evaluate(el => el.getBoundingClientRect().top);
+
+  await press('Control+h');
+  await page.locator('#find-query').fill('header');
+  await page.locator('#replace-query').fill('updated');
+  await sleep(200);
+  const target = await page.evaluate(() => {
+    const { rect } = window.__lqTest;
+    const button = rect('[data-find-action="replace-one"]');
+    const x = button.l + button.w / 2;
+    const y = button.t + button.h / 2;
+    const hit = document.elementFromPoint(x, y)?.closest('button');
+    return { x, y, action: hit?.dataset.findAction, top: rect('#table-toolbar').t, bar: rect('#find-bar').b };
+  });
+  check(target.top >= target.bar, 'table tools stay below the docked find bar', JSON.stringify(target));
+  eq(target.action, 'replace-one', 'a click on Replace reaches the intended button');
+  await page.mouse.click(target.x, target.y);
+  await sleep(140);
+  eq(await page.locator('.tiptap tr').count(), 25, 'replacing a heading preserves every table row');
+  eq(await page.locator('.tiptap th').first().textContent(), 'updated', 'Replace edits the first cell');
+  await press('Escape');
+  await sleep(120);
+  eq(await toolbar.evaluate(el => el.getBoundingClientRect().top), initialTop, 'closing find restores the table toolbar position');
+});
+
 await section('find-replace-source-soft-wrap-scroll', async () => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await resetClean();
