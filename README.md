@@ -12,7 +12,9 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 
 桌面外壳由 **Rust + Tauri 2.13** 驱动，编辑内核由 **TypeScript + TipTap 3 / ProseMirror** 驱动。界面以 **React 19 + shadcn/ui（Radix）+ Tailwind CSS 4** 作为可复用组件基础，由自有的三层主题令牌驱动排版，内置 **GitHub 浅色、GitHub 深色与暖纸（paper）** 三套完整主题。Rust 同时负责原生文本分析、去抖后的字数与源码大纲，以及异步原子文件读写。
 
-在使用文档站点阅读：[Lullquill 使用指南](https://blackn-l.github.io/Lullquill/) · [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest)
+[Lullquill 使用指南](https://blackn-l.github.io/Lullquill/) · [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest)
+
+[32 秒看懂 Lullquill](https://blackn-l.github.io/Lullquill/videos.html) · [中文自动排版](https://blackn-l.github.io/Lullquill/videos.html#typography) · [大纲拖动排序](https://blackn-l.github.io/Lullquill/videos.html#outline) · [图文导出与摘录](https://blackn-l.github.io/Lullquill/videos.html#cards)
 
 ![Lullquill 默认浅色主题](docs/screenshots/overview.png)
 
