@@ -11,7 +11,8 @@ import { DEFAULT_PDF_OPTIONS } from './layout';
 import { initialToc } from './navigation';
 import { captureDocument, exportHtmlAsync, isRasterDataUrl, prepareOutput } from './render';
 
-export type OutputCommand = 'file.exportPdf' | 'file.exportHtml' | 'file.exportCards' | 'file.print' | 'edit.copyRich';
+export type OutputCommand = 'file.exportPdf' | 'file.exportHtml' | 'file.exportCards' | 'file.exportQuote'
+  | 'file.print' | 'edit.copyRich';
 
 interface OutputContext {
   editor: Editor;
@@ -74,20 +75,25 @@ function downloadHtml(name: string, html: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-async function exportCards(context: OutputContext, name: string): Promise<void> {
+async function exportCards(context: OutputContext, name: string, quote: boolean): Promise<void> {
   const { editor, source, path } = context;
   // Hold the immutable ProseMirror state or raw textarea value, but only
   // parse and resolve images for the scope the user actually previews.
   const { state, schema, markdown } = editor;
   const raw = source?.value ?? null;
   const selected = source?.value.slice(source.selectionStart, source.selectionEnd) ?? null;
+  const hasSelection = source ? !!selected : !state.selection.empty;
+  if (quote && !hasSelection) {
+    notify('请选择要摘录的文字', 'info');
+    return;
+  }
   const [{ openCardsDialog }, { cardContent }] = await Promise.all([
     import('../ui/cards-dialog'), import('./cards/content'), preloadModalRuntime(),
   ]);
   if (!context.canShowDialog()) return;
 
   async function prepare(scope: CardScope): Promise<CardContent> {
-    const selectionOnly = scope === 'selection';
+    const selectionOnly = quote || scope === 'selection';
     const article = captureDocument({ state, schema, markdown }, selectionOnly ? selected : raw, selectionOnly, 'cards');
     let missing = 0;
     await embedImages(article, path, false, () => { missing++; });
@@ -98,8 +104,8 @@ async function exportCards(context: OutputContext, name: string): Promise<void> 
 
   const cache = new Map<CardScope, Promise<CardContent>>();
   await openCardsDialog(context.host, {
-    name, path,
-    hasSelection: source ? !!selected : !state.selection.empty,
+    name: quote ? name + '-摘录' : name,
+    path, hasSelection, quote,
     load(scope) {
       const cached = cache.get(scope);
       if (cached) return cached;
@@ -118,7 +124,9 @@ export async function outputDocument(command: OutputCommand, context: OutputCont
   // be destroyed on a tab switch, and the draft can differ from the saved file.
   const { editor, source, path, title, host } = context;
   const name = fileNameFromPath(title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') || '未命名';
-  if (command === 'file.exportCards') return exportCards(context, name);
+  if (command === 'file.exportCards' || command === 'file.exportQuote') {
+    return exportCards(context, name, command === 'file.exportQuote');
+  }
   const theme = getThemeId();
   const copying = command === 'edit.copyRich';
   const selected = copying && source && source.selectionStart !== source.selectionEnd;

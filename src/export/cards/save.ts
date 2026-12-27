@@ -13,13 +13,35 @@ interface SaveOptions {
   onProgress: (done: number, total: number) => void;
 }
 
-async function encodePage(book: CardBook, canvas: HTMLCanvasElement, index: number, format: CardFormat): Promise<Blob> {
+function pageBlob(canvas: HTMLCanvasElement, format: CardFormat): Promise<Blob> {
   const mime = `image/${format}`;
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (!blob?.size || blob.type !== mime) reject(new Error('无法生成图片，请尝试缩短页面或切换格式。'));
+      else resolve(blob);
+    }, mime, 0.92);
+  });
+}
+
+/** The preview already has the original pixels. WebKit needs write() in the click task. */
+export async function copyCardImage(canvas: HTMLCanvasElement): Promise<void> {
+  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+    throw new Error('当前环境无法复制图片，请保存图片。');
+  }
+  const png = pageBlob(canvas, 'png');
+  try {
+    const image = new ClipboardItem({ 'image/png': png });
+    await Promise.all([png, navigator.clipboard.write([image])]);
+  } catch {
+    await png;
+    throw new Error('复制失败，请检查剪贴板权限或保存图片。');
+  }
+}
+
+async function encodePage(book: CardBook, canvas: HTMLCanvasElement, index: number, format: CardFormat): Promise<Blob> {
   try {
     book.draw(canvas, index);
-    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mime, 0.92));
-    if (!blob?.size || blob.type !== mime) throw new Error('无法生成图片，请尝试缩短页面或切换格式。');
-    return blob;
+    return await pageBlob(canvas, format);
   } finally {
     // Release WebKit's full-size backing store before allocating the encoded payload.
     canvas.width = canvas.height = 0;

@@ -1,8 +1,11 @@
 import { Editor, type JSONContent } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flushSync } from 'react-dom';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createChineseFormatPlan } from '../src/editor/chinese-format';
 import { createEditorExtensions, settleTrailingNode } from '../src/editor/extensions';
+import { openChineseFormatDialog } from '../src/ui/chinese-format-dialog';
+import { ModalHost, preloadModalRuntime } from '../src/ui/modal';
 
 const all = { spacing: true, punctuation: true, units: true };
 const off = { spacing: false, punctuation: false, units: false };
@@ -58,7 +61,7 @@ describe('Chinese typography rules', () => {
   ] as const)('previews independent options and applies once: %j', (options, expected) => {
     const editor = mount(sample);
     const plan = createChineseFormatPlan(editor, null, options, false);
-    expect(plan.changes).toEqual([{ before: sample, after: expected }]);
+    expect(plan.changes).toMatchObject([{ id: 0, before: sample, after: expected }]);
     expect(editor.getText()).toBe(sample);
     expect(plan.apply()).toBe(true);
     expect(editor.getText()).toBe(expected);
@@ -137,7 +140,7 @@ describe('raw Markdown', () => {
     const input = vi.fn();
     source.addEventListener('input', input);
     const preview = plan();
-    expect(preview.changes).toEqual([{ before: body + '  ', after: result + '  ' }]);
+    expect(preview.changes).toMatchObject([{ id: raw.indexOf(body), before: body + '  ', after: result + '  ' }]);
     expect(source.value).toBe(raw);
     expect(preview.apply()).toBe(true);
     expect(source.value).toBe(raw.replace(body, result));
@@ -190,7 +193,7 @@ describe('rich text', () => {
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(doc, to, 1)));
     const preview = createChineseFormatPlan(editor, null, all, true);
     const after = '使用 Rust 开发，文件有 128 KB。见 API 说明和中文3kg。';
-    expect(preview.changes).toEqual([{ before: doc.firstChild!.textContent, after }]);
+    expect(preview.changes).toMatchObject([{ id: 0, before: doc.firstChild!.textContent, after }]);
     expect(preview.apply()).toBe(true);
     expect(editor.getMarkdown()).toBe('使用 **Rust** 开发，文件有 128 KB。见 [**API** 说明](./文1.md "标题2")和`中文3kg`。\n\n下一段API。');
     expect(editor.state.selection.anchor).toBe(1 + after.length);
@@ -268,5 +271,128 @@ describe('rich text', () => {
     expect(editor.state.doc.lastChild?.textContent).toBe(formatted);
     expect(editor.commands.undo()).toBe(true);
     expect(editor.state.doc.eq(doc)).toBe(true);
+  });
+});
+
+describe('paragraph review', () => {
+  const container = document.createElement('div');
+  let host: ModalHost;
+
+  beforeAll(async () => {
+    await preloadModalRuntime();
+    document.body.append(container);
+    host = new ModalHost(container);
+  });
+  afterEach(() => host.cancel(false));
+  afterAll(() => container.remove());
+
+  function open(editor: Editor, source: HTMLTextAreaElement | null, isCurrent = () => true) {
+    const onFailure = vi.fn();
+    openChineseFormatDialog(host, { editor, source, isCurrent, onFailure });
+    return onFailure;
+  }
+
+  function button(label: string) {
+    return Array.from(document.querySelectorAll<HTMLButtonElement>('.modal--typeset button'))
+      .find(element => element.textContent === label)!;
+  }
+
+  function row(number: number) {
+    return document.querySelector<HTMLInputElement>(`.typeset-preview input[aria-label="第 ${number} 段"]`)!;
+  }
+
+  function choose(label: string, value: string) {
+    const select = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    select.value = value;
+    flushSync(() => select.dispatchEvent(new Event('change', { bubbles: true })));
+  }
+
+  it.each([
+    ['source', true], ['source', false], ['rich', true], ['rich', false],
+  ] as const)('applies only checked duplicate paragraphs in %s (selection: %s)', (mode, selectionOnly) => {
+    const line = '中文A, `保留B`';
+    const result = '中文 A， `保留B`';
+    const lines = Array<string>(5).fill(line);
+    const raw = lines.join('\n\n');
+    const native = mode === 'source' ? sourceEditor(raw) : null;
+    const editor = native?.editor ?? mount(raw);
+    const doc = editor.state.doc;
+    if (native) {
+      native.source.setSelectionRange(line.length + 2, raw.length - line.length - 2, 'backward');
+    } else {
+      const size = doc.firstChild!.nodeSize;
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(doc, 4 * size - 1, size + 1)));
+    }
+    const onFailure = open(editor, native?.source ?? null);
+    expect(document.querySelectorAll('.typeset-preview dl')).toHaveLength(3);
+    const [before, after] = document.querySelectorAll('.typeset-preview dd');
+    expect(before.querySelector('mark')?.textContent).toBe(',');
+    expect(after.querySelector('[aria-label="新增空格"]')?.textContent).toBe(' ');
+    expect(after.querySelector('mark:last-of-type')?.textContent).toBe('，');
+    expect(after.textContent).toBe(native ? result : '中文 A， 保留B');
+
+    row(2).click();
+    choose('排版范围', 'document');
+    expect(row(3).checked).toBe(false);
+    expect(row(2).checked).toBe(true);
+    if (selectionOnly) choose('排版范围', 'selection');
+    flushSync(() => button('全不选').click());
+    expect(button('应用排版').disabled).toBe(true);
+    flushSync(() => button('全选').click());
+    expect(row(2).checked).toBe(true);
+    row(1).click();
+    row(1).click();
+    row(2).click();
+    expect(row(1).checked).toBe(true);
+    expect(row(2).checked).toBe(false);
+    button('应用排版').click();
+    expect(onFailure).not.toHaveBeenCalled();
+    const expected = selectionOnly ? [line, result, line, result, line] : [result, line, result, result, result];
+    if (native) {
+      expect(native.source.value).toBe(expected.join('\n\n'));
+      expect(native.exec).toHaveBeenCalledOnce();
+      expect(native.source.selectionDirection).toBe('backward');
+      expect(native.source.value.slice(native.source.selectionStart, native.source.selectionEnd))
+        .toBe(expected.slice(1, 4).join('\n\n'));
+    } else {
+      expect(editor.getMarkdown()).toBe(expected.join('\n\n'));
+      expect(editor.state.selection.head).toBe(doc.firstChild!.nodeSize + (selectionOnly ? 1 : 2));
+      expect(editor.commands.undo()).toBe(true);
+      expect(editor.state.doc.eq(doc)).toBe(true);
+    }
+  });
+
+  it('can reach the final paragraph and keeps off-page choices across page and rule changes', () => {
+    const lines = Array<string>(401).fill('段A');
+    lines[0] = '开头,';
+    const { editor, source } = sourceEditor(lines.join('\n'));
+    open(editor, source);
+    choose('预览页', '20');
+    expect(row(401).checked).toBe(true);
+    row(401).click();
+    document.querySelector<HTMLInputElement>('input[name="punctuation"]')!.click();
+    choose('预览页', '19');
+    expect(row(400).checked).toBe(false);
+    flushSync(() => button('全不选').click());
+    row(400).click();
+    choose('预览页', '0');
+    expect(row(1).checked).toBe(false);
+    button('应用排版').click();
+    lines[400] = '段 A';
+    expect(source.value).toBe(lines.join('\n'));
+  });
+
+  it('rejects empty choices and an expired dialog after focus restoration', () => {
+    const { source, editor, plan, exec } = sourceEditor(sample);
+    expect(plan().apply(new Set())).toBe(false);
+    source.focus();
+    let current = true;
+    const onFailure = open(editor, source, () => current);
+    source.addEventListener('focus', () => { current = false; }, { once: true });
+    button('应用排版').click();
+    expect(document.activeElement).toBe(source);
+    expect(onFailure).toHaveBeenCalledOnce();
+    expect(exec).not.toHaveBeenCalled();
+    expect(source.value).toBe(sample);
   });
 });

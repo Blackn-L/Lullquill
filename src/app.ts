@@ -8,8 +8,8 @@ import {
 import { EditorSession, type DocumentState } from './editor/editor-session';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
 import { moveOutlineSection, outlineMoveTarget } from './editor/outline-move';
-import { insertMarkdownFromClipboard } from './editor/paste';
-import { replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
+import { insertMarkdownFromClipboard, insertPlainText, readPlainPaste } from './editor/paste';
+import { insertTextareaTextUndoable, replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { outputDocument, type OutputCommand } from './export/output';
 import { ImageAssetController } from './images/image-asset-controller';
 import {
@@ -70,10 +70,12 @@ import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar, type MenuItemState } from './ui/menubar';
 import { ModalHost, preloadModalRuntime } from './ui/modal';
 import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition, trackReadingPosition } from './ui/mode-view';
+import { OutlineActions } from './ui/outline-actions';
 import { installOutlineSort, type OutlineSortSession } from './ui/outline-sort';
 import { measureSourceHeadings } from './ui/source-layout';
 import { TableTools } from './ui/table-tools';
 import { mountToaster, notify, type NoticeKind } from './ui/toaster';
+import { TypewriterMode } from './ui/typewriter';
 
 type EditorMode = TabEditorMode;
 type ToastKind = NoticeKind;
@@ -154,6 +156,8 @@ export class LullquillApp {
   private readonly modalHost: ModalHost;
   private readonly menuBar: MenuBar;
   private readonly focusMode: FocusMode;
+  private readonly typewriter: TypewriterMode;
+  private readonly outlineActions: OutlineActions;
   private outputBusy = false;
   private showCardExport = true;
 
@@ -228,6 +232,7 @@ export class LullquillApp {
   private sourceLayout?: { headings: SourceHeading[]; width: number; height: number; theme?: string; tops: number[] };
   private sourceTabExit = false;
   private renderedHeadings: readonly OutlineHeading[] | null = null;
+  private renderedOutlineTab: string | null = null;
   private activeOutlineIndex = -1;
   private cursorHeadingIndex = -1;
   private outlineLockUntil = 0;
@@ -468,6 +473,24 @@ export class LullquillApp {
     this.disposers.push(() => this.tableTools.dispose());
     this.disposers.push(installImagePreview({ ...richView, modalHost: this.modalHost }));
     this.disposers.push(installMathEditing({ ...richView, modalHost: this.modalHost }));
+    this.typewriter = new TypewriterMode({
+      shell: this.shell,
+      editorPane: this.editorPane,
+      sourceEditor: this.sourceEditor,
+      getEditor: () => this.editor,
+      canInteract: () => !this.modalHost.isOpen && !this.close.active && !document.body.inert,
+    });
+    this.outlineActions = new OutlineActions({
+      list: this.outlineList,
+      nav: this.outlineNav,
+      header: this.must('.outline__header'),
+      begin: () => this.beginOutlineSort(),
+      getEditor: () => this.editor,
+      getSource: () => this.mode === 'source' ? this.sourceEditor : null,
+      getTabId: () => this.activeTabId ?? '',
+      notify: (message, kind) => this.toast(message, kind),
+    });
+    this.disposers.push(() => this.typewriter.dispose(), () => this.outlineActions.dispose());
 
     // The toaster facade is synchronous; its Sonner/React view hydrates lazily
     // after first paint. The Radix theme menu is fetched right after mount.
@@ -2602,14 +2625,16 @@ export class LullquillApp {
     // A body edit can move every heading. Buttons resolve the current
     // position by index on click, so their labels and focus stay valid.
     if (
-      rendered && headings.length === rendered.length &&
+      rendered && this.activeTabId === this.renderedOutlineTab && headings.length === rendered.length &&
       headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text &&
         !!h.nested === !!rendered[i].nested)
     ) {
       return;
     }
     this.renderedHeadings = headings;
+    this.renderedOutlineTab = this.activeTabId;
     this.renderOutlineList();
+    this.outlineActions.refresh();
   }
 
   private renderOutlineList(): void {
@@ -2651,21 +2676,16 @@ export class LullquillApp {
     if (index === this.activeOutlineIndex) {
       return;
     }
-    const previous = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
-    previous?.classList.remove('is-active');
-    previous?.removeAttribute('aria-current');
     this.activeOutlineIndex = index;
-    const current = this.outlineList.children[index]?.firstElementChild;
-    current?.classList.add('is-active');
-    current?.setAttribute('aria-current', 'location');
+    this.outlineActions.highlight(index);
     if (index >= 0 && scrollIntoView && this.state.outlineOpen) {
       this.scrollActiveOutlineIntoView(true);
     }
   }
 
   private scrollActiveOutlineIntoView(smooth: boolean): void {
-    const button = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
-    if (!(button instanceof HTMLElement)) {
+    const button = this.outlineActions.currentLink;
+    if (!button) {
       return;
     }
     const nav = this.outlineNav;
@@ -2946,6 +2966,13 @@ export class LullquillApp {
     if (id === 'file.reopenClosed') return { disabled: !this.workspace.lastClosed };
     if (id === 'file.versions') return { disabled: !desktop.isTauri || !this.workspace.active?.path };
     if (id === 'file.exportCards') return { disabled: this.outputBusy, hidden: !this.showCardExport };
+    if (id === 'file.exportQuote') {
+      const selected = this.mode === 'source'
+        ? this.sourceEditor.selectionStart !== this.sourceEditor.selectionEnd
+        : this.editor?.state.selection.empty === false;
+      return { disabled: this.outputBusy || !selected, hidden: !this.showCardExport };
+    }
+    if (id === 'view.typewriter') return { disabled: false, checked: this.typewriter.active };
     if (id === 'view.showCardExport') return { disabled: false, checked: this.showCardExport };
     if (id === 'view.back') return { disabled: !this.navigation.canGoBack };
     if (id === 'view.outline') {
@@ -2962,7 +2989,7 @@ export class LullquillApp {
 
   private async handleMenuAction(id: string): Promise<void> {
     if (id === 'file.exportPdf' || id === 'file.exportHtml' || id === 'file.exportCards'
-      || id === 'file.print' || id === 'edit.copyRich') {
+      || id === 'file.exportQuote' || id === 'file.print' || id === 'edit.copyRich') {
       await this.runOutput(id);
       return;
     }
@@ -2993,6 +3020,10 @@ export class LullquillApp {
         this.toggleSourceMode();
       } else if (id === 'view.focus') {
         this.focusMode.toggle();
+      } else if (id === 'view.typewriter') {
+        this.focusEditor();
+        this.sourceLayout = undefined;
+        this.typewriter.toggle();
       } else if (id === 'view.showCardExport') {
         this.showCardExport = !this.showCardExport;
         try {
@@ -3057,7 +3088,7 @@ export class LullquillApp {
     if (!editor || this.close.active || this.modalHost.isOpen || this.outputBusy) return;
     const epoch = this.workspace.activeEpoch;
     const mode = this.mode;
-    if (command === 'file.exportCards') {
+    if (command === 'file.exportCards' || command === 'file.exportQuote') {
       if (!this.showCardExport) return;
       // Give ModalHost the original editing selection as its return target.
       this.focusEditor();
@@ -3168,6 +3199,11 @@ export class LullquillApp {
 
   private async handleEditAction(action: string): Promise<void> {
     const editor = this.editor;
+    if (action === 'pastePlain') {
+      this.focusEditor();
+      await this.pasteFromClipboardApi(true);
+      return;
+    }
     if (action === 'find' || action === 'replace') {
       // Available in both WYSIWYG and source mode.
       this.findReplace.open(action);
@@ -3255,24 +3291,41 @@ export class LullquillApp {
     }
   }
 
-  private async pasteFromClipboardApi(): Promise<void> {
+  private async pasteFromClipboardApi(plain = false, shortcutTarget?: HTMLElement): Promise<void> {
+    const epoch = this.workspace.activeEpoch;
+    const editor = this.editor;
+    const mode = this.mode;
+    const source = mode === 'source' ? this.sourceEditor : null;
+    const state = editor?.state;
+    // The browser updates its live selection before ProseMirror receives
+    // selectionchange. A clipboard read can settle between those two events.
+    const selection = plain && !source ? document.getSelection() : null;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+    const start = source?.selectionStart;
+    const end = source?.selectionEnd;
+    const value = source?.value;
     try {
-      const text = await navigator.clipboard.readText();
-      if (!text) {
-        return;
-      }
-      if (this.mode === 'source') {
-        const textarea = this.sourceEditor;
-        textarea.focus({ preventScroll: true });
-        textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, 'end');
-        this.handleSourceInput();
-      } else if (this.editor) {
-        if (!insertMarkdownFromClipboard(this.editor, text)) {
-          this.editor.chain().focus().insertContent(text).run();
+      const text = await (shortcutTarget ? readPlainPaste(shortcutTarget) : navigator.clipboard.readText());
+      if (!text || this.workspace.activeEpoch !== epoch || this.editor !== editor || this.mode !== mode ||
+          this.close.active || this.modalHost.isOpen || document.body.inert) return;
+      if (plain && document.activeElement !== (source ?? editor?.view.dom)) return;
+      if (selection && (selection.anchorNode !== anchorNode || selection.anchorOffset !== anchorOffset ||
+          selection.focusNode !== focusNode || selection.focusOffset !== focusOffset)) return;
+      if (source) {
+        if (source.value !== value || source.selectionStart !== start || source.selectionEnd !== end) return;
+        source.focus({ preventScroll: true });
+        if (!insertTextareaTextUndoable(source, text.replace(/\r\n?/g, '\n')).applied) {
+          this.toast('无法粘贴到源码编辑区', 'error');
         }
+      } else if (editor && state && !editor.isDestroyed && editor.state.doc === state.doc &&
+                 editor.state.selection.eq(state.selection)) {
+        editor.view.focus();
+        if (plain) insertPlainText(editor, text);
+        else if (!insertMarkdownFromClipboard(editor, text)) editor.commands.insertContent(text);
       }
     } catch {
-      this.toast(`无法读取剪贴板，请按 ${formatShortcut('Ctrl+V')} 粘贴`, 'info');
+      const keys = formatShortcut(plain ? 'Ctrl+Shift+V' : 'Ctrl+V');
+      this.toast(shortcutTarget ? '无法读取剪贴板，请检查粘贴权限' : `无法读取剪贴板，请按 ${keys} 粘贴`, 'info');
     }
   }
 
@@ -3635,6 +3688,11 @@ export class LullquillApp {
     }
 
     if (!ctrl || alt) {
+      return;
+    }
+    if (shift && code === 'KeyV' && (inSourceTextarea || (!inSource && target === this.editor?.view.dom))) {
+      if (!event.repeat) void this.pasteFromClipboardApi(true, target);
+      else event.preventDefault();
       return;
     }
     if (!shift && code === 'BracketLeft') {

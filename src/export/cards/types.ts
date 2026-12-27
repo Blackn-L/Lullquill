@@ -18,14 +18,21 @@ export interface CardOptions {
   pageNumbers: boolean;
   signature: string;
   cover: boolean;
+  coverTemplate?: 'auto' | CardOptions['template'];
   coverTitle: string;
+  coverSubtitle?: string;
+  coverAuthor?: string;
   coverImage: boolean;
+  /** The caller supplies only the selection in this mode. */
+  quote?: boolean;
+  quoteSource?: string;
 }
 
 export const DEFAULT_CARD_OPTIONS: CardOptions = {
   template: 'classic',
   ratio: '3:4', theme: 'paper', font: 'sans', fontSize: 49, lineHeight: 1.65, margin: 90,
   byHeading: true, pageNumbers: true, signature: '', cover: false, coverTitle: '', coverImage: true,
+  coverTemplate: 'auto', coverSubtitle: '', coverAuthor: '', quote: false, quoteSource: '',
 };
 
 export interface CardRun {
@@ -72,5 +79,6 @@ export interface CardsInput {
   name: string;
   path: string | null;
   hasSelection: boolean;
+  quote?: boolean;
   load(scope: CardScope): Promise<CardContent>;
 }

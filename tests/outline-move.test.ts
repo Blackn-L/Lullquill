@@ -1,8 +1,8 @@
 import { Editor } from '@tiptap/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEditorExtensions, settleTrailingNode } from '../src/editor/extensions';
-import { canMoveOutline, moveOutlineSection, outlineMoveTarget } from '../src/editor/outline-move';
-import { normalizeMarkdown } from '../src/lib/markdown';
+import { canMoveOutline, moveOutlineSection, outlineMoveTarget, outlineSection } from '../src/editor/outline-move';
+import { extractSourceHeadings, normalizeMarkdown } from '../src/lib/markdown';
 
 const editors: Editor[] = [];
 const originalExec = Object.getOwnPropertyDescriptor(document, 'execCommand');
@@ -206,5 +206,85 @@ describe('rich chapter moves', () => {
     expect(moveOutlineSection(editor, null, 4, 1, 'before')).toBeNull();
     expect(editor.state).toBe(before);
     expect(editor.can().undo()).toBe(false);
+  });
+});
+
+describe('outline section actions', () => {
+  const intro = '引言\n\n# 重名\n\n前文\n\n';
+  const chapter = '# 重名\n\n**正文**\n\n### 子\n\n<!-- 原样 -->';
+  const tail = '# 尾\n\n后文';
+  const text = intro + chapter + '\n\n' + tail;
+  const headings = extractSourceHeadings(text);
+
+  it('copies the selected rich subtree and deletes it as one undo group', () => {
+    const editor = mount(text);
+    const original = editor.state.doc;
+    const section = outlineSection(editor, null, headings, 1)!;
+    expect(section.markdown()).toBe(chapter);
+    expect(section.remove()).toBe(true);
+    expect(normalizeMarkdown(editor.getMarkdown())).toBe(intro + tail + '\n');
+    expect(section.remove()).toBe(false);
+    editor.commands.undo();
+    expect(editor.state.doc.eq(original)).toBe(true);
+  });
+
+  it('deletes the only rich section with a valid caret and supports undo', () => {
+    const editor = mount('# 唯一');
+    const section = outlineSection(editor, null, [{ level: 1, text: '唯一' }], 0)!;
+    expect(section.markdown()).toBe('# 唯一');
+    expect(section.remove()).toBe(true);
+    expect(editor.isEmpty).toBe(true);
+    expect(editor.state.selection.$head.parent.isTextblock).toBe(true);
+    editor.commands.undo();
+    expect(editor.state.doc.firstChild?.textContent).toBe('唯一');
+  });
+
+  it('copies exact source with hard breaks and removes just one range through insertText', () => {
+    const raw = text.replace('**正文**', '**正文**  \n换行').replace('-->', '-->  ');
+    const { editor, source, exec } = sourceEditor(raw);
+    const section = outlineSection(editor, source, headings, 1)!;
+    expect(section.markdown()).toBe(raw.slice(intro.length, raw.indexOf('\n\n' + tail)));
+    expect(section.remove()).toBe(true);
+    expect(source.value).toBe(intro + tail);
+    expect(exec).toHaveBeenCalledExactlyOnceWith('insertText', false, '');
+    expect(section.remove()).toBe(false);
+  });
+
+  it('refuses stale rendered headings, stale body offsets and non-undoable edits', () => {
+    const { editor, source, exec } = sourceEditor(text);
+    expect(outlineSection(editor, source, headings.slice(1), 0)).toBeNull();
+    const section = outlineSection(editor, source, headings, 1)!;
+    source.value = '更新' + text;
+    expect(section.remove()).toBe(false);
+    expect(section.markdown()).toBeNull();
+    source.readOnly = true;
+    const fresh = outlineSection(editor, source, headings, 1)!;
+    expect(fresh.remove()).toBe(false);
+    expect(exec).not.toHaveBeenCalled();
+    source.readOnly = false;
+    exec.mockReturnValueOnce(false);
+    expect(fresh.remove()).toBe(false);
+    expect(source.value).toBe('更新' + text);
+
+    const rich = mount(text);
+    const old = outlineSection(rich, null, headings, 1)!;
+    rich.commands.insertContentAt(1, '编辑');
+    expect(old.remove()).toBe(false);
+    expect(old.markdown()).toBeNull();
+  });
+
+  it('never cuts a container heading or changes the nesting of the next heading', () => {
+    const raw = '# 父\n\n- 项目\n  # 内嵌\n\n# 中\n\n  # 尾';
+    const { editor, source, exec } = sourceEditor(raw);
+    const outline = extractSourceHeadings(raw);
+    const nested = outlineSection(editor, source, outline, 1)!;
+    expect(nested.markdown()).toBeNull();
+    expect(nested.remove()).toBe(false);
+    expect(outlineSection(editor, source, outline, 2)!.remove()).toBe(false);
+    expect(exec).not.toHaveBeenCalled();
+    const rich = mount('# 父\n\n> # 内嵌');
+    const entries = [outline[0], { ...outline[1], nested: true }];
+    expect(outlineSection(rich, null, entries, 1)!.remove()).toBe(false);
+    expect(outlineSection(rich, null, entries, 0)!.markdown()).toContain('> # 内嵌');
   });
 });

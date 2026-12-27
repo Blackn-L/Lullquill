@@ -190,11 +190,149 @@ describe('card pagination', () => {
   });
 });
 
+describe('independent covers', () => {
+  const blocks = [heading('题目'), picture, paragraph('正文'), picture];
+  const cover = { cover: true, coverSubtitle: '副题', coverAuthor: '林间', signature: '正文署名' };
+
+  it.each(templates)('keeps auto compatible and isolates the %s cover from body styles', coverTemplate => {
+    const auto = layout(blocks, { ...cover, template: coverTemplate });
+    expect(auto).toEqual(layout(blocks, { ...cover, template: coverTemplate, coverTemplate: undefined }));
+    const mixed = layout(blocks, { ...cover, template: 'minimal', coverTemplate });
+    expect(mixed.pages[0]).toEqual(auto.pages[0]);
+    expect(mixed.pages.slice(1)).toEqual(layout(blocks.slice(2), { template: 'minimal', signature: cover.signature }).pages);
+    expect(mixed.anchors.flat().map(anchor => anchor.blockIndex)).toEqual([2, 3]);
+    expect(mixed.pages[0].filter(item => item.kind === 'text').map(item => lineText(item.line)))
+      .toEqual(['题目', '副题', '林间']);
+    expect(mixed.pages[0]).toEqual(layout(blocks, { ...cover, coverTemplate, signature: '' }).pages[0]);
+    const long = layout(blocks, { ...cover, template: 'minimal', coverTemplate, ratio: 'long' });
+    expect(long.pages).toHaveLength(1);
+    expect(long.anchors[0].map(anchor => anchor.blockIndex)).toEqual([2, 3]);
+    expect(long.pages[0].filter(item => item.kind === 'image')).toHaveLength(2);
+  });
+
+  it.each(templates)('wraps and scales all %s fields with a tall photo on square paper', coverTemplate => {
+    const options = { ...cover, coverTemplate, coverTitle: '题'.repeat(31), coverSubtitle: '副'.repeat(30),
+      coverAuthor: '作'.repeat(20), ratio: '1:1' as const, margin: 140, fontSize: 64, lineHeight: 2 };
+    const { pages } = paginate({ blocks, title: '题目', warnings: [] }, { ...DEFAULT_CARD_OPTIONS, ...options },
+      font => Number(font.match(/(\d+)px/)![1]));
+    const text = pages[0].filter(item => item.kind === 'text');
+    expect(text.map(item => lineText(item.line)).join('')).toBe(options.coverTitle + options.coverSubtitle + options.coverAuthor);
+    let end = 0;
+    for (const item of pages[0]) {
+      if (item.kind === 'rule') continue;
+      const top = item.kind === 'image' ? item.y : item.y - item.step / 2;
+      expect(top).toBeGreaterThanOrEqual(end);
+      end = top + (item.kind === 'image' ? item.height : item.step);
+      expect(item.x).toBeGreaterThanOrEqual(0);
+      expect(item.x + (item.kind === 'image' ? item.width : item.line.width)).toBeLessThanOrEqual(1080);
+    }
+    expect(end).toBeLessThanOrEqual(940);
+    expect(() => layout(blocks, { ...options, coverAuthor: '作'.repeat(500) })).toThrow(/封面.*过长/);
+  });
+});
+
+describe('selection excerpts', () => {
+  const quote = { quote: true, quoteSource: '  出处  ', cover: true, coverTitle: '封面', signature: '正文署名' };
+
+  it.each(templates)('centers selected text, source and anchors across %s ratios', template => {
+    const blocks = [heading('题目'), heading('雨后'), paragraph('一行\n下一行')];
+    for (const ratio of ['1:1', '3:4', '9:16', 'long'] as const) {
+      const { pages, anchors, height } = layout(blocks, { ...quote, template, ratio });
+      expect(pages).toHaveLength(1);
+      const text = pages[0].filter(item => item.kind === 'text');
+      expect(text.map(item => lineText(item.line))).toEqual(['题目', '雨后', '一行', '下一行', '出处']);
+      for (const item of text) expect(item.x * 2 + item.line.width).toBe(1080);
+      const top = text[0].y - text[0].step / 2;
+      expect(anchors[0].map(anchor => anchor.y)).toEqual(text.slice(0, 3).map(item => item.y - item.step / 2));
+      expect(top).toBeGreaterThan(0);
+      expect(top).toBe(height - text[4].y - text[4].step / 2);
+      expect(text[4].step).toBeLessThan(text[0].step);
+    }
+  });
+
+  it('balances a short selection at punctuation and preserves inline formatting and graphemes', () => {
+    const runs = [{ text: '风从林间吹过，' }, { text: '树影落在信纸上。', italic: true }];
+    const options = { ...DEFAULT_CARD_OPTIONS, quote: true, template: 'magazine' as const };
+    const { lines } = typeset({ kind: 'paragraph', runs }, options, () => 59);
+    expect(lines.map(lineText)).toEqual(runs.map(run => run.text));
+    expect(lines[1].spans[0].font).toContain('italic');
+    expect(textPages([paragraph('👩🏽‍💻')], { ...quote, quoteSource: ' ' })).toEqual([['👩🏽‍💻']]);
+    expect(() => layout([paragraph('  ')], quote)).toThrow(/没有可导出/);
+  });
+
+  it.each(templates)('keeps all %s lines and attaches a wrapped source once on the final page', template => {
+    const text = '文'.repeat(315);
+    const quoteSource = '来源'.repeat(10);
+    const options = { ...quote, template, ratio: '1:1' as const, margin: 140, fontSize: 64, lineHeight: 2, quoteSource };
+    const blocks = [paragraph(text + '\n\n\n')];
+    const { pages, anchors } = layout(blocks, options);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(anchors.flat()).toHaveLength(1);
+    expect(textPages(blocks, options).flat().join('')).toBe(text + quoteSource);
+    for (const [index, page] of pages.entries()) {
+      const lines = page.filter(item => item.kind === 'text');
+      expect(lines[0].role).toBe('paragraph');
+      expect(lines.at(-1)?.role).toBe(index === pages.length - 1 ? 'source' : 'paragraph');
+      for (const item of lines) {
+        expect(item.y - item.step / 2).toBeGreaterThanOrEqual(140);
+        expect(item.y + item.step / 2).toBeLessThanOrEqual(940);
+        expect(item.x).toBeGreaterThanOrEqual(140);
+      }
+    }
+    const long = layout(blocks, { ...options, ratio: 'long' });
+    expect(long.pages).toHaveLength(1);
+    expect(long.height).toBeGreaterThan(1080);
+    expect(long.height).toBeLessThanOrEqual(15000);
+  });
+
+  it('retains selected images and reports oversize sources or long images without clipping', () => {
+    expect(textPages([heading('题目'), picture], quote).flat()).toEqual(['题目', '插画', '出处']);
+    expect(() => layout([paragraph('短句')], { ...quote, quoteSource: '字'.repeat(900) })).toThrow(/出处过长/);
+    expect(() => layout([paragraph('字'.repeat(5000))], { ...quote, ratio: 'long' })).toThrow(/长图.*15000/);
+  });
+});
+
 describe('card templates and thumbnails', () => {
   const quote: CardBlock = { kind: 'quote', runs: [{ text: '山中一夜雨' }] };
   const wide: CardBlock = {
     kind: 'image', image: { naturalWidth: 1600, naturalHeight: 800 } as HTMLImageElement, alt: '山水',
   };
+
+  it('draws cover and body decorations and signatures only in their own sections', () => {
+    const ctx = {
+      measureText: () => ({ width: 50 }), scale: vi.fn(), drawImage: vi.fn(), strokeRect: vi.fn(),
+      fillRect: vi.fn(), fillText: vi.fn(),
+    };
+    const canvas = document.createElement('canvas');
+    const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    const options = { ...DEFAULT_CARD_OPTIONS, cover: true, template: 'magazine', coverTemplate: 'notes',
+      coverAuthor: '封面作者', signature: '正文署名', pageNumbers: false } satisfies CardOptions;
+    const content = { title: '题目', blocks: [wide, paragraph('正文'), wide], warnings: [] };
+    function draw(book: ReturnType<typeof layoutCards>, index: number) {
+      ctx.fillRect.mockClear();
+      ctx.strokeRect.mockClear();
+      ctx.fillText.mockClear();
+      book.draw(canvas, index, 0.25);
+      return ctx.fillText.mock.calls.map(([text]) => text);
+    }
+    try {
+      const book = layoutCards(content, options);
+      expect(draw(book, 0)).toEqual(['题目', '封面作者']);
+      expect(ctx.strokeRect).toHaveBeenCalledOnce();
+      expect(draw(book, 1)).toEqual(['正文', '正文署名']);
+      expect(ctx.strokeRect).not.toHaveBeenCalled();
+      const long = layoutCards(content, { ...options, ratio: 'long' });
+      expect(draw(long, 0)).toEqual(['题目', '封面作者', '正文', '正文署名']);
+      expect(ctx.strokeRect).toHaveBeenCalledOnce();
+      const bar = ctx.fillRect.mock.calls.find(call => call[3] === 5);
+      expect(bar?.[1]).toBeGreaterThan(ctx.fillText.mock.calls[1][2]);
+      expect(bar?.[1]).toBeLessThan(ctx.fillText.mock.calls[2][2]);
+      const excerpt = layoutCards({ ...content, blocks: [paragraph('摘录')] }, { ...options, quote: true, quoteSource: '出处' });
+      expect(draw(excerpt, 0)).toEqual(['摘录', '出处']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it('preserves classic by default and gives each template its own composition', () => {
     const blocks = [heading('题目'), wide, heading('小节'), quote, wide];

@@ -13,7 +13,7 @@ await section('find-replace-rich', async () => {
   await openMenu('编辑');
   const editIds = await page.locator('.menu-panel [data-menu-item]').evaluateAll(items => items.map(item => item.dataset.menuItem));
   check(
-    JSON.stringify(editIds) === JSON.stringify(['edit.undo', 'edit.redo', 'edit.find', 'edit.replace', 'edit.cut', 'edit.copy', 'edit.copyRich', 'edit.paste', 'edit.selectAll']),
+    JSON.stringify(editIds) === JSON.stringify(['edit.undo', 'edit.redo', 'edit.find', 'edit.replace', 'edit.cut', 'edit.copy', 'edit.copyRich', 'edit.paste', 'edit.pastePlain', 'edit.selectAll']),
     'Edit menu keeps existing items and places 查找…/替换… after undo/redo',
     JSON.stringify(editIds),
   );
@@ -257,7 +257,12 @@ await section('find-replace-rich', async () => {
   eq((await page.locator('.tiptap').innerText()).trim(), '$&-$1-$$ tag tag', 'Enter in the replace field replaces only the active match with literal $-sequences');
   check(ui.count === '1/2' && ui.richMatches === 2 && (await activeRichText()) === 'tag', 'replace-one advances to the next remaining match', `${ui.count} / ${ui.richMatches} / ${await activeRichText()}`);
   const mdAfterOne = await markdown();
-  check(mdAfterOne.includes('$1-$$ tag tag') && mdAfterOne.includes('\n'), 'rich document serialises the literal replacement text (Markdown output entity-escapes & as &amp;)', JSON.stringify(mdAfterOne));
+  eq(mdAfterOne, '\\$&amp;-\\$1-\\$\\$ tag tag\n', 'Markdown protects literal replacement tokens from math parsing');
+  const reopened = await page.evaluate(text => {
+    const paragraph = window.__lqTest.editor.markdown!.parse(text).content?.[0];
+    return paragraph?.content?.length === 1 ? paragraph.content[0].text : null;
+  }, mdAfterOne);
+  eq(reopened, '$&-$1-$$ tag tag', 'reopening the replacement keeps every dollar sign as ordinary text');
   eq((await state()).isDirty, true, 'single rich replacement marks the document dirty');
   await page.locator('#find-bar [data-find-action="replace-all"]').click();
   await sleep(220);

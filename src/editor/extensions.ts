@@ -14,9 +14,10 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight';
 import { Image } from '@tiptap/extension-image';
 import { Link } from '@tiptap/extension-link';
+import { Paragraph } from '@tiptap/extension-paragraph';
 import { Placeholder } from '@tiptap/extension-placeholder';
 import { Table, TableKit } from '@tiptap/extension-table';
-import { TaskItem, TaskList } from '@tiptap/extension-list';
+import { ORDERED_LIST_MARKER_PATTERN, TaskItem, TaskList } from '@tiptap/extension-list';
 import { Markdown } from '@tiptap/markdown';
 import { TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
@@ -82,6 +83,34 @@ function renderLinkMarkdown(node: JSONContent, h: MarkdownRenderHelpers): string
 // Lullquill keeps the same nodes but formats their destinations safely.
 const MarkdownLink = Link.extend({
   renderMarkdown: (node, h) => renderLinkMarkdown(node, h),
+});
+
+// The stock serializer escapes inline marks only. A literal block marker
+// pasted into a paragraph must stay text when the saved file is reopened.
+const orderedPrefix = new RegExp('^( {0,3}(?:' + ORDERED_LIST_MARKER_PATTERN + '))([.)])(?=[ \\t]|$)');
+const MarkdownParagraph = Paragraph.extend({
+  renderMarkdown(node, helpers, context) {
+    let text = this.parent!(node, helpers, context);
+    // Only escape automatic links and math in plain text. Real links, code
+    // and formula nodes have already supplied their own Markdown delimiters.
+    const child = node.content?.[0];
+    if (node.content?.length === 1 && child?.type === 'text' && !child.marks?.length) {
+      if (/\$\$|\$(?![\s$&])[^$\n]*[^\s$]\$(?!\d)/.test(text)) text = text.replaceAll('$', '\\$');
+      text = text
+        .replace(/\b(https?|ftp):(?=\/\/)/gi, '$1\\:')
+        .replace(/\b(www)\.(?=\w)/gi, '$1\\.')
+        .replace(/@(?=[\w-]+\.[\w-])/g, '\\@');
+    }
+    // A leading \[ is a TeX display delimiter. A tab or four spaces start
+    // indented code. Encode the first ambiguous character as literal text.
+    return text
+      .replace(/^( {0,3})\\\[/, '$1&#91;')
+      .replace(/^( {0,3})\t/, '$1&#9;')
+      .replace(/^ {4}/, '&#32;   ')
+      .replace(/^( {0,3})(#{1,6}|[+-])(?=[ \t]|$)/, '$1\\$2')
+      .replace(/^( {0,3})(-{3,})(?=[ \t]*$)/, '$1\\$2')
+      .replace(orderedPrefix, '$1\\$2');
+  },
 });
 
 const ResolvedImage = Image.extend({
@@ -335,11 +364,13 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
   setAssetBaseDir(options.baseDir ?? null);
   return [
     StarterKit.configure({
+      paragraph: false,
       codeBlock: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: false,
     }),
+    MarkdownParagraph,
     MarkdownLink.configure({
       openOnClick: false,
       enableClickSelection: false,

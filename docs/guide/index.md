@@ -54,7 +54,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-本指南适用于 v0.1.5。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
+当前发布版为 v0.1.5。标注“v0.1.6 开发版”的功能仍在开发中。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
 :::
 
 将 Markdown 文件拖入桌面窗口即可打开，或在标签栏右侧的文件夹中搜索文件名。在“文件”菜单中可以打印、导出 PDF 或离线 HTML，也可以用[导出图文](/guide/files#导出图文)将全文或选区保存为图片。“编辑 → 复制为富文本”可复制选区或全文，“视图 → 专注写作”可暂时隐藏菜单、标签、大纲和状态栏。

@@ -11,6 +11,7 @@ try {
   await import('./e2e/layout.ts');
   await import('./e2e/menus-dialogs.ts');
   await import('./e2e/focus-mode.ts');
+  await import('./e2e/typewriter.ts');
   await import('./e2e/mode-switch.ts');
   await import('./e2e/input-rules.ts');
   await import('./e2e/formatting.ts');
@@ -40,6 +41,7 @@ try {
   await import('./e2e/accessibility.ts');
   await import('./e2e/reflow.ts');
   await import('./e2e/outline-scroll.ts');
+  await import('./e2e/outline-actions.ts');
   await import('./e2e/desktop-editor.ts');
   await import('./e2e/folder-focus.ts');
   await import('./e2e/desktop-close.ts');

@@ -39,6 +39,7 @@ await section('card-output', async () => {
     await mock.waitReady();
     await p.locator('#menubar-button-file').click();
     eq(await item.count(), 0, 'hidden command stays out of the file menu after restart');
+    eq(await p.locator('[data-menu-item="file.exportQuote"]').count(), 0, 'the same switch hides quote cards');
     await p.keyboard.press('Escape');
     await p.locator('#menubar-button-view').click();
     await toggle.click();
@@ -152,6 +153,112 @@ await section('card-output', async () => {
     await dialog.getByText(/没有可导出|暂无可导出/).first().waitFor();
     check(await p.locator('#cards-save').isDisabled(), 'empty drafts cannot be saved as blank images');
     await dismiss();
+  } finally {
+    await mock.close();
+  }
+});
+
+await section('card-presets-and-quotes', async () => {
+  const mock = await createNativeDesktop();
+  const p = mock.page;
+  try {
+    p.setDefaultTimeout(5000);
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    const field = (id: string) => p.locator('#cards-' + id);
+    const canvas = p.locator('.cards-stage canvas');
+    const open = async (command: 'exportQuote' | 'exportCards') => {
+      await p.locator('#menubar-button-file').click();
+      await p.locator('[data-menu-item="file.' + command + '"]').click();
+      await canvas.waitFor();
+      await field('settings').click();
+    };
+    const close = async () => {
+      await p.keyboard.press('Escape');
+      await p.locator('.modal--cards').waitFor({ state: 'hidden' });
+    };
+    const excerpt = '岸边落满了银杏叶。';
+    await p.evaluate(excerpt => {
+      const editor = window.__lqTest.editor;
+      editor.commands.setContent('前' + excerpt + '后', { contentType: 'markdown' });
+      editor.commands.setTextSelection({ from: 2, to: 2 + excerpt.length });
+    }, excerpt);
+    await open('exportQuote');
+    eq(await p.locator('#cards-scope, #cards-cover, #cards-by-heading').count(), 0, 'quote uses only the selection');
+    await field('theme').selectOption('night');
+    await field('format').selectOption('jpeg');
+    await field('quote-source').fill('江南手记');
+    const label = await canvas.getAttribute('aria-label');
+    check(label?.includes(excerpt) && label.includes('江南手记') && !label.includes('前') && !label.includes('后'),
+      'the quote contains just the selected text and its source', label ?? '');
+    await p.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          write: async ([item]: ClipboardItem[]) => {
+            const blob = await item.getType('image/png');
+            const bitmap = await createImageBitmap(blob);
+            const copy = document.createElement('canvas');
+            copy.width = bitmap.width;
+            copy.height = bitmap.height;
+            copy.getContext('2d')!.drawImage(bitmap, 0, 0);
+            bitmap.close();
+            const original = document.querySelector<HTMLCanvasElement>('.cards-stage canvas')!;
+            const samePixels = original.toDataURL() === copy.toDataURL();
+            original.dataset.copied = [blob.type, copy.width, copy.height, samePixels].join(',');
+          },
+        },
+      });
+    });
+    await field('copy').click();
+    await p.locator('.cards-notice', { hasText: '已复制' }).waitFor();
+    eq(await canvas.getAttribute('data-copied'), 'image/png,1080,1440,true', 'PNG clipboard pixels match the original preview');
+    await close();
+    await open('exportCards');
+    eq(await field('theme').inputValue(), 'paper', 'quote preferences are separate from normal cards');
+    await field('template').selectOption('notes');
+    await field('ratio').selectOption('1:1');
+    await field('cover').check();
+    await field('cover-template').selectOption('magazine');
+    await field('cover-title').fill('临时标题');
+    await field('cover-subtitle').fill('临时副题');
+    await field('cover-author').fill('临时作者');
+    await field('signature').fill('临时署名');
+    const title = await canvas.getAttribute('aria-label');
+    check(['临时标题', '临时副题', '临时作者'].every(word => title?.includes(word)), 'cover includes independent text fields');
+    await field('store-preset').click();
+    await p.getByLabel('模板名称').press('Escape');
+    check(await field('store-preset').isVisible() && !await p.getByLabel('模板名称').count(),
+      'Escape cancels naming a preset and leaves the preview open');
+    await field('store-preset').click();
+    await p.getByLabel('模板名称').fill('冬日手记');
+    await p.getByRole('button', { name: '保存模板' }).click();
+    eq(await field('preset').inputValue(), '冬日手记', 'new named template is active');
+    await close();
+    await p.keyboard.press('ControlOrMeta+/');
+    const source = p.locator('#source-editor');
+    await source.fill('新稿\n\n**另一篇文章**');
+    await open('exportCards');
+    eq(await field('ratio').inputValue(), '1:1', 'reopening restores the previous aspect ratio');
+    check(!await field('cover').isChecked(), 'a fresh export starts without a cover');
+    await field('template').selectOption('classic');
+    await field('preset').selectOption('冬日手记');
+    check(await field('cover').isChecked() && await field('cover-template').inputValue() === 'magazine' &&
+      await field('template').inputValue() === 'notes', 'applying a preset restores distinct body and cover templates');
+    for (const name of ['cover-title', 'cover-subtitle', 'cover-author', 'signature']) {
+      eq(await field(name).inputValue(), '', name + ' is private to the previous export');
+    }
+    await p.getByRole('button', { name: '删除模板' }).click();
+    await p.getByRole('button', { name: '确认删除' }).click();
+    eq(await field('preset').count(), 0, 'deleting the last preset removes the picker');
+    await close();
+    await source.evaluate(() => window.__lqTest.source.setSelectionRange(4, 13, 'backward'));
+    await open('exportQuote');
+    check((await canvas.getAttribute('aria-label'))?.endsWith('另一篇文章'), 'source selection is typeset without Markdown syntax');
+    eq(await field('quote-source').inputValue(), '', 'the previous attribution is cleared');
+    eq(await field('theme').inputValue(), 'night', 'the quote theme is remembered independently');
+    await close();
+    eq(await source.inputValue(), '新稿\n\n**另一篇文章**', 'cards never rewrite the draft');
   } finally {
     await mock.close();
   }

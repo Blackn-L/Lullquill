@@ -137,19 +137,19 @@ await section('accessibility-regressions', async () => {
     eq(firstItem.selected.length, 1, `${themeId}: exactly one theme radio is selected`);
     check(firstItem.checks.some(c => c.checked === 'true' && c.hasCheck), `${themeId}: selected theme keeps its check indicator`);
     // Exactly one row (the focused one) may paint a ring. `outline-solid` was
-    // once unconditional, which boxed all three resting rows with thick
+    // once unconditional, which boxed all resting rows with thick
     // UA-default outlines in the native Tauri WebView.
     // Computed outline-width keeps the UA initial `medium` (3px) even when
     // outline-style is `none`, so the painted-state contract is style + shadow.
     const restingItems = firstItem.items.filter(item => !item.focused);
-    check(restingItems.length === 2 && restingItems.every(item => item.outlineStyle === 'none' && item.boxShadow === 'none'), `${themeId}: unfocused theme menu items have no resting outline or box-shadow`, JSON.stringify(restingItems));
+    check(restingItems.length === firstItem.items.length - 1 && restingItems.every(item => item.outlineStyle === 'none' && item.boxShadow === 'none'), `${themeId}: unfocused theme menu items have no resting outline or box-shadow`, JSON.stringify(restingItems));
     check(firstItem.items.filter(item => item.outlineStyle !== 'none').length === 1, `${themeId}: exactly one theme menu row paints an outline`, JSON.stringify(firstItem.items));
     await page.keyboard.press('ArrowDown');
     await sleep(140);
     const secondItem = await readThemeMenu();
     eq(secondItem.role, 'menuitemradio', `${themeId}: ArrowDown keeps focus on a menuitemradio`);
     const restingAfterArrow = secondItem.items.filter(item => !item.focused);
-    check(restingAfterArrow.length === 2 && restingAfterArrow.every(item => item.outlineStyle === 'none' && item.boxShadow === 'none'), `${themeId}: unfocused rows stay outline-free after ArrowDown`, JSON.stringify(restingAfterArrow));
+    check(restingAfterArrow.length === secondItem.items.length - 1 && restingAfterArrow.every(item => item.outlineStyle === 'none' && item.boxShadow === 'none'), `${themeId}: unfocused rows stay outline-free after ArrowDown`, JSON.stringify(restingAfterArrow));
     check(secondItem.items.filter(item => item.outlineStyle === 'solid').length === 1 && secondItem.items.filter(item => item.outlineStyle !== 'none').length === 1, `${themeId}: only the ArrowDown-focused row paints a solid outline`, JSON.stringify(secondItem.items));
     check(secondItem.text !== firstItem.text, `${themeId}: ArrowDown moves focus to a different theme option`, `${firstItem.text} -> ${secondItem.text}`);
     eq(secondItem.theme, themeId, `${themeId}: ArrowDown only moves focus, not the applied theme`);

@@ -3,7 +3,20 @@ import type { CardOptions } from './types';
 export const sans = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
 export const serif = '"Songti SC","STSong","Noto Serif CJK SC","SimSun",serif';
 
-export function cardStyle({ template = 'classic', margin, ratio, theme, fontSize }: CardOptions) {
+export function coverOptions(options: CardOptions): CardOptions {
+  const { coverTemplate } = options;
+  return coverTemplate && coverTemplate !== 'auto' ? { ...options, template: coverTemplate } : options;
+}
+
+export function cardStyle(options: CardOptions) {
+  const style = templateStyle(options);
+  if (!options.quote) return style;
+  const margin = style.margin + style.quote.inset;
+  const padding = Math.max(style.top, options.margin + 56);
+  return { ...style, margin, imageMargin: margin, top: padding, bottom: padding };
+}
+
+function templateStyle({ template = 'classic', margin, ratio, theme, fontSize }: CardOptions) {
   const square = ratio === '1:1';
   const display = theme === 'white' ? sans : serif;
   const classic = {

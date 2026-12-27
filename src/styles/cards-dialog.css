@@ -298,6 +298,33 @@
   gap: 5px;
 }
 
+.cards-presets,
+.cards-presets form {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cards-preset-row {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+  align-items: center;
+  min-width: 0;
+}
+
+.cards-preset-row > :only-child {
+  flex: 1;
+}
+
+#cards-preset {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 2px;
+  text-overflow: ellipsis;
+}
+
 .cards-warnings,
 .cards-notice {
   flex: none;
@@ -320,7 +347,7 @@
   padding: 12px var(--cards-inset);
 }
 
-#cards-format {
+#cards-copy {
   margin-left: auto;
 }
 
@@ -370,6 +397,15 @@
 }
 
 @media (max-width: 745px) {
+  #cards-copy {
+    padding-inline: 6px;
+    min-width: 32px;
+  }
+
+  #cards-copy span {
+    display: none;
+  }
+
   .modal--cards .modal-header {
     flex-wrap: wrap;
     gap: 4px 10px;
@@ -426,15 +462,15 @@
 
   .modal--cards .modal-footer:has(.cards-paging) {
     display: grid;
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: auto auto 1fr auto;
   }
 
   .cards-paging {
     grid-column: span 2;
   }
 
-  .cards-paging ~ #cards-format {
-    margin-left: 0;
+  .cards-paging + .cards-size {
+    grid-column: span 2;
   }
 
   .cards-paging ~ #cards-save {
@@ -443,5 +479,14 @@
 
   .modal--cards .modal-footer button {
     padding-inline: 8px;
+  }
+}
+
+@media (max-width: 410px) {
+  .modal--cards .modal-footer:not(:has(.cards-paging)) .cards-size {
+    margin-right: auto;
+    margin-left: 0;
+    max-width: 9em;
+    text-align: center;
   }
 }

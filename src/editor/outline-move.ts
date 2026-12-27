@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { TextSelection } from '@tiptap/pm/state';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import { extractSourceHeadings, type SourceHeading } from '../lib/markdown';
 import { dispatchBlockEdit } from './block-edit';
 import { replaceTextareaRangeUndoable } from './source-edit';
@@ -9,6 +9,10 @@ interface Heading {
   level: number;
   /** Counts towards outline indices, but belongs to its enclosing block. */
   nested?: boolean;
+}
+
+export interface OutlineEntry extends Heading {
+  text: string;
 }
 
 type Side = 'before' | 'after';
@@ -55,17 +59,22 @@ export function canMoveOutline(headings: readonly Heading[], from: number, to: n
 }
 
 function richHeadings(doc: PMNode) {
-  const headings: Array<Heading & { pos: number }> = [];
+  const headings: Array<OutlineEntry & { pos: number }> = [];
   doc.descendants((node, pos, parent) => {
     if (node.type.name === 'heading') {
-      headings.push({ level: Number(node.attrs.level) || 1, pos, nested: parent !== doc });
+      headings.push({
+        level: Number(node.attrs.level) || 1,
+        text: node.textContent.trim() || '无标题',
+        pos,
+        nested: parent !== doc,
+      });
     }
     return !node.isTextblock;
   });
   return headings;
 }
 
-function sourceHeadings(editor: Editor, text: string): Array<SourceHeading & Heading> | null {
+export function sourceOutlineHeadings(editor: Editor, text: string): Array<SourceHeading & Heading> | null {
   const headings = extractSourceHeadings(text);
   // A two-space list continuation can look exactly like an independent ATX
   // heading to the outline scan. Only consult the block lexer for indentation.
@@ -97,6 +106,61 @@ function contentEnd(text: string, end: number): number {
   return end;
 }
 
+function sameOutline(actual: readonly OutlineEntry[], expected: readonly OutlineEntry[], checkNested = true) {
+  return actual.length === expected.length && actual.every((h, i) =>
+    h.level === expected[i].level && h.text === expected[i].text &&
+    (!checkNested || !!h.nested === !!expected[i].nested));
+}
+
+// The rendered list can lag an edit. Resolve offsets against live content and
+// retain that exact snapshot for the lifetime of the context menu.
+export function outlineSection(
+  editor: Editor,
+  source: HTMLTextAreaElement | null,
+  rendered: readonly OutlineEntry[],
+  index: number,
+) {
+  if (editor.isDestroyed || !Number.isInteger(index) || !rendered[index]) return null;
+  const doc = editor.state.doc;
+  const text = source?.value ?? '';
+  const headings = source ? sourceOutlineHeadings(editor, text) : richHeadings(doc);
+  if (!headings || !sameOutline(headings, rendered, !source)) return null;
+  const standalone = independent(headings, index);
+  const after = boundary(headings, index, 1);
+  const start = headings[index].pos;
+  const end = headings[after]?.pos ?? (source ? text.length : doc.content.size);
+  const current = () => !editor.isDestroyed && (source ? source.value === text : editor.state.doc === doc);
+  return {
+    headings,
+    standalone,
+    current,
+    markdown(): string | null {
+      if (!standalone || !current()) return null;
+      if (source) return text.slice(start, contentEnd(text, end));
+      return editor.markdown?.serialize(doc.cut(start, end).toJSON()).trimEnd() ?? null;
+    },
+    remove(): boolean {
+      if (!standalone || !current()) return false;
+      if (source) {
+        // Joining the neighbours must not absorb another heading into a list.
+        const remaining = sourceOutlineHeadings(editor, text.slice(0, start) + text.slice(end));
+        if (!remaining || !sameOutline(remaining, headings.slice(0, index).concat(headings.slice(after)))) {
+          return false;
+        }
+        if (!replaceTextareaRangeUndoable(source, start, end, '').changed) return false;
+        source.focus({ preventScroll: true });
+        return true;
+      }
+      if (!editor.isEditable || editor.view.composing) return false;
+      const tr = editor.state.tr.delete(start, end);
+      tr.setSelection(Selection.near(tr.doc.resolve(start)));
+      dispatchBlockEdit(editor.view, tr.scrollIntoView());
+      editor.view.focus();
+      return true;
+    },
+  };
+}
+
 export function moveOutlineSection(
   editor: Editor,
   source: HTMLTextAreaElement | null,
@@ -106,7 +170,7 @@ export function moveOutlineSection(
 ): number | null {
   if (source) {
     const text = source.value;
-    const headings = sourceHeadings(editor, text);
+    const headings = sourceOutlineHeadings(editor, text);
     if (!headings) return null;
     const move = moveRanges(headings, from, to, side);
     if (!move) return null;
@@ -119,15 +183,13 @@ export function moveOutlineSection(
     // A new neighbour can pull an indented heading into a list, or an
     // unfinished fence at EOF can swallow the chapters now following it.
     const next = text.slice(0, start) + replacement + text.slice(end);
-    const reordered = sourceHeadings(editor, next);
-    if (!reordered || reordered.length !== headings.length) return null;
+    const reordered = sourceOutlineHeadings(editor, next);
     const expected = headings.slice(0, move.start).concat(
       headings.slice(move.middle, move.end),
       headings.slice(move.start, move.middle),
       headings.slice(move.end),
     );
-    if (reordered.some((heading, i) => heading.nested !== expected[i].nested ||
-      heading.level !== expected[i].level || heading.text !== expected[i].text)) return null;
+    if (!reordered || !sameOutline(reordered, expected)) return null;
 
     if (!replaceTextareaRangeUndoable(source, start, end, replacement).changed) return null;
     const moved = reordered[move.newIndex];

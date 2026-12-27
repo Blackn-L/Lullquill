@@ -7,14 +7,18 @@ import { markdownEdits } from './chinese-format-markdown';
 import { textEdits, type ChineseFormatOptions, type FormatEdit } from './chinese-format-text';
 import { replaceTextareaRangeUndoable } from './source-edit';
 
-interface Change {
+interface Paragraph {
+  /** Original line or textblock position, stable across rule and scope changes. */
+  id: number;
   before: string;
-  after: string;
+  edits: FormatEdit[];
+  /** UTF-16 offsets in the preview, where inline atoms can expand to literals. */
+  previewEdits: FormatEdit[];
 }
 
 interface ChineseFormatPlan {
-  changes: Change[];
-  apply(): boolean;
+  changes: { id: number; before: string; after: string; edits: FormatEdit[] }[];
+  apply(selected?: ReadonlySet<number>): boolean;
 }
 
 // A space belongs to the selection only when both neighbours are selected.
@@ -40,12 +44,24 @@ function positionMap(edits: FormatEdit[]): StepMap {
   return new StepMap(edits.flatMap(edit => [edit.from, edit.to - edit.from, edit.text.length]));
 }
 
+function buildPlan(paragraphs: Paragraph[], commit: (edits: FormatEdit[]) => boolean): ChineseFormatPlan {
+  return {
+    changes: paragraphs.map(({ id, before, previewEdits }) => ({
+      id, before, after: rewrite(before, previewEdits), edits: previewEdits,
+    })),
+    apply(selected) {
+      const edits = paragraphs.flatMap(({ id, edits }) => !selected || selected.has(id) ? edits : []);
+      return edits.length > 0 && commit(edits);
+    },
+  };
+}
+
 function sourcePlan(source: HTMLTextAreaElement, options: ChineseFormatOptions, selectionOnly: boolean): ChineseFormatPlan {
   const original = source.value;
   const from = selectionOnly ? source.selectionStart : 0;
   const to = selectionOnly ? source.selectionEnd : original.length;
   const edits = markdownEdits(original, options).filter(edit => inside(edit, from, to));
-  const changes: Change[] = [];
+  const paragraphs: Paragraph[] = [];
   let index = 0;
   while (index < edits.length) {
     const first = index;
@@ -54,30 +70,32 @@ function sourcePlan(source: HTMLTextAreaElement, options: ChineseFormatOptions, 
     const newline = original.indexOf('\n', pos);
     const lineEnd = newline < 0 ? original.length : newline;
     while (index < edits.length && edits[index].from < lineEnd) index++;
-    changes.push({
+    const lineEdits = edits.slice(first, index);
+    paragraphs.push({
+      id: lineStart,
       before: original.slice(lineStart, lineEnd),
-      after: rewrite(original, edits.slice(first, index), lineStart, lineEnd),
+      edits: lineEdits,
+      previewEdits: lineEdits.map(edit => ({
+        from: edit.from - lineStart, to: edit.to - lineStart, text: edit.text,
+      })),
     });
   }
 
-  return {
-    changes,
-    apply() {
-      if (!edits.length || source.value !== original) return false;
-      const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = source;
-      const result = replaceTextareaRangeUndoable(source, from, to, rewrite(original, edits, from, to));
-      if (!result.changed) return false;
-      const map = positionMap(edits);
-      source.setSelectionRange(
-        map.map(selectionStart, 1),
-        map.map(selectionEnd, selectionStart === selectionEnd ? 1 : -1),
-        selectionDirection,
-      );
-      source.scrollTop = scrollTop;
-      source.scrollLeft = scrollLeft;
-      return true;
-    },
-  };
+  return buildPlan(paragraphs, selected => {
+    if (source.value !== original) return false;
+    const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = source;
+    const result = replaceTextareaRangeUndoable(source, from, to, rewrite(original, selected, from, to));
+    if (!result.changed) return false;
+    const map = positionMap(selected);
+    source.setSelectionRange(
+      map.map(selectionStart, 1),
+      map.map(selectionEnd, selectionStart === selectionEnd ? 1 : -1),
+      selectionDirection,
+    );
+    source.scrollTop = scrollTop;
+    source.scrollLeft = scrollLeft;
+    return true;
+  });
 }
 
 // One replacement per changed text node. A separate step for each character
@@ -115,26 +133,24 @@ function replaceTextNodes(tr: Transaction, edits: FormatEdit[]) {
 
 function richPlan(editor: Editor, options: ChineseFormatOptions, selectionOnly: boolean): ChineseFormatPlan {
   const { doc, selection } = editor.state;
-  const edits: FormatEdit[] = [];
-  const changes: Change[] = [];
+  const paragraphs: Paragraph[] = [];
   doc.descendants((block, pos) => {
     if (block.type.spec.code || block.isAtom) return false;
     if (!block.isTextblock) return true;
+    const edits: FormatEdit[] = [];
+    const previewEdits: FormatEdit[] = [];
     let before = '';
-    let after = '';
     let run = '';
     let start = pos + 1;
     function flush() {
       if (!run) return;
-      const local: FormatEdit[] = [];
       for (const edit of textEdits(run, options)) {
         const absolute = { from: start + edit.from, to: start + edit.to, text: edit.text };
         if (selectionOnly && !selection.ranges.some(range => inside(absolute, range.$from.pos, range.$to.pos))) continue;
-        local.push(edit);
+        previewEdits.push({ from: before.length + edit.from, to: before.length + edit.to, text: edit.text });
         edits.push(absolute);
       }
       before += run;
-      after += rewrite(run, local);
       run = '';
     }
     block.forEach((child, offset) => {
@@ -145,34 +161,30 @@ function richPlan(editor: Editor, options: ChineseFormatOptions, selectionOnly: 
         flush();
         const literal = child.text ?? child.attrs.raw ?? (child.type.name === 'hardBreak' ? '\n' : '\uFFFC');
         before += literal;
-        after += literal;
       }
     });
     flush();
-    if (before !== after) changes.push({ before, after });
+    if (edits.length) paragraphs.push({ id: pos, before, edits, previewEdits });
     return false;
   });
 
-  return {
-    changes,
-    apply() {
-      if (!edits.length || editor.isDestroyed || !editor.isEditable || editor.state.doc !== doc) return false;
-      const { tr, selection, storedMarks } = editor.state;
-      replaceTextNodes(tr, edits);
-      const map = positionMap(edits);
-      if (selection instanceof TextSelection && !selection.empty) {
-        const from = map.map(selection.from, 1);
-        const to = map.map(selection.to, -1);
-        const backwards = selection.anchor > selection.head;
-        tr.setSelection(TextSelection.create(tr.doc, backwards ? to : from, backwards ? from : to));
-      } else {
-        tr.setSelection(selection.map(tr.doc, map));
-      }
-      if (storedMarks) tr.setStoredMarks(storedMarks);
-      dispatchBlockEdit(editor.view, tr.setMeta('preventAutolink', true));
-      return true;
-    },
-  };
+  return buildPlan(paragraphs, edits => {
+    if (editor.isDestroyed || !editor.isEditable || editor.state.doc !== doc) return false;
+    const { tr, selection, storedMarks } = editor.state;
+    replaceTextNodes(tr, edits);
+    const map = positionMap(edits);
+    if (selection instanceof TextSelection && !selection.empty) {
+      const from = map.map(selection.from, 1);
+      const to = map.map(selection.to, -1);
+      const backwards = selection.anchor > selection.head;
+      tr.setSelection(TextSelection.create(tr.doc, backwards ? to : from, backwards ? from : to));
+    } else {
+      tr.setSelection(selection.map(tr.doc, map));
+    }
+    if (storedMarks) tr.setStoredMarks(storedMarks);
+    dispatchBlockEdit(editor.view, tr.setMeta('preventAutolink', true));
+    return true;
+  });
 }
 
 export function createChineseFormatPlan(

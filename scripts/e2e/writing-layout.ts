@@ -25,6 +25,14 @@ await section('writing-layout-chinese', async () => {
   eq(await dialog.locator('dd').last().textContent(), '使用 Rust 开发，文件有 128KB。', 'unit spacing can be disabled independently');
   await dialog.locator('select').selectOption('document');
   eq(await dialog.locator('dl').count(), 2, 'full document preview includes the other paragraph');
+  check(await dialog.locator('mark.typeset-space').count() > 0, 'inserted spaces are visible in the comparison');
+  await dialog.getByRole('button', { name: '全不选' }).click();
+  check(await apply.isDisabled(), 'applying an empty set is disabled');
+  await dialog.getByRole('checkbox', { name: '第 2 段' }).check();
+  await apply.click();
+  eq((await markdown()).trim(), '使用**Rust**开发,文件有128KB。\n\n下一段 API 说明。', 'only the checked paragraph changes');
+  await press(editKeys.undo);
+  await open();
   await press('Escape');
   eq(await markdown(), original, 'cancel leaves the original untouched');
   await open();

@@ -1,9 +1,9 @@
-import { canMoveOutline, outlineMoveTarget } from '../editor/outline-move';
+import { canMoveOutline, outlineMoveTarget, type OutlineEntry } from '../editor/outline-move';
 
 type Side = 'before' | 'after';
 
 export interface OutlineSortSession {
-  headings: readonly { level: number; nested?: boolean }[];
+  headings: readonly OutlineEntry[];
   move(from: number, to: number, side: Side): number | null;
 }
 
@@ -16,16 +16,18 @@ function hitTest(
 ) {
   const target = document.elementFromPoint(x, y);
   if (!target || !list.parentElement?.contains(target)) return null;
-  let row = target.closest<HTMLElement>('[data-outline-index]');
+  let row = target.closest<HTMLElement>('.outline__item');
   if (!row) {
     // The whitespace below a short outline is also a drop zone for its end.
     const bounds = list.getBoundingClientRect();
     if (x < bounds.left || x > bounds.right || y < bounds.bottom) return null;
-    row = list.lastElementChild?.querySelector('button') ?? null;
+    row = list.lastElementChild as HTMLElement | null;
+    while (row?.hidden) row = row.previousElementSibling as HTMLElement | null;
     if (!row) return null;
   }
   const level = headings[from].level;
-  const hit = Number(row.dataset.outlineIndex);
+  const hit = Number(row.querySelector<HTMLElement>('[data-outline-index]')?.dataset.outlineIndex);
+  if (!headings[hit]) return null;
   let to = hit;
   // Hitting a descendant means dropping after its entire enclosing section.
   while (to >= 0 && (headings[to].nested || headings[to].level > level)) to--;
@@ -38,6 +40,7 @@ function hitTest(
     while (marker + 1 < headings.length && (headings[marker + 1].nested || headings[marker + 1].level > level)) {
       marker++;
     }
+    while (marker > to && list.children[marker].hasAttribute('hidden')) marker--;
   }
   return { to, side, marker: list.children[marker] } as const;
 }
@@ -154,7 +157,7 @@ export function installOutlineSort(
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
     const button = event.target;
-    if (!(button instanceof HTMLButtonElement) || !list.contains(button)) return;
+    if (!(button instanceof HTMLButtonElement) || !button.hasAttribute('data-outline-index') || !list.contains(button)) return;
     event.preventDefault();
     cancel();
     const from = Number(button.dataset.outlineIndex);

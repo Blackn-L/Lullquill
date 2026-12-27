@@ -31,9 +31,13 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 
 ### In development for v0.1.6
 
-- Preview Chinese punctuation, spacing between Chinese and Latin text or digits, and spacing between numbers and units. Apply the selected rules to a selection or the whole document in one undoable edit.
-- Drag a heading in the outline or press `Alt+↑/↓` to move a section and all its subsections among sibling headings.
-- Choose Classic, Magazine, Notes, or Minimal for image export. Click paragraphs to adjust page breaks in the preview and use thumbnails to jump between pages. Changes apply to the current export.
+- **View → Typewriter Mode** keeps the current line centered as you type in either WYSIWYG or source mode. It’s off by default.
+- **Edit → Paste as Plain Text** (`Ctrl+Shift+V`) keeps Markdown markers literal. **Format → Autoformat Chinese Text…** highlights punctuation and spacing changes in the selection or the whole document. Choose which paragraphs to update, then apply the changes in one undoable edit.
+- Collapse or expand the outline, or expand to a specific heading level. Right-click a heading or focus it and press `Shift+F10` to copy its link, copy the section as Markdown, move it among siblings, or delete it. Drag a heading or press `Alt+↑/↓` to move it with its subsections.
+- **File → Export as Images…** offers Classic, Magazine, Notes, and Minimal layouts. Choose a separate cover template, title, subtitle, and author. Click paragraphs to adjust page breaks and thumbnails to jump between pages. **Copy This Page** puts a full-resolution PNG on the clipboard.
+- Select text and choose **File → Generate Quote Card…**. You can add a source under **More Settings**. **View → Show “Export as Images”** controls both menu entries.
+- Image exports and quote cards remember their last layout and image format separately on this device. Under **More Settings**, save, apply, or delete custom templates. Only custom templates can remember the **Add Cover** toggle. Both preferences and templates exclude document text and manual page breaks. Settings stay out of the Markdown file.
+- In the image viewer, scroll to zoom and drag to pan. Press `F` to fit the image to the window or `0` to return to 100%. In the status bar’s theme menu, choose **Follow System** to switch automatically between GitHub Light and GitHub Dark.
 
 ### New in v0.1.5
 
@@ -140,6 +144,7 @@ The table uses Windows and Linux shortcuts. On macOS, use `⌘` for most command
 | Inline format | `Ctrl+B` Bold · `Ctrl+I` Italic · `Alt+Shift+5` Strikethrough · `Ctrl+E` Inline code · `Ctrl+K` Link · `Ctrl+Shift+I` Image |
 | View | `Ctrl+Shift+L` Toggle outline · `Ctrl+/` Toggle source mode |
 | Navigation | `Ctrl+Shift+O` Quick Open · `Ctrl+Shift+T` Reopen closed document · `Ctrl+[` Back to previous position (`⌘[` on Mac) |
+| v0.1.6 development | `Ctrl+Shift+V` Paste as plain text · On an outline heading, `Shift+F10` opens the section menu and `Alt+↑/↓` moves the section among siblings |
 | Common actions | `Alt+R` Toggle regex in the find bar · `Ctrl+P` Print · `Ctrl+Shift+F` Toggle focus mode · `Esc` Exit focus mode · `Shift+F10` Table or code block menu · `Alt+Enter` View selected image at original size |
 | Tips | In the find field, `Enter` / `Shift+Enter` go to the next / previous match; in the replace field, `Enter` replaces the current match; `Esc` closes and returns to the editor · `Ctrl+Enter` in a code block starts a paragraph after it · `Tab` / `Shift+Tab` indent lists/tasks or move table cells · `Ctrl+Click` follows a link · `Esc` closes menus/dialogs · the status-bar theme pill is keyboard operable |
 
@@ -301,7 +306,7 @@ Lullquill is built for cross-platform writing while only shipping platforms that
 
 ## Scope and known limitations
 
-- **Three built-in themes only:** GitHub Light, GitHub Dark, and Paper, switchable manually and persisted locally. No automatic system-theme following, custom user themes, or theme marketplace yet.
+- **Three built-in themes only:** GitHub Light, GitHub Dark, and Paper. Your choice is saved locally. Custom themes and a theme marketplace are unavailable.
 - **Progressive component architecture with on-demand loading:** dialogs, forms, buttons, theme menu, and toasts use React/shadcn in separate async chunks; the theme menu hydrates after first paint, Sonner loads when the browser is idle or on the first notice, and dialogs are fetched only when first opened. The title bar, desktop-style menu bar, outline, source toggle, and table menu remain native TypeScript controlled with tokenized CSS; this is intentionally not a full React rewrite.
 - **Counts and outline are debounced derived values:** input, dirty state, and window title update immediately; counts, outline, and source canonicalization refresh after roughly 120–140 ms of idle input. Stale async results are discarded.
 - **Small Unicode edge differences between native Rust and browser fallbacks:** `unicode-script` and WebView/Node ICU can use different Unicode versions, so word classification for a handful of newly assigned code points may differ. Common scripts, CJK, kana, Hangul, emoji, and punctuation are covered by both implementations' tests.

@@ -1,7 +1,46 @@
 import type { Editor, JSONContent } from '@tiptap/core';
+import { Fragment, Slice } from '@tiptap/pm/model';
 import { CellSelection, findTable, isInTable, selectedRect, TableMap } from '@tiptap/pm/tables';
 import { isInlineOnlyMarkdown, looksLikeMarkdown } from '../lib/markdown';
 import { dispatchBlockEdit } from './block-edit';
+
+/** Bypass HTML, Markdown, link and TSV paste rules. Keep the outer lines inline. */
+export function insertPlainText(editor: Editor, text: string): void {
+  if (!text || editor.isDestroyed || !editor.isEditable) return;
+  const { tr, schema, selection } = editor.state;
+  const plain = text.replace(/\r\n?/g, '\n');
+  if (selection.$from.parent.type.spec.code) {
+    tr.insertText(plain);
+  } else if (!plain.includes('\n')) {
+    tr.replaceSelectionWith(schema.text(plain), false);
+  } else {
+    const lines = plain.split('\n').map(line =>
+      schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
+    tr.replaceSelection(new Slice(Fragment.fromArray(lines), 1, 1));
+  }
+  dispatchBlockEdit(editor.view, tr.setMeta('preventAutolink', true).scrollIntoView());
+}
+
+// Let the browser deliver a trusted paste without asking for asynchronous
+// clipboard access. Some WebViews have no native Shift+V binding.
+export function readPlainPaste(target: HTMLElement): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const fallback = window.setTimeout(() => {
+      window.removeEventListener('paste', receive, true);
+      if (navigator.clipboard?.readText) resolve(navigator.clipboard.readText());
+      else reject(new Error('无法读取剪贴板'));
+    }, 0);
+    function receive(event: ClipboardEvent) {
+      if (!(event.target instanceof Node) || !target.contains(event.target)) return;
+      window.clearTimeout(fallback);
+      window.removeEventListener('paste', receive, true);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      resolve(event.clipboardData?.getData('text/plain') ?? '');
+    }
+    window.addEventListener('paste', receive, true);
+  });
+}
 
 function pasteTsv(editor: Editor, text: string): boolean {
   const { state, view } = editor;

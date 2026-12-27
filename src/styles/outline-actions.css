@@ -1,0 +1,66 @@
+.outline__levels {
+  width: 28px;
+  height: 28px;
+  margin-right: auto;
+}
+
+.outline__levels svg,
+.outline__fold[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.outline__levels[aria-expanded="true"] {
+  background: var(--lq-surface-hover);
+  color: var(--lq-text);
+}
+
+.outline__list:has(.outline__fold) .outline__link {
+  padding-left: calc(21px + (var(--outline-level, 1) - 1) * 12px);
+}
+
+.outline__fold {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  border-radius: var(--lq-radius-sm);
+  color: var(--lq-text-muted);
+  cursor: pointer;
+}
+
+.outline__fold:hover {
+  background: var(--lq-surface-active);
+  color: var(--lq-text);
+}
+
+.outline__fold:focus-visible {
+  outline-offset: -2px;
+}
+
+.outline-menu {
+  width: max-content;
+  min-width: min(148px, 100vw - 12px);
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+}
+
+.outline-menu__danger:enabled,
+.outline-menu__danger:enabled .menu-item__icon {
+  color: var(--lq-danger);
+}
+
+@media (pointer: coarse) {
+  .outline__levels {
+    width: 40px;
+    height: 40px;
+  }
+
+  .outline__fold {
+    width: 32px;
+  }
+
+  .outline__list:has(.outline__fold) .outline__link {
+    padding-left: calc(34px + (var(--outline-level, 1) - 1) * 12px);
+  }
+}

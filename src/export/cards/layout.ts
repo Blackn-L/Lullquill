@@ -1,5 +1,5 @@
 import { MAX_CARDS, type CardAnchor, type CardBlock, type CardBook, type CardContent, type CardOptions } from './types';
-import { cardStyle, sans } from './templates';
+import { cardStyle, coverOptions, sans } from './templates';
 import { ellipsize, LONG_ERROR, MAX_HEIGHT, typeset, WIDTH, type Line, type Measure } from './typeset';
 
 // Stay below WebKit's 16 megapixel canvas limit.
@@ -12,8 +12,9 @@ const palettes = {
 
 type Picture = Extract<CardBlock, { kind: 'image' }>;
 type TextLayout = ReturnType<typeof typeset>;
+type TextRole = TextLayout['kind'] | 'subtitle' | 'author' | 'source';
 type Item =
-  | { kind: 'text'; y: number; line: Line; x: number; role: TextLayout['kind']; step: number }
+  | { kind: 'text'; y: number; line: Line; x: number; role: TextRole; step: number }
   | { kind: 'rule'; y: number }
   | (Picture & { x: number; y: number; width: number; height: number });
 
@@ -32,7 +33,7 @@ function prepare(content: CardContent, options: CardOptions) {
 
   let title = '';
   let picture: Picture | undefined;
-  if (options.cover) {
+  if (options.cover && !options.quote) {
     title = options.coverTitle.trim() || content.title.trim();
     const photo = options.coverImage && indexed.find(({ block }) => block.kind === 'image');
     if (photo && photo.block.kind === 'image') {
@@ -54,7 +55,7 @@ function prepare(content: CardContent, options: CardOptions) {
     if (block.kind === 'break') manual = true;
     else if (block.kind === 'rule') rule = true;
     else if ('runs' in block || block.kind === 'image') {
-      const byHeading = options.byHeading && block.kind === 'heading' && block.level <= 2;
+      const byHeading = !options.quote && options.byHeading && block.kind === 'heading' && block.level <= 2;
       const breakBefore: boolean = options.ratio !== 'long' && blocks.length > 0 &&
         (options.breaks?.get(blockIndex) ?? (manual || byHeading));
       blocks.push({ block, blockIndex, breakBefore, rule });
@@ -83,15 +84,65 @@ function itemBottom(item: Item) {
   return item.y;
 }
 
+function metadata(text: string, size: number, maxHeight: number, options: CardOptions, measure: Measure) {
+  return typeset({ kind: 'paragraph', runs: [{ text }] }, options, measure, { size, maxTitle: maxHeight });
+}
+
+function fitCover(title: string, picture: Picture | undefined, options: CardOptions, capacity: number, measure: Measure) {
+  const style = cardStyle(options);
+  const subtitle = options.coverSubtitle?.trim();
+  const author = options.coverAuthor?.trim();
+  const maxHeight = picture ? capacity * (subtitle || author ? 0.72 : 0.55) : capacity;
+  const heading: CardBlock = { kind: 'heading', level: 1, runs: [{ text: title }] };
+  for (let size = style.coverSize; size >= 36; size -= 4) {
+    const parts: { block: TextLayout; role: TextRole; gap: number }[] = [];
+    if (title) {
+      const block = typeset(heading, options, measure, { size, maxTitle: maxHeight });
+      parts.push({ block, role: 'heading', gap: 0 });
+    }
+    if (subtitle) {
+      const fontSize = Math.max(28, Math.min(56, Math.round(size * 0.56)));
+      const block = metadata(subtitle, fontSize, maxHeight, options, measure);
+      parts.push({ block, role: 'subtitle', gap: title ? Math.round(style.headingGap / 2) : 0 });
+    }
+    if (author) {
+      const fontSize = Math.max(24, Math.min(38, Math.round(size * 0.4)));
+      const block = metadata(author, fontSize, maxHeight, options, measure);
+      parts.push({ block, role: 'author', gap: parts.length ? style.gap : 0 });
+    }
+    const textHeight = parts.reduce((sum, { gap, block }) => sum + gap + block.lines.length * block.step, 0);
+    if (textHeight > maxHeight) continue;
+    const space = picture && textHeight ? style.headingGap : 0;
+    const image = picture && fitPicture(picture, WIDTH - style.imageMargin * 2, capacity - space - textHeight);
+    return { parts, space, image, height: textHeight + space + (image?.height ?? 0) };
+  }
+  if (options.ratio === 'long') throw new Error(LONG_ERROR);
+  throw new Error('封面文字过长，请缩短封面标题、副标题或作者，或改用长图。');
+}
+
+function fitSource(options: CardOptions, capacity: number, measure: Measure) {
+  const text = options.quote && options.quoteSource?.trim();
+  if (!text) return;
+  const { gap, quote } = cardStyle(options);
+  // Always leave room for at least the final two lines of the selection.
+  const maxHeight = capacity - gap - 2 * Math.round(quote.size * options.lineHeight);
+  for (let size = Math.min(38, Math.round(options.fontSize * 0.72)); size >= 24; size -= 2) {
+    const block = metadata(text, size, maxHeight, options, measure);
+    if (block.lines.length * block.step <= maxHeight) return block;
+  }
+  if (options.ratio === 'long') throw new Error(LONG_ERROR);
+  throw new Error('摘录出处过长，请缩短出处或改用长图。');
+}
+
 export function paginate(content: CardContent, options: CardOptions, measure: Measure) {
-  const { ratio, template = 'classic' } = options;
+  const { ratio, template = 'classic', quote } = options;
   const long = ratio === 'long';
   const height = heights[ratio];
   const style = cardStyle(options);
   const { top, gap, headingGap } = style;
   const imageWidth = WIDTH - style.imageMargin * 2;
   // Page numbers use the bottom margin and never create a second page.
-  const bottom = style.bottom + (options.signature.trim() ? 34 : 0);
+  const bottom = style.bottom + (!quote && options.signature.trim() ? 34 : 0);
   const limit = height - bottom;
   const capacity = limit - top;
   const pages: Item[][] = [];
@@ -126,57 +177,59 @@ export function paginate(content: CardContent, options: CardOptions, measure: Me
     last = undefined;
   }
 
-  function drawLines(block: TextLayout, start: number, count: number, cover = false) {
-    const centered = (cover && template === 'classic') ||
-      (template === 'notes' && block.kind === 'heading') ||
-      (template === 'magazine' && block.kind === 'quote');
+  const cover = coverOptions(options);
+  const coverStyle = cardStyle(cover);
+  let coverLength = 0;
+
+  function drawLines(block: TextLayout, start: number, count: number, role: TextRole = block.kind, onCover = false) {
+    const centered = onCover ? cover.template !== 'magazine' && cover.template !== 'minimal' :
+      quote || (template === 'notes' && block.kind === 'heading') || (template === 'magazine' && block.kind === 'quote');
     for (const line of block.lines.slice(start, start + count)) {
       let x = block.margin + line.indent;
       if (centered) x = (WIDTH - line.width) / 2;
-      if (cover && template === 'minimal') x = WIDTH - block.margin - line.width;
-      page.push({ kind: 'text', line, x, y: y + block.step / 2, role: block.kind, step: block.step });
+      if (onCover && cover.template === 'minimal') x = WIDTH - block.margin - line.width;
+      page.push({ kind: 'text', line, x, y: y + block.step / 2, role, step: block.step });
       y += block.step;
     }
   }
 
-  function placePicture(image: ReturnType<typeof fitPicture>, cover = false) {
-    const x = cover && template === 'minimal' ? WIDTH - style.imageMargin - image.width : (WIDTH - image.width) / 2;
+  function placePicture(image: ReturnType<typeof fitPicture>, onCover = false) {
+    const x = onCover && cover.template === 'minimal' ? WIDTH - coverStyle.imageMargin - image.width : (WIDTH - image.width) / 2;
     page.push({ ...image, x, y });
     y += image.height;
   }
 
   const { blocks, title, picture } = prepare(content, options);
-  if (title || picture) {
-    const heading: CardBlock = { kind: 'heading', level: 1, runs: [{ text: title }] };
-    const space = picture && title ? headingGap : 0;
-    const maxTitle = capacity * (picture ? 0.55 : 1);
-    let size = style.coverSize;
-    let cover = typeset(heading, options, measure, { size, maxTitle });
-    while (cover.lines.length * cover.step > maxTitle) {
-      size -= 4;
-      if (size < 36) throw new Error('封面标题过长，请缩短封面标题。');
-      cover = typeset(heading, options, measure, { size, maxTitle });
-    }
-    const titleHeight = cover.lines.length * cover.step;
-    const image = picture && fitPicture(picture, imageWidth, capacity - space - titleHeight);
-    if (!long) y += (capacity - titleHeight - space - (image?.height ?? 0)) * style.coverPosition;
-    if (image && style.imageFirst) {
+  if (options.cover && !quote && (title || picture || options.coverSubtitle?.trim() || options.coverAuthor?.trim())) {
+    y = coverStyle.top;
+    const room = height - y - (long && blocks.length ? bottom : coverStyle.bottom);
+    const { parts, image, space, height: used } = fitCover(title, picture, cover, room, measure);
+    if (!long) y += (room - used) * coverStyle.coverPosition;
+    if (image && coverStyle.imageFirst) {
       placePicture(image, true);
       y += space;
     }
-    drawLines(cover, 0, cover.lines.length, true);
-    if (image && !style.imageFirst) {
+    for (const { block, role, gap } of parts) {
+      y += gap;
+      drawLines(block, 0, block.lines.length, role, true);
+    }
+    if (image && !coverStyle.imageFirst) {
       y += space;
       placePicture(image, true);
     }
+    coverLength = page.length;
     if (long) last = 'heading';
     else turn();
   }
 
+  const source = fitSource(options, capacity, measure);
+  const sourceHeight = source ? gap + source.step * source.lines.length : 0;
+
   function layoutBlock(index: number) {
     const { block } = blocks[index];
     if ('runs' in block) return typeset(block, options, measure);
-    return fitPicture(block, imageWidth, long ? Infinity : Math.min(capacity, height * 0.62));
+    const room = index === blocks.length - 1 ? capacity - sourceHeight : capacity;
+    return fitPicture(block, imageWidth, long ? Infinity : Math.min(room, height * 0.62));
   }
 
   // Look ahead just one block so overlong documents can stop at the height limit.
@@ -188,6 +241,7 @@ export function paginate(content: CardContent, options: CardOptions, measure: Me
     const next = following && !following.breakBefore && !following.rule ? pending : undefined;
     const { blockIndex, breakBefore, rule } = blocks[index];
     const { kind } = block;
+    const reserve = pending ? 0 : sourceHeight;
     if (breakBefore) turn();
     const spacing = kind === 'heading' || last === 'heading' ? headingGap :
       kind === 'list' && last === 'list' ? 14 : gap;
@@ -195,20 +249,20 @@ export function paginate(content: CardContent, options: CardOptions, measure: Me
 
     // Reserve the start of the following block so headings don't end a page alone.
     let required = kind === 'image' ? block.height * 0.7 : keepLines(block) * block.step;
-    if (kind === 'heading' && next) {
+    if (!quote && kind === 'heading' && next) {
       if ('lines' in next) required += headingGap + keepLines(next) * next.step;
       if (next.kind === 'image') required += headingGap + next.height * 0.7;
     }
-    if (page.length && y + before + required > limit) turn();
+    if (page.length && y + before + required + reserve > limit) turn();
     if (page.length) {
       if (rule) page.push({ kind: 'rule', y: y + gap });
       y += before;
     }
 
     if (kind === 'image') {
-      let room = limit - y;
+      let room = limit - y - reserve;
       if (long && block.height > room) turn();
-      if (!long && last === 'heading' && next?.kind === 'paragraph') {
+      if (!quote && !long && last === 'heading' && next?.kind === 'paragraph') {
         const spare = room - gap - next.lines.length * next.step;
         if (spare >= Math.min(block.height * 0.7, height * 0.28)) room = spare;
       }
@@ -220,7 +274,12 @@ export function paginate(content: CardContent, options: CardOptions, measure: Me
       while (start < block.lines.length) {
         const left = block.lines.length - start;
         let count = Math.min(left, Math.floor((limit - y) / block.step));
+        // Move the ending with its source, without reserving space on earlier pages.
+        if (reserve && count === left && y + left * block.step + reserve > limit) {
+          count = Math.max(0, left - 2);
+        }
         if (left - count === 1 && count > 2) count--;
+        if (count <= 0 && !page.length) throw new Error('字号或行距过大，请调小后再试。');
         if (first >= start && first < start + count) {
           markStart(blockIndex, breakBefore, y + (first - start) * block.step);
         }
@@ -231,8 +290,22 @@ export function paginate(content: CardContent, options: CardOptions, measure: Me
     }
     last = kind;
   }
+  if (source) {
+    y += gap;
+    drawLines(source, 0, source.lines.length, 'source');
+  }
   finishPage();
-  return { pages, anchors, height: long ? Math.ceil(y + bottom) : height };
+  const endMargin = blocks.length ? bottom : coverStyle.bottom;
+  let pageHeight = long ? Math.ceil(y + endMargin) : height;
+  if (quote) {
+    pageHeight = Math.max(heights['1:1'], pageHeight);
+    pages.forEach((items, index) => {
+      const shift = (pageHeight - top - itemBottom(items[items.length - 1])) / 2;
+      for (const item of items) item.y += shift;
+      for (const anchor of anchors[index]) anchor.y += shift;
+    });
+  }
+  return { pages, anchors, height: pageHeight, coverLength };
 }
 
 function context(canvas: HTMLCanvasElement) {
@@ -261,16 +334,18 @@ function canvasMeasure(): Measure {
 }
 
 export function layoutCards(content: CardContent, options: CardOptions): CardBook {
-  const { template = 'classic', pageNumbers, signature } = options;
+  const { template: bodyTemplate = 'classic', pageNumbers, signature, quote } = options;
+  const cover = coverOptions(options);
+  const coverMargin = cardStyle(cover).margin;
   const { margin } = cardStyle(options);
   const palette = palettes[options.theme];
   const measure = canvasMeasure();
-  const { pages, anchors, height } = paginate(content, options, measure);
+  const { pages, anchors, height, coverLength } = paginate(content, options, measure);
   const numbered = pageNumbers && pages.length > 1;
   const footerFont = '32px ' + sans;
   const footerWidth = WIDTH - margin * 2;
   const counterWidth = numbered ? measure(footerFont, pages.length + '  /  ' + pages.length) + 48 : 0;
-  const author = ellipsize(signature.trim(), footerFont, footerWidth - counterWidth, measure);
+  const author = quote ? '' : ellipsize(signature.trim(), footerFont, footerWidth - counterWidth, measure);
   return {
     pages: pages.map((items, index) => ({
       width: WIDTH,
@@ -295,13 +370,25 @@ export function layoutCards(content: CardContent, options: CardOptions): CardBoo
       ctx.fillRect(0, 0, WIDTH, height);
       ctx.textBaseline = 'middle';
       ctx.imageSmoothingQuality = 'high';
-      if (template === 'magazine') {
-        const first = items[0];
-        const top = first.kind === 'text' ? first.y - first.step / 2 : first.y;
-        ctx.fillStyle = palette.text;
-        ctx.fillRect(margin, top - 36, footerWidth, 5);
-      }
+      const coverEnd = index === 0 ? coverLength : 0;
       for (const [offset, item] of items.entries()) {
+        const onCover = offset < coverEnd;
+        const template = onCover ? cover.template ?? 'classic' : bodyTemplate;
+        const inset = onCover ? coverMargin : margin;
+        if (offset === 0 || (offset === coverEnd && cover.template !== bodyTemplate)) {
+          const top = item.kind === 'text' ? item.y - item.step / 2 : item.y;
+          if (template === 'magazine') {
+            const width = quote ? 144 : WIDTH - 2 * inset;
+            ctx.fillStyle = palette.text;
+            ctx.fillRect((WIDTH - width) / 2, top - (offset ? 24 : 36), width, 5);
+          } else if (quote && template === 'classic') {
+            ctx.fillStyle = palette.accent;
+            ctx.font = '96px Georgia,serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('“', WIDTH / 2, top - 30);
+            ctx.textAlign = 'left';
+          }
+        }
         if (item.kind === 'image') {
           if (template === 'notes') {
             ctx.strokeStyle = palette.faint + '66';
@@ -316,7 +403,10 @@ export function layoutCards(content: CardContent, options: CardOptions): CardBoo
         } else {
           if (template === 'notes') {
             const next = items[offset + 1];
-            if (item.role === 'quote') {
+            if (quote && item.role !== 'source') {
+              ctx.fillStyle = palette.faint + '32';
+              ctx.fillRect(item.x, item.y + item.step / 2 - 1, item.line.width, 1);
+            } else if (item.role === 'quote') {
               ctx.fillStyle = palette.faint + '18';
               ctx.fillRect(margin, item.y - item.step / 2, footerWidth, item.step);
             } else if (item.role === 'heading' && (next?.kind !== 'text' || next.role !== 'heading')) {
@@ -330,7 +420,9 @@ export function layoutCards(content: CardContent, options: CardOptions): CardBoo
           let x = item.x;
           for (const span of item.line.spans) {
             ctx.fillStyle = span.accent ? palette.accent : palette.text;
-            if (item.role === 'quote' && template !== 'classic') {
+            if (item.role === 'source' || item.role === 'subtitle') ctx.fillStyle = palette.faint;
+            if (item.role === 'author') ctx.fillStyle = palette.accent;
+            if (!quote && item.role === 'quote' && template !== 'classic') {
               ctx.fillStyle = template === 'minimal' ? palette.faint : palette.text;
             }
             ctx.font = span.font;
@@ -340,13 +432,14 @@ export function layoutCards(content: CardContent, options: CardOptions): CardBoo
           }
         }
       }
-      const baseline = height - options.margin / 2 - (author ? 23 : 0);
+      const coverOnly = coverEnd === items.length;
+      const baseline = height - options.margin / 2 - (author && !coverOnly ? 23 : 0);
       ctx.font = footerFont;
       ctx.fillStyle = palette.faint;
-      if (author) ctx.fillText(author, margin, baseline, footerWidth - counterWidth);
+      if (author && !coverOnly) ctx.fillText(author, margin, baseline, footerWidth - counterWidth);
       if (numbered) {
         ctx.textAlign = 'right';
-        ctx.fillText(`${index + 1}  /  ${pages.length}`, WIDTH - margin, baseline);
+        ctx.fillText(`${index + 1}  /  ${pages.length}`, WIDTH - (coverOnly ? coverMargin : margin), baseline);
       }
     },
   };

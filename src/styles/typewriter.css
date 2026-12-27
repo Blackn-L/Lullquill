@@ -1,0 +1,16 @@
+@layer legacy {
+  .is-typewriter-mode .editor-pane:not(.is-source) {
+    container-type: size;
+    overflow-anchor: none;
+  }
+
+  .is-typewriter-mode .editor-pane:not(.is-source) .editor-column {
+    padding-block: 50cqh;
+  }
+
+  /* The source column is already a size container. Leave exactly one
+     line between the two gutters, including in the find highlight mirror. */
+  .is-typewriter-mode .source-editor {
+    padding-block: max(0px, 50cqh - 0.5lh);
+  }
+}

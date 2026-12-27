@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyTheme,
   DEFAULT_THEME_ID,
   getThemeId,
+  getThemePreference,
   initTheme,
   isThemeId,
   normalizeThemeId,
@@ -355,6 +356,44 @@ describe('theme storage helpers', () => {
 });
 
 describe('theme runtime', () => {
+  it('resolves the saved system preference before app startup and follows it until a manual choice', async () => {
+    const query = window.matchMedia('(prefers-color-scheme: dark)');
+    const matches = vi.spyOn(query, 'matches', 'get').mockReturnValue(true);
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue(query);
+    const register = vi.spyOn(query, 'addEventListener');
+    const unregister = vi.spyOn(query, 'removeEventListener');
+    const storage = window.localStorage;
+    const seen: string[] = [];
+    const unsubscribe = subscribeTheme(() => seen.push(`${getThemePreference()}:${getThemeId()}`));
+    try {
+      writeStoredTheme('system', storage);
+      await import('../src/theme-init');
+      expect(document.documentElement.dataset.theme).toBe('github-dark');
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+      expect(document.documentElement.style.colorScheme).toBe('dark');
+      expect(initTheme().id).toBe('github-dark');
+      initTheme();
+      expect(media).toHaveBeenCalledWith('(prefers-color-scheme: dark)');
+      expect(register).toHaveBeenCalledTimes(1);
+      matches.mockReturnValue(false);
+      query.dispatchEvent(new Event('change'));
+      expect(document.documentElement.dataset.theme).toBe('github-light');
+      expect(readStoredTheme()).toBe('system');
+      setTheme('github-light');
+      expect(unregister).toHaveBeenCalledTimes(1);
+      matches.mockReturnValue(true);
+      query.dispatchEvent(new Event('change'));
+      expect(getThemeId()).toBe('github-light');
+      expect(readStoredTheme()).toBe('github-light');
+      expect(seen).toEqual(['system:github-dark', 'system:github-light', 'github-light:github-light']);
+    } finally {
+      unsubscribe();
+      applyTheme(DEFAULT_THEME_ID);
+      storage.removeItem(THEME_STORAGE_KEY);
+      vi.restoreAllMocks();
+    }
+  });
+
   it('applies each registered theme to <html>, metadata and color-scheme', () => {
     const storage = new MemoryStorage();
     for (const theme of THEMES) {
