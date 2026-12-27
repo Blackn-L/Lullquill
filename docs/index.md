@@ -14,7 +14,10 @@ hero:
       text: 开始使用
       link: /guide/
     - theme: alt
-      text: 下载 Windows 版
+      text: 视频介绍
+      link: /videos
+    - theme: alt
+      text: 下载桌面版
       link: https://github.com/Blackn-L/Lullquill/releases/latest
 ---
 

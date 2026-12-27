@@ -36,6 +36,7 @@ export default defineConfig({
     siteTitle: 'Lullquill',
     nav: [
       { text: '使用指南', link: '/guide/', activeMatch: '/guide/' },
+      { text: '视频介绍', link: '/videos' },
       { text: '架构', link: '/ARCHITECTURE' },
       { text: '测试', link: '/TESTING' },
       { text: '发布', link: '/RELEASE' },

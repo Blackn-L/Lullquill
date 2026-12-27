@@ -14,6 +14,8 @@ The desktop shell is built with **Rust and Tauri 2.13**; the editing core is **T
 
 Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chinese) or browse [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest).
 
+[32-second overview](https://blackn-l.github.io/Lullquill/videos.html) · [Chinese typography](https://blackn-l.github.io/Lullquill/videos.html#typography) · [Reordering sections](https://blackn-l.github.io/Lullquill/videos.html#outline) · [Image and quote cards](https://blackn-l.github.io/Lullquill/videos.html#cards) (videos in Chinese)
+
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]

@@ -30,6 +30,14 @@ jobs:
         run: npm ci --prefix docs
       - name: Build VitePress site
         run: npm run build --prefix docs
+      - name: Add the demo videos to the site
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        working-directory: docs/.vitepress/dist
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/videos.zip" \
+            https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_videos.zip
+          echo "f469556d4b3a8e770f761c28d6e1a4c9b43d2b298a0665eb27b3ca61910ca059  $RUNNER_TEMP/videos.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/videos.zip" -d videos
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
