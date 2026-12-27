@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 
-## [0.15.0] - 2026-12-27
+## [0.1.5] - 2026-12-27
 
 一篇 Markdown 可以直接排成多张图片、长图、PDF 或离线 HTML。这个版本也带来了快速打开、专注写作和本地版本历史。
 
@@ -181,8 +181,8 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
-[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.15.0...HEAD
-[0.15.0]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.15.0
+[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.5
 [0.1.4]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.2

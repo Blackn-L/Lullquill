@@ -1,6 +1,6 @@
 # 发布手册
 
-本文供维护者发布 Lullquill 版本时使用。当前版本 **0.15.0**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
+本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.5**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
 
 ## 0. 发布流程：分支 → PR → CI → 合入 main → 标签发布
 
@@ -35,25 +35,25 @@
 
 ## 1. 版本语义与字段
 
-版本标签使用 `v0.15.0`，包版本使用 `0.15.0`。本版从 `0.1.4` 升级，新增图文、PDF 与 HTML 导出、专注写作、快速打开和本地版本历史。历次发布见[更新日志](../CHANGELOG.md)。用户通过 Releases 手动获取新版本。
+版本标签使用 `v0.1.5`，包版本使用 `0.1.5`。本版从 `0.1.4` 升级，新增图文、PDF 与 HTML 导出、专注写作、快速打开和本地版本历史。历次发布见[更新日志](../CHANGELOG.md)。用户通过 Releases 手动获取新版本。
 
-发版前同步检查（0.15.0 实际值）：
+发版前同步检查（0.1.5 实际值）：
 
 | 位置 | 当前值 |
 | --- | --- |
-| `package.json` / `package-lock.json` 根版本 | `0.15.0` |
-| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.15.0` |
-| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.15.0` / `Lullquill` / `com.lullquill.desktop` |
-| `src/ui/dialogs.tsx` 关于对话框 | `v0.15.0` |
-| `scripts/e2e/menus-dialogs.ts` 关于对话框断言 | `v0.15.0` |
+| `package.json` / `package-lock.json` 根版本 | `0.1.5` |
+| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.5` |
+| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.5` / `Lullquill` / `com.lullquill.desktop` |
+| `src/ui/dialogs.tsx` 关于对话框 | `v0.1.5` |
+| `scripts/e2e/menus-dialogs.ts` 关于对话框断言 | `v0.1.5` |
 | `CHANGELOG.md`、README、SECURITY、SUPPORT、使用/发布文档 | 对应版本与事实 |
-| `.github/workflows/release.yml` 手动默认标签 | `v0.15.0` |
+| `.github/workflows/release.yml` 手动默认标签 | `v0.1.5` |
 | `package.json` `engines.node` | `^22.18.0 \|\| >=24.0.0`（原生 TypeScript 工具脚本） |
 
 `package-lock.json` 中其他依赖自身的版本不应批量替换；只改根项目字段。`Cargo.lock` 只改 `name = "lullquill"` 对应包的版本。
 
 ```powershell
-Select-String -Path package.json,src-tauri/Cargo.toml,src-tauri/tauri.conf.json,src/ui/dialogs.tsx,scripts/e2e/menus-dialogs.ts,.github/workflows/release.yml -Pattern '0\.15\.0'
+Select-String -Path package.json,src-tauri/Cargo.toml,src-tauri/tauri.conf.json,src/ui/dialogs.tsx,scripts/e2e/menus-dialogs.ts,.github/workflows/release.yml -Pattern '0\.1\.5'
 ```
 
 ## 2. 发布前验证（本地与 PR CI）
@@ -74,7 +74,7 @@ npm run build --prefix docs
 发布前在 PowerShell 中校验期望的标签与源码版本。
 
 ```powershell
-$env:RELEASE_TAG = 'v0.15.0'
+$env:RELEASE_TAG = 'v0.1.5'
 node packaging/scripts/release-version.ts
 ```
 
@@ -82,16 +82,16 @@ node packaging/scripts/release-version.ts
 
 ## 3. 产物核对
 
-0.15.0 的预期资产名：
+0.1.5 的预期资产名：
 
-- `Lullquill_0.15.0_x64-setup.exe`、`Lullquill_0.15.0_windows-x64-portable.zip`
-- `Lullquill_0.15.0_linux-x86_64.deb`、`Lullquill_0.15.0_linux-x86_64.AppImage`
-- `Lullquill_0.15.0_macos-aarch64.dmg`、`Lullquill_0.15.0_macos-x64.dmg`
+- `Lullquill_0.1.5_x64-setup.exe`、`Lullquill_0.1.5_windows-x64-portable.zip`
+- `Lullquill_0.1.5_linux-x86_64.deb`、`Lullquill_0.1.5_linux-x86_64.AppImage`
+- `Lullquill_0.1.5_macos-aarch64.dmg`、`Lullquill_0.1.5_macos-x64.dmg`
 - `SHA256SUMS.txt`（对以上六件）
 
 ```powershell
-gh release view v0.15.0 --repo Blackn-L/Lullquill
-gh release download v0.15.0 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
+gh release view v0.1.5 --repo Blackn-L/Lullquill
+gh release download v0.1.5 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
 Get-Content .\release-check\SHA256SUMS.txt
 ```
 
@@ -99,12 +99,12 @@ Get-Content .\release-check\SHA256SUMS.txt
 
 本地仍可用 GNU 工具链做 Windows 冒烟：`npm run tauri build -- --debug --bundles nsis`；GNU debug/release 可能打印 `.rsrc merge failure: multiple non-default manifests` 链接警告，属已知资源清单提示且退出码为 0。官方 Release 使用 MSVC 静态链接 WebView2 加载器。`dist/`、`src-tauri/target/`、`scripts/screenshots/`、`docs/node_modules/`、`docs/.vitepress/cache|dist` 与手工 `release/` 均被忽略，不提交二进制或临时验收数据。
 
-## 4. v0.15.0 Release 说明
+## 4. v0.1.5 Release 说明
 
-核对版本和附件后，用 `gh release edit v0.15.0 --notes-file <file>` 更新发布说明。
+核对版本和附件后，用 `gh release edit v0.1.5 --notes-file <file>` 更新发布说明。
 
 ```markdown
-# Lullquill v0.15.0 · 一篇 Markdown，多张图文
+# Lullquill v0.1.5 · 一篇 Markdown，多张图文
 
 写完一篇 Markdown，现在可以直接预览和导出适合手机阅读的图文。所有排版和图片处理都在本机完成。
 
@@ -127,11 +127,11 @@ Get-Content .\release-check\SHA256SUMS.txt
 
 ## 下载
 
-- Windows 10/11 x64 可选 [安装版](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/Lullquill_0.15.0_x64-setup.exe) 或 [便携版](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/Lullquill_0.15.0_windows-x64-portable.zip)。
-- macOS 10.15+ 请按处理器选择 [Apple Silicon](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/Lullquill_0.15.0_macos-aarch64.dmg) 或 [Intel](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/Lullquill_0.15.0_macos-x64.dmg)。
-- Linux x86_64 可选 [Debian 包](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/Lullquill_0.15.0_linux-x86_64.deb) 或 [AppImage](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/Lullquill_0.15.0_linux-x86_64.AppImage)。
+- Windows 10/11 x64 可选 [安装版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_x64-setup.exe) 或 [便携版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_windows-x64-portable.zip)。
+- macOS 10.15+ 请按处理器选择 [Apple Silicon](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_macos-aarch64.dmg) 或 [Intel](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_macos-x64.dmg)。
+- Linux x86_64 可选 [Debian 包](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_linux-x86_64.deb) 或 [AppImage](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_linux-x86_64.AppImage)。
 
-手动下载升级，建议核对 [SHA-256 校验值](https://github.com/Blackn-L/Lullquill/releases/download/v0.15.0/SHA256SUMS.txt)。Windows 和 Linux 包未签名。macOS 使用 ad-hoc 签名，未经公证，首次打开时可能需要在“隐私与安全性”中允许。
+手动下载升级，建议核对 [SHA-256 校验值](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/SHA256SUMS.txt)。Windows 和 Linux 包未签名。macOS 使用 ad-hoc 签名，未经公证，首次打开时可能需要在“隐私与安全性”中允许。
 
 ## 使用说明
 
@@ -139,5 +139,5 @@ Get-Content .\release-check\SHA256SUMS.txt
 - 本地版本历史保存覆盖前的纯文本，最长保留 30 天，每篇最多 20 版。可以比较内容、恢复为独立草稿或在版本历史窗口清除记录。
 - macOS 上的 PDF 和打印功能需要 macOS 11 或更高版本。Windows、Linux 的页码显示取决于系统 WebView。
 
-[使用指南](https://blackn-l.github.io/Lullquill/) · [完整变更记录](https://github.com/Blackn-L/Lullquill/blob/v0.15.0/CHANGELOG.md) · [反馈问题](https://github.com/Blackn-L/Lullquill/issues)
+[使用指南](https://blackn-l.github.io/Lullquill/) · [完整变更记录](https://github.com/Blackn-L/Lullquill/blob/v0.1.5/CHANGELOG.md) · [反馈问题](https://github.com/Blackn-L/Lullquill/issues)
 ```

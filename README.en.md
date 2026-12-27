@@ -17,7 +17,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.15.0** adds PDF, HTML, and image export, printing, Quick Open, regex replacement, and local version history. See the [changelog](CHANGELOG.md).
+> **v0.1.5** adds PDF, HTML, and image export, printing, Quick Open, regex replacement, and local version history. See the [changelog](CHANGELOG.md).
 
 ## Why Lullquill
 
@@ -29,7 +29,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 
 ## Features
 
-### New in v0.15.0
+### New in v0.1.5
 
 - **PDF export and printing.** Use **File → Export PDF…** to choose paper size, orientation, margins, and theme, and toggle page numbers, syntax highlighting, and images. For direct printing, choose **File → Print…** (`Ctrl+P`).
 - **File → Export HTML…** bundles the document, styles, and supported images into a single offline HTML file. Desktop builds use a native save dialog for both PDF and HTML. In browser preview, save as PDF from the print dialog or download the HTML file directly.
