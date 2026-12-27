@@ -37,6 +37,7 @@ export type IconName =
   | 'focus'
   | 'source'
   | 'shortcuts'
+  | 'updates'
   | 'about'
   | 'minimize'
   | 'maximize'
@@ -92,6 +93,7 @@ const paths: Record<IconName, string> = {
   focus: '<path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4"/><circle cx="12" cy="12" r="3"/>',
   source: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.8 4.8l-3.6 14.4"/>',
   shortcuts: '<rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9.5h.01M9.5 9.5h.01M13 9.5h.01M16.5 9.5h.01M6 13h.01M18 13h.01M9 14.2h6"/>',
+  updates: '<path d="M20 10a8 8 0 0 0-14-3l-2 3m0-5v5h5m-5 4a8 8 0 0 0 14 3l2-3m0 5v-5h-5"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.6" r="1" fill="currentColor" stroke="none"/>',
   minimize: '<path d="M5 12h14"/>',
   maximize: '<rect x="5" y="5" width="14" height="14" rx="1"/>',

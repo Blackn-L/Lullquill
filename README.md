@@ -31,6 +31,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 
 ### v0.1.6 开发中
 
+- **帮助 → 检查更新…** 桌面版默认每天检查一次 GitHub 正式版。有新版时“帮助”旁会出现圆点，可前往发布页下载、跳过此版本或关闭自动检查。[更新提醒](docs/guide/index.md#更新提醒)
 - **视图 → 打字机模式** 默认关闭。开启后，在排版和源码模式中输入时，当前行会保持在编辑区中央。
 - **编辑 → 粘贴为纯文本**（`Ctrl+Shift+V`）只插入文字，保留 Markdown 标记。**格式 → 中文自动排版…** 高亮全文或选区中的间距与标点变化，可逐段勾选后应用。[中文排版](docs/guide/editing.md#中文自动排版)
 - 大纲可折叠、全部展开或展开到指定层级。右击标题或聚焦后按 `Shift+F10`，可复制标题链接、复制章节为 Markdown、在同级间上下移动或删除章节。也可拖动标题或按 `Alt+↑/↓` 排序。[大纲与源码模式](docs/guide/editing.md#大纲与源码模式)
@@ -226,7 +227,7 @@ Lullquill/
 │  │  ├─ workspace.css / find.css / images.css  哑光标签栏/同目录菜单/对话框、查找高亮、资源管理
 │  │  └─ （Tailwind 入口与映射在 src/index.css）
 ├─ src-tauri/
-│  ├─ src/main.rs               Tauri 初始化、32 个命令注册
+│  ├─ src/main.rs               Tauri 初始化、33 个命令注册
 │  ├─ src/commands.rs           async 命令 + run_blocking（spawn_blocking）
 │  ├─ src/folder.rs             只读同目录 Markdown 列举（扩展名过滤、忽略大小写排序、跳过符号链接等非普通项、不读正文）
 │  ├─ src/engine.rs             纯 Rust：字数、可见正文、源码大纲、规范化

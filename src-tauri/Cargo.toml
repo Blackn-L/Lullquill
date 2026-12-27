@@ -29,6 +29,9 @@ url = "2"
 base64 = "0.22"
 # Windows 下启用 ShellExecuteExW 直调（不经过 PowerShell/cmd 启动器），配合 open::that_detached 使用。
 open = { version = "5", features = ["shellexecute-on-windows"] }
+# 仅向官方 Releases 发送 HEAD 请求，沿用系统信任库与代理设置。
+reqwest = { version = "0.13", default-features = false, features = ["native-tls-no-alpn", "system-proxy"] }
+semver = "1"
 # 纯 Rust 的 CommonMark + GFM 拉取式解析器（启用 tables / strikethrough / tasklists），
 # 用于在 Rust 侧轻量统计 Markdown 的可见正文，不依赖 ProseMirror。
 pulldown-cmark = "0.13.6"

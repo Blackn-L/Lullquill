@@ -31,6 +31,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 
 ### In development for v0.1.6
 
+- **Help → Check for Updates…** checks GitHub for the latest stable desktop release. Lullquill checks daily by default and shows a dot beside Help when a newer version is available. You can open the release page to download it, skip that version, or turn off automatic checks.
 - **View → Typewriter Mode** keeps the current line centered as you type in either WYSIWYG or source mode. It’s off by default.
 - **Edit → Paste as Plain Text** (`Ctrl+Shift+V`) keeps Markdown markers literal. **Format → Autoformat Chinese Text…** highlights punctuation and spacing changes in the selection or the whole document. Choose which paragraphs to update, then apply the changes in one undoable edit.
 - Collapse or expand the outline, or expand to a specific heading level. Right-click a heading or focus it and press `Shift+F10` to copy its link, copy the section as Markdown, move it among siblings, or delete it. Drag a heading or press `Alt+↑/↓` to move it with its subsections.
@@ -223,7 +224,7 @@ Lullquill/
 │  │  ├─ workspace.css / find.css / images.css  Matte tab strip, folder menu, dialogs; search highlights; image manager
 │  │  └─ (Tailwind entry and mapping live in src/index.css)
 ├─ src-tauri/
-│  ├─ src/main.rs               Tauri setup and registration of 32 commands
+│  ├─ src/main.rs               Tauri setup and registration of 33 commands
 │  ├─ src/commands.rs           Async commands + run_blocking (spawn_blocking)
 │  ├─ src/folder.rs             Read-only sibling Markdown listing (extension filter, case-insensitive sort, skips symlinks/non-regular entries, never reads contents)
 │  ├─ src/engine.rs             Pure Rust: counts, visible text, source outline, canonicalization

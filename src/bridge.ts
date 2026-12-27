@@ -136,6 +136,11 @@ export const desktop = {
     return typeof value === 'string' && value.trim() ? value : null;
   },
 
+  /** A newer stable version without the "v" prefix, or null when up to date. */
+  async checkForUpdates(): Promise<string | null> {
+    return invoke<string | null>('check_for_updates');
+  },
+
   async readMarkdownFile(path: string): Promise<MarkdownFile> {
     return invoke<MarkdownFile>('read_markdown_file', { path });
   },

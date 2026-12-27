@@ -97,6 +97,7 @@ Lullquill v__VERSION__ 便携版（Windows x64）
 - Markdown 保存时可能对表格列宽做对齐填充，并规范化围栏代码块之外的连续空行；围栏内部的空行、缩进与尾随空格保留。普通排版不保证逐字节往返。
 
 【更多信息】
+- “帮助 → 检查更新…”可查看最新正式版。应用默认每天检查一次，有新版时在“帮助”旁显示圆点。可以跳过此版本或关闭自动检查。点“前往下载”后，从 GitHub 发布页下载 Windows 便携版 ZIP 并解压。
 - 使用文档（GitHub Pages）：https://blackn-l.github.io/Lullquill/
 - 应用内“帮助 → 关于 Lullquill”显示当前版本与 GitHub 仓库入口，可点击“在 GitHub 上为 Lullquill 点个 Star”（https://github.com/Blackn-L/Lullquill）；桌面版交给系统默认浏览器打开，浏览器预览不会打开新标签页或弹窗。
 - 项目仓库与问题反馈：https://github.com/Blackn-L/Lullquill

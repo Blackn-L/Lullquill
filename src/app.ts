@@ -47,6 +47,7 @@ import {
 import { PLATFORM, formatShortcut } from './lib/platform';
 import { installTabWheelScroll } from './lib/tab-wheel';
 import { WELCOME_MARKDOWN } from './lib/welcome';
+import { UpdateReminder } from './lib/updates';
 import { WorkspaceController } from './lib/workspace-controller';
 import { isPristineWelcomeTab } from './lib/welcome-tab';
 import {
@@ -154,6 +155,7 @@ function needsEditorAnalysis(source: string): boolean {
 export class LullquillApp {
   private readonly modalHost: ModalHost;
   private readonly menuBar: MenuBar;
+  private readonly updates?: UpdateReminder;
   private readonly focusMode: FocusMode;
   private readonly typewriter: TypewriterMode;
   private readonly outlineActions: OutlineActions;
@@ -462,6 +464,19 @@ export class LullquillApp {
         void this.handleMenuAction(id);
       },
     });
+    if (desktop.isTauri) {
+      const help = this.must('#menubar-button-help');
+      this.updates = new UpdateReminder((version, announce) => {
+        help.toggleAttribute('data-update-available', !!version);
+        help.title = version ? `Lullquill v${version} 可用` : '';
+        help.setAttribute('aria-label', version ? `帮助，有新版本 v${version}` : '帮助');
+        if (announce && version && document.hasFocus() && !this.focusMode.active &&
+            !this.modalHost.isOpen && !this.close.active && !document.querySelector('.toast')) {
+          this.toast(`Lullquill v${version} 已发布，可在“帮助”中查看`, 'info');
+        }
+      });
+      this.disposers.push(() => this.updates?.stop());
+    }
 
     const richView = {
       editorPane: this.editorPane,
@@ -820,6 +835,7 @@ export class LullquillApp {
       }
     }
     await this.restoreDesktopWorkspace();
+    this.updates?.start();
   }
 
   private async restoreDesktopWorkspace(): Promise<void> {
@@ -2960,6 +2976,10 @@ export class LullquillApp {
       return { disabled: true, ...(checkable ? { checked: false } : {}) };
     }
     if (id === 'file.reopenClosed') return { disabled: !this.workspace.lastClosed };
+    if (id === 'help.updates') {
+      const version = this.updates?.reminder;
+      return { disabled: false, hidden: !this.updates, detail: version ? `v${version}` : undefined };
+    }
     if (id === 'file.versions') return { disabled: !desktop.isTauri || !this.workspace.active?.path };
     if (id === 'file.exportCards') return { disabled: this.outputBusy, hidden: !this.showCardExport };
     if (id === 'file.exportQuote') {
@@ -2994,16 +3014,14 @@ export class LullquillApp {
       return;
     }
     if (id.startsWith('help.')) {
-      if (id === 'help.shortcuts' || id === 'help.about') {
-        const dialogs = await this.dialogsOrNotify();
-        if (!dialogs) {
-          return;
-        }
-        if (id === 'help.shortcuts') {
-          dialogs.openShortcutsDialog(this.modalHost);
-        } else {
-          dialogs.openAboutDialog(this.modalHost);
-        }
+      const dialogs = await this.dialogsOrNotify();
+      if (!dialogs || this.modalHost.isOpen || this.close.active) return;
+      if (id === 'help.shortcuts') {
+        dialogs.openShortcutsDialog(this.modalHost);
+      } else if (id === 'help.updates' && this.updates) {
+        dialogs.openUpdateDialog(this.modalHost, this.updates);
+      } else if (id === 'help.about') {
+        dialogs.openAboutDialog(this.modalHost);
       }
       return;
     }

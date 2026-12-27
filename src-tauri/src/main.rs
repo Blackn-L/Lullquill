@@ -19,6 +19,7 @@ mod path_lock;
 mod printing;
 mod recovery;
 mod startup;
+mod updates;
 mod url_policy;
 mod versions;
 
@@ -42,6 +43,7 @@ fn main() {
             // 同文件夹 Markdown 快速选择（只读列目录）
             folder::list_folder_markdown_files,
             commands::open_external,
+            updates::check_for_updates,
             commands::get_startup_file,
             commands::start_drag,
             commands::minimize_window,

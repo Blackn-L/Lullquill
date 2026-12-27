@@ -1,5 +1,6 @@
-import { useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { ArrowUpRight, Star } from 'lucide-react';
+import { version as appVersion } from '../../package.json';
 import { desktop } from '@/bridge';
 import { BrandMark } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PLATFORM, formatShortcut } from '@/lib/platform';
 import { formatRecoveryPreview } from '@/lib/recovery-preview';
+import type { UpdateReminder } from '@/lib/updates';
 import { isDocumentLink, isExternalOpenableUrl, normalizeImageSrc, normalizeLinkHref } from '@/lib/url';
 import type { ModalApi, ModalHost } from './modal';
 import { SHORTCUT_GROUPS } from './menus';
@@ -562,7 +564,7 @@ function AboutDialog({ api }: { api: ModalApi }) {
               <BrandMark size={64} idPrefix="lq-about" />
             </div>
             <div className="about-name">
-              Lullquill <span className="about-version">v0.1.6</span>
+              Lullquill <span className="about-version">v{appVersion}</span>
             </div>
             <p className="about-tagline">一款用 Rust 打造的轻量、所见即所得 Markdown 编辑器。</p>
             <p className="about-sub">
@@ -616,6 +618,99 @@ function AboutDialog({ api }: { api: ModalApi }) {
 
 export function openAboutDialog(host: ModalHost): void {
   host.present(api => <AboutDialog api={api} />);
+}
+
+type UpdateStatus = 'checking' | 'failed' | 'current' | { version: string };
+
+function UpdateDialog({ api, updates }: { api: ModalApi; updates: UpdateReminder }) {
+  const [automatic, setAutomatic] = useState(updates.automatic);
+  const [status, setStatus] = useState<UpdateStatus>('checking');
+  const [openFailed, setOpenFailed] = useState(false);
+  const title = useRef<HTMLHeadingElement>(null);
+  const version = typeof status === 'object' ? status.version : null;
+
+  useEffect(() => {
+    if (status !== 'checking') return;
+    let closed = false;
+    void updates.check().then(
+      latest => { if (!closed) setStatus(latest ? { version: latest } : 'current'); },
+      () => { if (!closed) setStatus('failed'); },
+    );
+    return () => { closed = true; };
+  }, [status, updates]);
+
+  function openRelease() {
+    const path = version ? `tag/v${version}` : 'latest';
+    setOpenFailed(false);
+    void desktop.openExternal(`${ABOUT_REPOSITORY_URL}/releases/${path}`).catch(() => setOpenFailed(true));
+  }
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open) api.dismiss(); }}>
+      <DialogContent
+        className="modal-card modal--updates"
+        style={modalStyle(410)}
+        onCloseAutoFocus={api.handleCloseAutoFocus}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          title.current?.focus({ preventScroll: true });
+        }}
+      >
+        <DialogHeader>
+          <BrandMark size={42} idPrefix="lq-updates" />
+          <div>
+            <DialogTitle ref={title} tabIndex={-1} aria-live="polite">
+              {status === 'checking' && '正在检查更新…'}
+              {status === 'failed' && '暂时无法检查更新'}
+              {status === 'current' && '当前无需更新'}
+              {version && `发现新版本 v${version}`}
+            </DialogTitle>
+            <DialogDescription>Lullquill 当前版本 v{appVersion}</DialogDescription>
+          </div>
+        </DialogHeader>
+        <div className="modal-body">
+          {status === 'failed' && <p>请检查网络连接，或直接查看 GitHub 发布页。</p>}
+          <label className="updates-auto">
+            <input type="checkbox" checked={automatic} onChange={event => {
+              setAutomatic(event.target.checked);
+              updates.setAutomatic(event.target.checked);
+            }} />
+            每天自动检查更新
+          </label>
+          {openFailed && <p role="alert">无法打开系统浏览器，请稍后重试。</p>}
+        </div>
+        <DialogFooter>
+          {version && automatic && (
+            <Button type="button" variant="ghost" onClick={() => {
+              updates.skip(updates.skipped === version ? null : version);
+              api.close();
+            }}>
+              {updates.skipped === version ? '恢复此版本提醒' : '跳过此版本'}
+            </Button>
+          )}
+          {(version || status === 'failed') && (
+            <Button type="button" variant={version ? 'default' : 'outline'} onClick={openRelease}>
+              {version ? '前往下载' : '查看发布页'}
+              <ArrowUpRight size={15} aria-hidden="true" />
+            </Button>
+          )}
+          {status === 'failed' && (
+            <Button type="button" onClick={() => {
+              setOpenFailed(false);
+              setStatus('checking');
+            }}>重试</Button>
+          )}
+          {(status === 'checking' || status === 'current') && (
+            <Button type="button" variant="outline" onClick={() => api.close()}>关闭</Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function openUpdateDialog(host: ModalHost, updates: UpdateReminder): void {
+  host.present(api => <UpdateDialog api={api} updates={updates} />);
 }
 
 /* -------------------------------------------------------------------------- */

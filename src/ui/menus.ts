@@ -127,6 +127,7 @@ export const MENUS: MenuDef[] = [
     label: '帮助',
     items: [
       { kind: 'item', id: 'help.shortcuts', label: '快捷键速查', icon: 'shortcuts' },
+      { kind: 'item', id: 'help.updates', label: '检查更新…', icon: 'updates' },
       { kind: 'item', id: 'help.about', label: '关于 Lullquill', icon: 'about' },
     ],
   },

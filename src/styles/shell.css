@@ -99,6 +99,21 @@
   outline-offset: -1px;
 }
 
+.menubar__button[data-update-available] {
+  position: relative;
+}
+
+.menubar__button[data-update-available]::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--lq-accent);
+}
+
 .titlebar__doc {
   position: relative;
   display: none;

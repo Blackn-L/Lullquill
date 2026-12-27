@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
-  check, eq, insert, isWindows, markdown, menuItem, openMenu, page, press, resetClean, section,
-  shots, sleep, state,
+  check, createNativeDesktop, eq, insert, isWindows, markdown, menuItem, openMenu, page, press, resetClean, section,
+  shots, sleep, state, url,
 } from './harness.ts';
 
 // Windows draws its own titlebar buttons. The other shells use the app's quit shortcut.
@@ -65,6 +65,7 @@ await section('menus-and-dialogs', async () => {
   await press('ArrowDown');
   await sleep(100);
   eq(await page.evaluate(() => document.activeElement?.getAttribute('data-menu-item')), 'help.shortcuts', 'ArrowDown on menubar opens menu with first item focused');
+  eq(await menuItem('help.updates').count(), 0, 'browser preview has no desktop update command');
   await press('ArrowDown');
   eq(await page.evaluate(() => document.activeElement?.getAttribute('data-menu-item')), 'help.about', 'ArrowDown moves to second Help item');
   await press('ArrowUp');
@@ -149,6 +150,66 @@ await section('menus-and-dialogs', async () => {
   await page.screenshot({ path: path.join(shots, '25-toast-browser-fallback-1180.png') });
   await sleep(2500);
   eq(await page.locator('.toast').count(), 0, 'toast auto-dismisses');
+});
+
+await section('desktop-update-reminder', async () => {
+  const mock = await createNativeDesktop();
+  const p = mock.page;
+  const help = p.locator('#menubar-button-help');
+  const dialog = p.locator('.modal--updates');
+  const automatic = dialog.getByRole('checkbox', { name: '每天自动检查更新' });
+  const open = async () => {
+    await help.click();
+    await p.locator('[data-menu-item="help.updates"]').click();
+    await dialog.waitFor();
+  };
+  try {
+    p.setDefaultTimeout(8000);
+    mock.availableUpdate = '0.1.10';
+    await p.goto(url);
+    await mock.waitReady();
+    await p.locator('.tiptap').focus();
+    await p.keyboard.insertText('继续写作');
+    const draft = await mock.markdown();
+    await p.locator('#menubar-button-help[data-update-available]').waitFor();
+    check(await p.locator('.tiptap:focus').count() && !await dialog.count(),
+      'a background update marks Help without taking focus');
+    eq(await mock.markdown(), draft, 'background check preserves the dirty draft');
+    eq(await help.getAttribute('title'), 'Lullquill v0.1.10 可用', 'the indicator names the release');
+    await open();
+    await dialog.getByText('发现新版本 v0.1.10').waitFor();
+    eq(await automatic.isChecked(), true, 'automatic checks are on by default');
+    await dialog.getByText('前往下载').click();
+    const opened = mock.calls.find(call => call.cmd === 'open_external');
+    eq(opened?.args.url, 'https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.10',
+      'download opens only the matching official release in the system browser');
+    await dialog.getByText('跳过此版本').click();
+    await dialog.waitFor({ state: 'hidden' });
+    eq(await help.getAttribute('data-update-available'), null, 'skipping clears the reminder');
+    await open();
+    await dialog.getByText('恢复此版本提醒').waitFor();
+    check(await dialog.getByText('前往下载').isVisible(), 'manual checks still offer a skipped version');
+    await automatic.uncheck();
+    await p.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    eq(await mock.markdown(), draft, 'closing update options leaves the editor intact');
+    mock.beforeInvoke = (...[cmd]) => {
+      if (cmd === 'check_for_updates') throw new Error('offline');
+    };
+    await open();
+    await dialog.getByText('暂时无法检查更新').waitFor();
+    check(!await automatic.isChecked(), 'manual offline checks work with reminders turned off');
+    mock.beforeInvoke = null;
+    mock.availableUpdate = null;
+    await dialog.getByText('重试').click();
+    await dialog.getByText('当前无需更新').waitFor();
+    eq(await help.getAttribute('data-update-available'), null, 'retry clears stale results');
+    await p.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    check(await help.evaluate(el => el === document.activeElement), 'Escape returns focus to Help');
+  } finally {
+    await mock.close();
+  }
 });
 
 await section('dirty-and-confirm', async () => {

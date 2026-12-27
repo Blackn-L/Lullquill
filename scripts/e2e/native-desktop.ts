@@ -16,6 +16,7 @@ interface VersionEntry {
 
 export interface CommandArgs {
   get_startup_file: EmptyArgs;
+  check_for_updates: EmptyArgs;
   read_markdown_file: { path: string };
   read_export_image: { documentPath: string; relativePath: string };
   export_html: { name: string; documentPath: string | null; html: string };
@@ -104,6 +105,7 @@ export class NativeDesktop {
   nextSave: string | null = null;
   cardExportResult = true;
   startupFile: string | null = null;
+  availableUpdate: string | null = null;
   forceCloseCount = 0;
   forceCloseError: string | Error | null = null;
   beforeInvoke: ((...args: [...NativeRequest, mock: NativeDesktop]) => void | Promise<void>) | null = null;
@@ -203,6 +205,8 @@ export class NativeDesktop {
     switch (cmd) {
       case 'get_startup_file':
         return this.startupFile;
+      case 'check_for_updates':
+        return this.availableUpdate;
       case 'read_markdown_file': {
         const content = this.files.get(args.path);
         if (content === undefined) throw `无法读取文件“${args.path}”：文件不存在。`;
