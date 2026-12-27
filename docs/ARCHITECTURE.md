@@ -125,7 +125,8 @@ flowchart TB
 | `src/styles/tokens.css` | 三层主题：原始色板 + 每套主题完整语义令牌 |
 | `src/index.css` | Tailwind 4 与 shadcn 入口、层顺序、`@theme inline` 映射 |
 | `src/styles/{base,shell,editor,overlays,highlight}.css` | 基础、桌面壳层、编辑器排版、浮层与扩展高亮，仅消费语义令牌 |
-| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 插件和 `CloseState`，注册 32 个命令及窗口事件处理程序 |
+| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 和 updater 插件、`UpdateState` 与 `CloseState`，注册 36 个命令及窗口事件处理程序 |
+| `src/lib/updates.ts` / `src-tauri/src/updates.rs` | 桌面更新检查。前端将偏好、跳过的版本、最近检查时间与结果保存在 `lullquill.updates`，工作区恢复后按 24 小时间隔调度。手动检查可随时发起，与后台检查共享进行中的请求 |
 | `src-tauri/src/commands.rs` | 21 个命令，文件、分析、恢复和资源操作通过 `run_blocking` 调度 |
 | `src-tauri/src/printing.rs` / `printing/` | 系统保存面板、打印接口、PDF 临时文件校验及输出文件的原子写入 |
 | `src-tauri/src/card_export.rs` | 校验图文导出的图片，单张复用保存面板，批量在用户所选目录下创建独立子目录 |
@@ -149,7 +150,7 @@ flowchart TB
 
 ### 4.1 应用初始化
 
-`main.rs` 注册 `tauri_plugin_dialog::init()`、`CloseState::new()`、`commands`、`folder`、`printing`、`card_export`、`versions` 与 `assets` 子模块中的命令和 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
+`main.rs` 注册 `tauri_plugin_dialog::init()`、`tauri_plugin_updater`、`UpdateState`、`CloseState::new()`、`commands`、`folder`、`printing`、`card_export`、`versions`、`updates` 与 `assets` 子模块中的命令和 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
 
 ### 4.2 命令契约
 
@@ -167,6 +168,10 @@ flowchart TB
 | `print_document` | `{ name, documentPath, options } → boolean` | name 为空值时调用系统打印，否则保存 PDF。options 提供毫米宽高、边距和页码开关，取消选择目标返回 false |
 | `list_folder_markdown_files` | `{ documentPath } → { directory, directoryName, files:[{path,name}] }` | `folder.rs`：相对路径按当前工作目录词法绝对化并折叠 `.`/`..`；取父目录单层 `read_dir`，仅保留扩展名为 `md/markdown/mdown/mkd/txt`（ASCII 忽略大小写）且 `file_type`/元数据均为普通文件的条目，符号链接、junction 等非普通项及单个读取失败条目跳过；按 Unicode 小写后原名升序；只读、不递归、不读取文件内容；输入为目录、空/NUL、根路径无父级或父目录不可读时返回中文错误 |
 | `open_external` | `{ url } → null` | `url_policy::validate_external_url` 后 `open::that_detached`；Windows 启用 `shellexecute-on-windows` 直接 `ShellExecuteExW`，不拼 shell |
+| `check_for_updates` | `() → string \| null` | 只向本仓库的 GitHub Releases 最新版入口发 HEAD 请求，10 秒超时，禁用重定向跟随。严格校验响应中的仓库和 `vX.Y.Z` 标签，按 SemVer 与 Cargo 版本比较。发现更高版本返回 `X.Y.Z`，当前无需更新返回 `null`，网络或解析失败返回错误 |
+| `download_update` | `{ version, requestId, progress } → null` | Rust 读取 GitHub 最新正式版的 `latest.json`，只接受高于当前版本且符合指定版本、平台和安装方式的包。通过 Channel 报告进度。文件名和版本须受签名保护，验签后用临时文件保留到本次会话结束 |
+| `cancel_update` | `{ requestId } → null` | 仅取消匹配的下载任务，释放连接和缓存 |
+| `install_update` | `{ version } → null` | 通过关窗保存检查后调用。重新验证临时文件，按安装类型更新并重启。Windows 便携版只替换程序，其他版本使用 Tauri 平台安装器 |
 | `get_startup_file` | `() → string \| null` | 取 `argv[1..]` 第一个非选项候选，不在 Rust 校验存在性 |
 | `start_drag` / `minimize_window` / `toggle_maximize_window` | 窗口操作 | 自绘标题栏拖动、最小化、最大化/还原并返回切换结果 |
 | `force_close` | 窗口 + AppHandle + CloseState | 置强制标志后关闭；`close()` 失败退回 `destroy()` 再退回 `app.exit(0)`，避免关闭死循环 |
@@ -189,7 +194,8 @@ flowchart TB
 
 - Rust `CloseState { force_close_requested: AtomicBool }` 初始为 false，`CloseRequested` 时 `should_intercept_close()` 为真则 `api.prevent_close()` 并 emit `app-close-requested`。
 - `CloseController.request()` 合并并发的关闭请求，先结算已打开的对话框和保存操作，再按标签确认保存、放弃或取消。恢复用户原来的活动标签后，逐一核对未保存标记、编辑修订号和待完成的保存。全部通过后短暂冻结输入并请求原生关闭。原生调用失败时恢复交互与焦点。
-- `force_close` 将标志置 true 并再次关闭窗口，新 `CloseRequested` 放行直接退出。标志无需复位，因为置位意味着本次应用生命周期结束。
+- 应用内更新复用 `CloseController.request(version)` 的保存检查。取消、保存失败或编辑修订变化都会终止更新。通过后冻结输入，改由 `install_update` 安装，失败则恢复编辑。
+- 普通退出时 `force_close` 将标志置 true 并再次关闭窗口，新 `CloseRequested` 放行直接退出。标志无需复位，因为置位意味着本次应用生命周期结束。
 - `WindowEvent::Resized` 后读取 `is_maximized()` 并 emit `window-maximized`，前端更新按钮图标、标签与 `data-state`。emit 失败只记录 stderr。
 - 标题栏/菜单退出走同一前端确认流程；浏览器预览下 `isTauri` 为假，不监听原生事件，只提示预览限制。
 
@@ -243,6 +249,8 @@ flowchart TB
 - `writing-stats.ts` 在选区存在时只统计选中内容。点击状态栏的字数按钮后加载报告，按标题分段并用每分钟 300 字估算阅读时间。
 - Rust `extract_source_headings` 是 TS 版本的围栏感知移植：识别最多 3 空格缩进的 ATX 标题，裁剪可选关闭 `#` 与首尾空白，记录 0 起始行号与行首 UTF-16 码元偏移。
 - WYSIWYG 大纲始终来自 ProseMirror `doc.descendants` 的 `heading` 节点（`pos` 为该节点前的文档位置），因为点击定位需要编辑器坐标。
+- `outline-sort.ts` 处理鼠标命中和键盘排序，`outline-move.ts` 计算同级章节范围。提交前复核当前文档、编辑模式和大纲。富文本交换两个相邻的节点片段，源码用一次原生编辑交换文本范围，重新扫描标题以确认章节结构有效。
+- 中文排版从“格式”菜单按需加载，`createChineseFormatPlan` 在原始正文上计算变更，预览和应用共用同一份结果。富文本按文本节点批量替换并映射选区，源码按 UTF-16 偏移编辑，沿用原生撤销。
 
 ## 6. 前端状态、修订号与保存
 
@@ -312,6 +320,7 @@ flowchart TB
 
 - `outputDocument` 在第一次异步操作之前捕获路径、标题和编辑内容。富文本直接序列化 ProseMirror 片段，源码先用编辑器 schema 解析。复制优先使用选区，打印、PDF 和 HTML 导出使用全文。操作期间的编辑与切换标签由正常工作区流程处理。
 - 图文导出按需加载，入口默认显示，开关保存在 `localStorage`。有选区时默认预览选区，可切回全文。图文快照复用导出图片读取规则和 Mermaid PNG，公式取 LaTeX 文本，表格按行提取。预览与保存共用 `CardBook.draw` 逐页绘制 Canvas。
+- 图文模板与纸色独立。分页覆盖以原始 `content.blocks` 下标为键，封面提取和版式重排沿用同一组下标，切换内容范围时清除。交互层按段首锚点定位，缩略图只在接近可见范围时缩放绘制。导出图片只包含画布内容。
 - 桌面端通过 `export_card_images` 保存。批量导出先将编号图片写入所选目录下的临时子目录，再整体改名，遇到重名时另取目录名。浏览器直接下载单张图片，多张时动态加载 `fflate` 打包为 ZIP。
 - 快照在独立 DOM 中保留原始图片路径。同一张相对路径图片按文档目录读取一次。对无法嵌入的图片使用替代文字。`safeArticle` 按标签和属性白名单重建快照。离线 HTML 内嵌样式和 CSP，剪贴板在用户手势中提交 HTML 与纯文本两种格式。
 - `prepareOutput` 在清洗后的副本上生成标题 ID、目录、脚注链接、MathML 与 Mermaid 位图。WebKit 导出 PDF 时根据纸张和字体测量普通长表格，按完整行分组并重复表头。含合并单元格的表格由打印引擎分页。

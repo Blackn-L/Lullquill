@@ -235,6 +235,64 @@
   justify-content: flex-end;
 }
 
+.modal--updates .modal-header {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.modal--updates .modal-header > svg {
+  flex-shrink: 0;
+}
+
+.modal--updates .modal-title:focus {
+  outline: none;
+}
+
+.modal--updates .modal-text {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.modal--updates .modal-body {
+  display: grid;
+  gap: 10px;
+  padding-block: 18px;
+}
+
+.updates-auto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.updates-auto input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--lq-accent);
+}
+
+.modal--updates [role='alert'] {
+  color: var(--lq-danger);
+}
+
+.updates-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  accent-color: var(--lq-accent);
+}
+
 /* Forms — visual styling lives in the shadcn Input / Label / Button
    components; these rules only own field rhythm and helper copy. ----------- */
 

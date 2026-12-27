@@ -99,6 +99,21 @@
   outline-offset: -1px;
 }
 
+.menubar__button[data-update-available] {
+  position: relative;
+}
+
+.menubar__button[data-update-available]::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--lq-accent);
+}
+
 .titlebar__doc {
   position: relative;
   display: none;
@@ -332,6 +347,7 @@
 }
 
 .outline__item {
+  position: relative;
   margin: 0;
   padding: 0;
 }
@@ -354,6 +370,8 @@
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
+  user-select: none;
+  -webkit-user-select: none;
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
@@ -371,6 +389,33 @@
   color: var(--lq-text);
   font-weight: 600;
 }
+
+.outline__link[aria-keyshortcuts] {
+  cursor: grab;
+}
+
+.outline__list.is-sorting .outline__link {
+  cursor: grabbing;
+  background: transparent;
+}
+
+.outline__list.is-sorting .is-moving {
+  opacity: .5;
+}
+
+.outline__item[data-drop]::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset-inline: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--lq-accent);
+  pointer-events: none;
+}
+
+.outline__item[data-drop="before"]::after { top: -1px; }
+.outline__item[data-drop="after"]::after { bottom: -1px; }
 
 .outline__empty {
   margin: 6px 20px;

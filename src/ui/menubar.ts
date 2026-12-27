@@ -6,6 +6,7 @@ export interface MenuItemState {
   disabled: boolean;
   hidden?: boolean;
   checked?: boolean;
+  detail?: string;
 }
 
 export interface MenuBarOptions {
@@ -155,6 +156,9 @@ export class MenuBar {
         `<span class="menu-item__shortcut">${shortcut ? `<kbd>${shortcut}</kbd>` : ''}</span>`,
         `<span class="menu-item__check">${checked ? icon('check', 14) : ''}</span>`,
       ].join('');
+      if (state.detail) {
+        element.querySelector('.menu-item__shortcut')!.textContent = state.detail;
+      }
       element.addEventListener('click', () => {
         if (element.disabled || !item.id) {
           return;

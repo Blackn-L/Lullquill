@@ -16,6 +16,7 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 | `Lullquill_<版本>_macos-x64.dmg` | macOS Intel 安装镜像（ad-hoc 签名、未公证）。 |
 | `Lullquill_<版本>_linux-x86_64.deb` | Debian / Ubuntu x86_64 安装包。 |
 | `Lullquill_<版本>_linux-x86_64.AppImage` | Linux x86_64 便携可执行文件（已设置可执行位）。 |
+| `latest.json`、`*.app.tar.gz` | 应用内更新使用的清单和 macOS 更新包。首次手动安装 macOS 时请选择 DMG。 |
 | `SHA256SUMS.txt` | 以上全部分发文件的 SHA-256 校验值。 |
 
 **系统要求**：Windows 10/11 x64 + WebView2；macOS 10.15+（Apple Silicon 或 Intel，打印和 PDF 导出需要 macOS 11+）；Ubuntu 22.04 或兼容的 GTK3/WebKitGTK 4.1 发行版。macOS 与 Linux 的首次实机体验仍建议在对应设备上验收。
@@ -23,9 +24,25 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 **未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.5_x64-setup.exe
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.5_windows-x64-portable.zip
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.6_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.6_windows-x64-portable.zip
 ```
+
+### 更新提醒
+
+从 **v0.1.6** 起，桌面应用会在工作区和草稿恢复完成后检查 GitHub 上的最新正式版。自动检查默认开启，每 24 小时最多一次。发现新版时，“帮助”旁会出现小圆点，编辑器仍可继续输入。
+
+从 v0.1.5 或更早版本升级，请先手动安装 v0.1.6。之后可以在应用内更新。
+
+1. 打开 **帮助 → 检查更新…**，选择 **下载更新**。下载来自 GitHub，可随时取消。应用会验证更新包的签名和版本。
+2. 选择 **更新并重启**，按提示处理未保存的文稿。取消保存或保存失败时，更新会暂停。选择 **稍后** 可继续编辑，本次运行中重新打开检查窗口可以继续安装。
+3. Windows 安装版静默升级。便携版只替换 `Lullquill.exe`，请先关闭其他 Lullquill 窗口。macOS 请先将应用从 DMG 拖到“应用程序”。Linux AppImage 需要所在目录可写，Debian 包更新可能请求系统授权。
+
+选择 **前往下载** 可在系统浏览器打开官方发布页，手动下载安装包。
+
+- **跳过此版本** 只隐藏这一版的提醒。再次手动检查可以下载该版本或恢复提醒。
+- 取消勾选 **每天自动检查更新** 可以关闭后台检查。选择保存在本机，手动检查仍然可用。
+- 离线时后台检查会静默结束。恢复网络后，可在检查窗口中重试。
 
 ### 从源码运行
 
@@ -54,7 +71,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-本指南适用于 v0.1.5。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
+当前发布版为 v0.1.6。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
 :::
 
 将 Markdown 文件拖入桌面窗口即可打开，或在标签栏右侧的文件夹中搜索文件名。在“文件”菜单中可以打印、导出 PDF 或离线 HTML，也可以用[导出图文](/guide/files#导出图文)将全文或选区保存为图片。“编辑 → 复制为富文本”可复制选区或全文，“视图 → 专注写作”可暂时隐藏菜单、标签、大纲和状态栏。

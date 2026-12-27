@@ -74,7 +74,12 @@ await section('image-preview', async () => {
     check(await scroller.evaluate(el => el === document.activeElement &&
       el.scrollWidth === 1800 && el.scrollHeight === 3200), 'keyboard opens a focused original-size viewport');
     await press('ArrowRight');
-    await page.waitForFunction(() => (document.activeElement?.scrollLeft ?? 0) > 0);
+    // Let the native arrow scroll settle before setting up the wheel anchor.
+    await page.waitForFunction(async () => {
+      const left = document.activeElement?.scrollLeft;
+      await new Promise(requestAnimationFrame);
+      return left && left === document.activeElement?.scrollLeft;
+    });
     await scroller.evaluate(el => el.scrollTo(el.scrollWidth, el.scrollHeight));
     const lastPixel = await dialog.locator('canvas').evaluate(async (canvas: HTMLCanvasElement) => {
       await new Promise(requestAnimationFrame);
@@ -82,10 +87,87 @@ await section('image-preview', async () => {
       return Array.from(pixel).join(',');
     });
     eq(lastPixel, '0,0,255,255', 'scrolling reaches the blue detail at the bottom right of the original');
+    await dialog.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    const metrics = () => scroller.evaluate(el => {
+      const canvas = el.querySelector('canvas')!;
+      const rect = el.getBoundingClientRect();
+      return {
+        x: rect.left, y: rect.top, left: el.scrollLeft, top: el.scrollTop,
+        width: el.scrollWidth, height: el.scrollHeight,
+        viewWidth: el.clientWidth, viewHeight: el.clientHeight,
+        canvasWidth: canvas.width, canvasHeight: canvas.height,
+      };
+    });
+    await scroller.evaluate(el => el.scrollTo(300, 500));
+    const origin = await metrics();
+    const x = origin.x + 120;
+    const y = origin.y + 90;
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -120);
+    await page.waitForFunction(() => document.querySelector('.image-preview__viewport')!.scrollWidth > 1800);
+    const zoomed = await metrics();
+    check(Math.abs((zoomed.left + 120) * 1800 / zoomed.width - 420) < 1 &&
+      Math.abs((zoomed.top + 90) * 3200 / zoomed.height - 590) < 1,
+      'wheel zoom preserves the source pixel under the pointer', JSON.stringify({ origin, zoomed }));
+    check(zoomed.canvasWidth === zoomed.viewWidth && zoomed.canvasHeight === zoomed.viewHeight,
+      'zoom allocates only the visible canvas');
+    await page.mouse.down();
+    await page.mouse.move(x - 60, y - 40);
+    await page.mouse.up();
+    await page.mouse.move(x, y);
+    const panned = await metrics();
+    check(panned.left === zoomed.left + 60 && panned.top === zoomed.top + 40,
+      'drag pans both axes and release stops panning', JSON.stringify({ zoomed, panned }));
+    check(await scroller.evaluate(el => {
+      const width = el.scrollWidth;
+      return [{ isComposing: true }, { keyCode: 229 }].every(ime =>
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, ...ime })) &&
+        el.scrollWidth === width);
+    }), 'IME key events leave preview zoom and keyboard handling alone');
+    await press('0');
+    eq((await metrics()).width, 1800, '0 restores original size');
+    await press('=');
+    check((await metrics()).width > 1800, 'keyboard zooms in');
+    await press('-');
+    eq((await metrics()).width, 1800, 'keyboard zooms out');
+    await press('f');
+    const fitted = await metrics();
+    check(fitted.width === fitted.viewWidth && fitted.height === fitted.viewHeight &&
+      fitted.canvasHeight === fitted.viewHeight && Math.abs(fitted.canvasWidth / fitted.canvasHeight - 9 / 16) < 0.01,
+      'fit shows the entire image at its original aspect ratio');
+    await page.setViewportSize({ width: 320, height: 400 });
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.image-preview__viewport')!;
+      return el.querySelector('canvas')!.height === el.clientHeight;
+    });
+    check(await dialog.evaluate(el => el.scrollWidth === el.clientWidth &&
+      el.querySelector('.image-preview__header')!.scrollWidth <= el.clientWidth),
+      'narrow preview keeps the controls within the dialog');
+    await press('Shift+Tab');
+    const fitButton = dialog.getByRole('button', { name: '适应窗口' });
+    check(await fitButton.evaluate(el => el === document.activeElement && el.matches(':focus-visible')),
+      'keyboard reaches the fit control with visible focus');
+    await dialog.getByRole('button', { name: /恢复 100%/ }).click();
+    eq((await metrics()).height, 3200, 'percentage button returns to 100%');
+    await fitButton.click();
+    const narrow = await metrics();
+    check(narrow.canvasHeight === narrow.viewHeight && narrow.canvasHeight < fitted.canvasHeight,
+      'fit control uses the resized viewport');
     await press('Escape');
     await dialog.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 620, height: 480 });
     check(await photo.evaluate(el => el.matches('.ProseMirror-selectednode') && document.activeElement === el.closest('.tiptap')),
       'Escape restores the editor focus and image selection');
+    await images.nth(1).dblclick();
+    await scroller.waitFor();
+    const small = await metrics();
+    check(small.canvasWidth === 40 && small.canvasHeight === 20, 'a new preview starts at 100% even for a small image');
+    await dialog.getByRole('button', { name: '放大' }).click();
+    eq((await metrics()).canvasWidth, 50, 'zoom controls work on an image smaller than the viewport');
+    await dialog.getByRole('button', { name: '缩小' }).click();
+    eq((await metrics()).canvasWidth, 40, 'zooming out restores the small image');
+    await press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
     const normal = await layout();
     await press('ControlOrMeta+Shift+f');
     const focus = await layout();

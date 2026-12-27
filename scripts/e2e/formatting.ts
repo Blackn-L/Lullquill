@@ -4,6 +4,90 @@ import {
   pasteText, press, resetClean, section, shots, sleep,
 } from './harness.ts';
 
+await section('paste-plain', async () => {
+  await resetClean();
+  const literal = '**文字**\t<em>原样</em>\n# 保留标题符号\n[TOC]\n$y$\n    四个空格\nhttps://example.org';
+  await page.locator('.tiptap').focus();
+  const shortcut = (text: string, offset?: number) => page.evaluate(({ text, offset }) => {
+    const { editor } = window.__lqTest;
+    const target = editor.view.dom;
+    if (offset !== undefined) {
+      // Move the DOM caret and paste in the same task, before selectionchange.
+      editor.commands.setTextSelection(1);
+      window.getSelection()!.collapse(target.querySelector('p')!.firstChild!, offset);
+    }
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    clipboardData.setData('text/html', '<h1>带格式</h1>');
+    target.dispatchEvent(new KeyboardEvent('keydown', {
+      code: 'KeyV', key: 'V', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, { text, offset });
+  await shortcut(literal);
+  eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal,
+    'plain shortcut bypasses HTML, Markdown and TSV');
+  eq(await page.locator('.tiptap :is(strong, em, table, h1)').count(), 0, 'paste has no formatting marks');
+  await press(editKeys.undo);
+  eq((await markdown()).trim(), '', 'one undo removes plain paste');
+  await page.evaluate(text => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => text } });
+  }, literal);
+  try {
+    await openMenu('编辑');
+    await menuItem('edit.pastePlain').click();
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal,
+      'menu inserts the literal clipboard text');
+    await press('ControlOrMeta+/');
+    const source = page.locator('#source-editor');
+    await source.waitFor();
+    await press('ControlOrMeta+/');
+    await page.locator('.tiptap').waitFor();
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal,
+      'plain paste survives switching to source and back');
+    eq(await page.locator('.tiptap :is(h1, pre, [data-toc], [data-math], a)').count(), 0,
+      'literal markers, indentation and URLs stay plain after the round trip');
+    await page.evaluate(() => {
+      const { editor } = window.__lqTest;
+      editor.commands.setTextSelection(1);
+      navigator.clipboard.readText = async () => {
+        // The DOM caret can move before selectionchange reaches ProseMirror.
+        window.getSelection()!.collapse(editor.view.dom.querySelector('p')!.firstChild!, 2);
+        return '迟到的剪贴板';
+      };
+    });
+    await openMenu('编辑');
+    await menuItem('edit.pastePlain').click();
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal,
+      'moving the caret while awaiting the clipboard prevents stale insertion');
+    await page.evaluate(() => {
+      const { editor } = window.__lqTest;
+      navigator.clipboard.readText = async () => {
+        editor.commands.insertContentAt(editor.state.doc.content.size - 1, '新', { updateSelection: false });
+        return '迟到的剪贴板';
+      };
+    });
+    await openMenu('编辑');
+    await menuItem('edit.pastePlain').click();
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal + '新',
+      'a document change away from the caret cancels pending paste');
+    await shortcut('追加', 2);
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })),
+      literal.slice(0, 2) + '追加' + literal.slice(2) + '新', 'plain paste follows a caret moved just before the shortcut');
+    await page.evaluate(text => { navigator.clipboard.readText = async () => text; }, literal);
+    await press('ControlOrMeta+/');
+    await source.fill('前后');
+    await source.evaluate(() => window.__lqTest.source.setSelectionRange(1, 1));
+    await openMenu('编辑');
+    await menuItem('edit.pastePlain').click();
+    eq(await source.inputValue(), '前' + literal + '后', 'plain paste inserts at the source caret');
+    await press(editKeys.undo);
+    eq(await source.inputValue(), '前后', 'source paste supports native undo');
+  } finally {
+    await page.evaluate(() => Reflect.deleteProperty(navigator, 'clipboard'));
+  }
+});
+
 await section('links-and-images', async () => {
   await resetClean();
   await page.locator('.tiptap').click();
@@ -243,8 +327,9 @@ await section('formatting-and-table-tools', async () => {
   const fDisabled = await page.locator('.menu-panel .menu-item:disabled').count();
   const fEnabled = await page.locator('.menu-panel .menu-item:not(:disabled)').count();
   check(
-    fDisabled > 0 && fEnabled === 1 && (await menuItem('format.assets').isEnabled()),
-    'format menu in source mode disables rich-only items but keeps 图片资源… enabled',
+    fDisabled > 0 && fEnabled === 2 && (await menuItem('format.assets').isEnabled()) &&
+      (await menuItem('format.chinese').isEnabled()),
+    'source mode supports image management and Chinese typography in the format menu',
     `${fDisabled}/${fEnabled}`,
   );
   await press('Escape');
@@ -252,9 +337,9 @@ await section('formatting-and-table-tools', async () => {
   const disabledFileCommands = await page.locator('.menu-panel .menu-item:disabled')
     .evaluateAll(items => items.map(item => item.getAttribute('data-menu-item')));
   check(
-    disabledFileCommands.includes('file.versions') &&
-      disabledFileCommands.every(id => id === 'file.versions' || id === 'file.reopenClosed'),
-    'only history-dependent file commands can be disabled for an untitled source tab', JSON.stringify(disabledFileCommands),
+    disabledFileCommands.includes('file.versions') && disabledFileCommands.includes('file.exportQuote') &&
+      disabledFileCommands.every(id => id === 'file.versions' || id === 'file.reopenClosed' || id === 'file.exportQuote'),
+    'untitled source without a selection disables version history and quote cards', JSON.stringify(disabledFileCommands),
   );
   await press('Escape');
   await press('ControlOrMeta+/');

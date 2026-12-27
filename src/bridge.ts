@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 
@@ -134,6 +134,23 @@ export const desktop = {
   async getStartupFile(): Promise<string | null> {
     const value = await invoke<string | null>('get_startup_file');
     return typeof value === 'string' && value.trim() ? value : null;
+  },
+
+  /** A newer stable version without the "v" prefix, or null when up to date. */
+  async checkForUpdates(): Promise<string | null> {
+    return invoke<string | null>('check_for_updates');
+  },
+
+  downloadUpdate(version: string, requestId: number, onProgress: (percent: number) => void): Promise<void> {
+    return invoke('download_update', { version, requestId, progress: new Channel<number>(onProgress) });
+  },
+
+  cancelUpdate(requestId: number): Promise<void> {
+    return invoke('cancel_update', { requestId });
+  },
+
+  installUpdate(version: string): Promise<void> {
+    return invoke('install_update', { version });
   },
 
   async readMarkdownFile(path: string): Promise<MarkdownFile> {

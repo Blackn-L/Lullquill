@@ -7,8 +7,9 @@ import {
 } from './bridge';
 import { EditorSession, type DocumentState } from './editor/editor-session';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
-import { insertMarkdownFromClipboard } from './editor/paste';
-import { replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
+import { moveOutlineSection, outlineMoveTarget, sourceHeadingCaret } from './editor/outline-move';
+import { insertMarkdownFromClipboard, insertPlainText, readPlainPaste } from './editor/paste';
+import { insertTextareaTextUndoable, replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { outputDocument, type OutputCommand } from './export/output';
 import { ImageAssetController } from './images/image-asset-controller';
 import {
@@ -22,7 +23,6 @@ import { FileSessionController } from './lib/file-session-controller';
 import { LinkNavigation } from './lib/link-navigation';
 import { SaveController } from './lib/save-controller';
 import {
-  extractSourceHeadings,
   normalizeMarkdown,
   type OutlineHeading,
   type SourceHeading,
@@ -47,6 +47,7 @@ import {
 import { PLATFORM, formatShortcut } from './lib/platform';
 import { installTabWheelScroll } from './lib/tab-wheel';
 import { WELCOME_MARKDOWN } from './lib/welcome';
+import { UpdateReminder } from './lib/updates';
 import { WorkspaceController } from './lib/workspace-controller';
 import { isPristineWelcomeTab } from './lib/welcome-tab';
 import {
@@ -69,9 +70,12 @@ import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar, type MenuItemState } from './ui/menubar';
 import { ModalHost, preloadModalRuntime } from './ui/modal';
 import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition, trackReadingPosition } from './ui/mode-view';
+import { OutlineActions } from './ui/outline-actions';
+import { installOutlineSort, type OutlineSortSession } from './ui/outline-sort';
 import { measureSourceHeadings } from './ui/source-layout';
 import { TableTools } from './ui/table-tools';
 import { mountToaster, notify, type NoticeKind } from './ui/toaster';
+import { TypewriterMode } from './ui/typewriter';
 
 type EditorMode = TabEditorMode;
 type ToastKind = NoticeKind;
@@ -151,7 +155,10 @@ function needsEditorAnalysis(source: string): boolean {
 export class LullquillApp {
   private readonly modalHost: ModalHost;
   private readonly menuBar: MenuBar;
+  private readonly updates?: UpdateReminder;
   private readonly focusMode: FocusMode;
+  private readonly typewriter: TypewriterMode;
+  private readonly outlineActions: OutlineActions;
   private outputBusy = false;
   private showCardExport = true;
 
@@ -226,6 +233,7 @@ export class LullquillApp {
   private sourceLayout?: { headings: SourceHeading[]; width: number; height: number; theme?: string; tops: number[] };
   private sourceTabExit = false;
   private renderedHeadings: readonly OutlineHeading[] | null = null;
+  private renderedOutlineTab: string | null = null;
   private activeOutlineIndex = -1;
   private cursorHeadingIndex = -1;
   private outlineLockUntil = 0;
@@ -410,7 +418,7 @@ export class LullquillApp {
         this.session.restoreSourceView(tab, view);
         this.updateOutlineActiveByCaret();
       },
-      forceClose: () => this.forceCloseApp(),
+      forceClose: version => this.forceCloseApp(version),
     });
 
     // Find/replace reads the live editor, mode and source textarea through
@@ -456,6 +464,19 @@ export class LullquillApp {
         void this.handleMenuAction(id);
       },
     });
+    if (desktop.isTauri) {
+      const help = this.must('#menubar-button-help');
+      this.updates = new UpdateReminder((version, announce) => {
+        help.toggleAttribute('data-update-available', !!version);
+        help.title = version ? `Lullquill v${version} 可用` : '';
+        help.setAttribute('aria-label', version ? `帮助，有新版本 v${version}` : '帮助');
+        if (announce && version && document.hasFocus() && !this.focusMode.active &&
+            !this.modalHost.isOpen && !this.close.active && !document.querySelector('.toast')) {
+          this.toast(`Lullquill v${version} 已发布，可在“帮助”中查看`, 'info');
+        }
+      });
+      this.disposers.push(() => this.updates?.stop());
+    }
 
     const richView = {
       editorPane: this.editorPane,
@@ -466,6 +487,24 @@ export class LullquillApp {
     this.disposers.push(() => this.tableTools.dispose());
     this.disposers.push(installImagePreview({ ...richView, modalHost: this.modalHost }));
     this.disposers.push(installMathEditing({ ...richView, modalHost: this.modalHost }));
+    this.typewriter = new TypewriterMode({
+      shell: this.shell,
+      editorPane: this.editorPane,
+      sourceEditor: this.sourceEditor,
+      getEditor: () => this.editor,
+      canInteract: () => !this.modalHost.isOpen && !this.close.active && !document.body.inert,
+    });
+    this.outlineActions = new OutlineActions({
+      list: this.outlineList,
+      nav: this.outlineNav,
+      header: this.must('.outline__header'),
+      begin: () => this.beginOutlineSort(),
+      getEditor: () => this.editor,
+      getSource: () => this.mode === 'source' ? this.sourceEditor : null,
+      getTabId: () => this.activeTabId ?? '',
+      notify: (message, kind) => this.toast(message, kind),
+    });
+    this.disposers.push(() => this.typewriter.dispose(), () => this.outlineActions.dispose());
 
     // The toaster facade is synchronous; its Sonner/React view hydrates lazily
     // after first paint. The Radix theme menu is fetched right after mount.
@@ -796,6 +835,7 @@ export class LullquillApp {
       }
     }
     await this.restoreDesktopWorkspace();
+    this.updates?.start();
   }
 
   private async restoreDesktopWorkspace(): Promise<void> {
@@ -1178,6 +1218,7 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private bindEvents(): void {
+    this.disposers.push(installOutlineSort(this.outlineList, this.outlineNav, () => this.outlineActions.beginSort()));
     this.on(window, 'keydown', this.onGlobalKeyDown, true);
     this.on(window, 'resize', () => {
       this.scheduleTableUpdate();
@@ -1258,7 +1299,14 @@ export class LullquillApp {
       event.stopPropagation();
     }, true);
     this.on(this.editorMount, 'click', event => this.onEditorClick(event));
-    this.on(this.sourceEditor, 'input', () => this.handleSourceInput());
+    this.on(this.sourceEditor, 'input', event => {
+      this.handleSourceInput();
+      if (this.state.outlineOpen && event instanceof InputEvent &&
+        (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
+        this.currentHeadings();
+        this.updateOutlineActiveByCaret();
+      }
+    });
     this.on(this.sourceEditor, 'keydown', event => this.onSourceKeyDown(event));
     this.on(this.sourceEditor, 'blur', () => { this.sourceTabExit = false; });
     this.on(this.sourceEditor, 'keyup', () => {
@@ -1493,12 +1541,13 @@ export class LullquillApp {
     if (!doc) {
       return headings;
     }
-    doc.descendants((node, pos) => {
+    doc.descendants((node, pos, parent) => {
       if (node.type.name === 'heading') {
         headings.push({
           level: Number(node.attrs.level) || 1,
           text: node.textContent.trim() || '无标题',
           pos,
+          nested: parent !== doc,
         });
         return false;
       }
@@ -1545,6 +1594,24 @@ export class LullquillApp {
   private async showWritingStats(): Promise<void> {
     const dialog = await this.loadDocumentDialog(() => import('./ui/writing-stats'));
     dialog?.openWritingStatsDialog(this.modalHost, this.editor, this.mode === 'source' ? this.sourceEditor : null);
+  }
+
+  private async showChineseFormat(): Promise<void> {
+    const editor = this.editor;
+    if (!editor) return;
+    const epoch = this.workspace.activeEpoch;
+    const mode = this.mode;
+    const source = mode === 'source' ? this.sourceEditor : null;
+    const original = source ? source.value : editor.state.doc;
+    const isCurrent = () => !this.close.active && this.workspace.activeEpoch === epoch &&
+      this.editor === editor && this.mode === mode && !editor.isDestroyed &&
+      original === (source ? source.value : editor.state.doc);
+    const dialog = await this.loadDocumentDialog(() => import('./ui/chinese-format-dialog'));
+    if (!dialog || !isCurrent()) return;
+    this.focusEditor();
+    dialog.openChineseFormatDialog(this.modalHost, {
+      editor, source, isCurrent, onFailure: message => this.toast(message, 'error'),
+    });
   }
 
   private async showVersions(): Promise<void> {
@@ -2115,7 +2182,7 @@ export class LullquillApp {
   // Native window close
   // ---------------------------------------------------------------------------
 
-  private async forceCloseApp(): Promise<boolean> {
+  private async forceCloseApp(updateVersion?: string): Promise<boolean> {
     this.menuBar.close(false);
     if (!desktop.isTauri) {
       this.toast('浏览器预览模式无法关闭窗口，请在 Lullquill 桌面应用中使用。', 'info');
@@ -2125,12 +2192,18 @@ export class LullquillApp {
     const focused = document.activeElement;
     document.body.inert = true;
     try {
-      await desktop.forceClose();
+      if (updateVersion && this.updates) {
+        this.toast('正在安装更新，完成后将自动重启…', 'info');
+        await this.updates.install(updateVersion);
+      } else {
+        await desktop.forceClose();
+      }
       return true;
     } catch (error) {
       document.body.inert = false;
       if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
-      this.toast(`无法关闭窗口：${toErrorMessage(error)}`, 'error');
+      const message = updateVersion ? '更新失败' : '无法关闭窗口';
+      this.toast(`${message}：${toErrorMessage(error)}`, 'error');
       return false;
     }
   }
@@ -2203,7 +2276,7 @@ export class LullquillApp {
     const tab = this.workspace.active;
     if (tab?.isDirty) this.scheduleAutosave(tab.id);
     this.state.stats = countTextStats(this.session.sourcePlainText(this.sourceText));
-    this.sourceHeadings = extractSourceHeadings(this.sourceText);
+    this.sourceHeadings = this.session.sourceHeadings(this.sourceText);
     this.refreshOutline();
     this.renderTitle();
     this.renderStatus();
@@ -2280,7 +2353,7 @@ export class LullquillApp {
         const result = await desktop.analyzeSource(raw);
         return {
           stats: { words: result.stats.words, chars: result.stats.chars },
-          headings: result.headings,
+          headings: this.session.sourceHeadings(raw, result.headings),
           normalized: result.normalized,
         };
       } catch (error) {
@@ -2289,7 +2362,7 @@ export class LullquillApp {
     }
     return {
       stats: countTextStats(this.session.sourcePlainText(raw)),
-      headings: extractSourceHeadings(raw),
+      headings: this.session.sourceHeadings(raw),
       normalized: normalizeMarkdown(raw),
     };
   }
@@ -2520,13 +2593,49 @@ export class LullquillApp {
 
   // Queries and link jumps must include edits still waiting for debounced analysis.
   private currentHeadings(): OutlineHeading[] {
-    if (this.mode === 'source') this.sourceHeadings = extractSourceHeadings(this.sourceText);
+    if (this.mode === 'source') this.sourceHeadings = this.session.sourceHeadings(this.sourceText);
     else this.headings = this.extractHeadings();
     this.refreshOutline();
     return this.headingList();
   }
 
-  private headingList(): Array<OutlineHeading | SourceHeading> {
+  private beginOutlineSort(): OutlineSortSession | null {
+    const editor = this.editor;
+    const mode = this.mode;
+    const epoch = this.workspace.activeEpoch;
+    const source = mode === 'source' ? this.sourceEditor : null;
+    const available = () => this.state.outlineOpen && !this.close.active && !this.modalHost.isOpen &&
+      !this.focusMode.active && this.workspace.activeEpoch === epoch && this.editor === editor && this.mode === mode;
+    if (!editor || !available() || (!source && editor.view.composing)) return null;
+    const content = source ? source.value : editor.state.doc;
+    const rendered = this.renderedHeadings;
+    if (!rendered) return null;
+    return {
+      headings: rendered,
+      move: (from, to, side) => {
+        if (!available() || content !== (source ? source.value : editor.state.doc)) return null;
+        // A debounced analysis may have been pending at pointer-down. Only
+        // act on the exact set of headings that the user saw.
+        this.currentHeadings();
+        if (this.renderedHeadings !== rendered) return null;
+        const moved = moveOutlineSection(editor, source, from, to, side);
+        if (moved === null) {
+          this.toast('无法移动该章节，请检查标题和正文结构。', 'info');
+          return null;
+        }
+        this.currentHeadings();
+        this.outlineLockUntil = performance.now() + 550;
+        this.setActiveOutline(moved, true);
+        if (source) {
+          const top = this.sourceHeadingTops()[moved] - source.clientHeight * SOURCE_READING_POSITION;
+          this.scrollToHeading(source, top);
+        }
+        return moved;
+      },
+    };
+  }
+
+  private headingList(): OutlineHeading[] {
     return this.mode === 'source' ? this.sourceHeadings : this.headings;
   }
 
@@ -2537,13 +2646,16 @@ export class LullquillApp {
     // A body edit can move every heading. Buttons resolve the current
     // position by index on click, so their labels and focus stay valid.
     if (
-      rendered && headings.length === rendered.length &&
-      headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text)
+      rendered && this.activeTabId === this.renderedOutlineTab && headings.length === rendered.length &&
+      headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text &&
+        !!h.nested === !!rendered[i].nested)
     ) {
       return;
     }
     this.renderedHeadings = headings;
+    this.renderedOutlineTab = this.activeTabId;
     this.renderOutlineList();
+    this.outlineActions.refresh();
   }
 
   private renderOutlineList(): void {
@@ -2570,6 +2682,10 @@ export class LullquillApp {
       button.style.setProperty('--outline-level', String(Math.min(6, Math.max(1, heading.level))));
       button.textContent = heading.text;
       button.title = heading.text;
+      if (outlineMoveTarget(headings, index, -1) !== null || outlineMoveTarget(headings, index, 1) !== null) {
+        button.title += ' · 拖动或按 ' + formatShortcut('Alt+↑/↓') + ' 移动同级章节';
+        button.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+      }
       button.addEventListener('click', () => this.onOutlineItemClick(index));
       item.appendChild(button);
       rows.appendChild(item);
@@ -2581,21 +2697,16 @@ export class LullquillApp {
     if (index === this.activeOutlineIndex) {
       return;
     }
-    const previous = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
-    previous?.classList.remove('is-active');
-    previous?.removeAttribute('aria-current');
     this.activeOutlineIndex = index;
-    const current = this.outlineList.children[index]?.firstElementChild;
-    current?.classList.add('is-active');
-    current?.setAttribute('aria-current', 'location');
+    this.outlineActions.highlight(index);
     if (index >= 0 && scrollIntoView && this.state.outlineOpen) {
       this.scrollActiveOutlineIntoView(true);
     }
   }
 
   private scrollActiveOutlineIntoView(smooth: boolean): void {
-    const button = this.outlineList.children[this.activeOutlineIndex]?.firstElementChild;
-    if (!(button instanceof HTMLElement)) {
+    const button = this.outlineActions.currentLink;
+    if (!button) {
       return;
     }
     const nav = this.outlineNav;
@@ -2685,10 +2796,7 @@ export class LullquillApp {
         return;
       }
       const textarea = this.sourceEditor;
-      const newlineIndex = this.sourceText.indexOf('\n', heading.pos);
-      const lineText = this.sourceText.slice(heading.pos, newlineIndex < 0 ? undefined : newlineIndex);
-      const textOffset = lineText.indexOf(heading.text);
-      const caret = heading.pos + Math.max(0, textOffset);
+      const caret = sourceHeadingCaret(this.sourceText, heading.pos);
       textarea.focus({ preventScroll: true });
       textarea.setSelectionRange(caret, caret);
       // Land on the same reading line used by the scroll handler. Round up
@@ -2874,8 +2982,19 @@ export class LullquillApp {
       return { disabled: true, ...(checkable ? { checked: false } : {}) };
     }
     if (id === 'file.reopenClosed') return { disabled: !this.workspace.lastClosed };
+    if (id === 'help.updates') {
+      const version = this.updates?.reminder;
+      return { disabled: false, hidden: !this.updates, detail: version ? `v${version}` : undefined };
+    }
     if (id === 'file.versions') return { disabled: !desktop.isTauri || !this.workspace.active?.path };
     if (id === 'file.exportCards') return { disabled: this.outputBusy, hidden: !this.showCardExport };
+    if (id === 'file.exportQuote') {
+      const selected = this.mode === 'source'
+        ? this.sourceEditor.selectionStart !== this.sourceEditor.selectionEnd
+        : this.editor?.state.selection.empty === false;
+      return { disabled: this.outputBusy || !selected, hidden: !this.showCardExport };
+    }
+    if (id === 'view.typewriter') return { disabled: false, checked: this.typewriter.active };
     if (id === 'view.showCardExport') return { disabled: false, checked: this.showCardExport };
     if (id === 'view.back') return { disabled: !this.navigation.canGoBack };
     if (id === 'view.outline') {
@@ -2892,7 +3011,7 @@ export class LullquillApp {
 
   private async handleMenuAction(id: string): Promise<void> {
     if (id === 'file.exportPdf' || id === 'file.exportHtml' || id === 'file.exportCards'
-      || id === 'file.print' || id === 'edit.copyRich') {
+      || id === 'file.exportQuote' || id === 'file.print' || id === 'edit.copyRich') {
       await this.runOutput(id);
       return;
     }
@@ -2901,16 +3020,14 @@ export class LullquillApp {
       return;
     }
     if (id.startsWith('help.')) {
-      if (id === 'help.shortcuts' || id === 'help.about') {
-        const dialogs = await this.dialogsOrNotify();
-        if (!dialogs) {
-          return;
-        }
-        if (id === 'help.shortcuts') {
-          dialogs.openShortcutsDialog(this.modalHost);
-        } else {
-          dialogs.openAboutDialog(this.modalHost);
-        }
+      const dialogs = await this.dialogsOrNotify();
+      if (!dialogs || this.modalHost.isOpen || this.close.active) return;
+      if (id === 'help.shortcuts') {
+        dialogs.openShortcutsDialog(this.modalHost);
+      } else if (id === 'help.updates' && this.updates) {
+        dialogs.openUpdateDialog(this.modalHost, this.updates, version => void this.close.request(version));
+      } else if (id === 'help.about') {
+        dialogs.openAboutDialog(this.modalHost);
       }
       return;
     }
@@ -2923,6 +3040,10 @@ export class LullquillApp {
         this.toggleSourceMode();
       } else if (id === 'view.focus') {
         this.focusMode.toggle();
+      } else if (id === 'view.typewriter') {
+        this.focusEditor();
+        this.sourceLayout = undefined;
+        this.typewriter.toggle();
       } else if (id === 'view.showCardExport') {
         this.showCardExport = !this.showCardExport;
         try {
@@ -2966,8 +3087,10 @@ export class LullquillApp {
       return;
     }
 
-    // The local image resource manager works in both rich and source mode.
-    // It is loaded on demand so the dialog bundle stays out of the entry chunk.
+    if (id === 'format.chinese') {
+      await this.showChineseFormat();
+      return;
+    }
     if (id === 'format.assets') {
       await this.openImageManagerDialog();
       return;
@@ -2985,7 +3108,7 @@ export class LullquillApp {
     if (!editor || this.close.active || this.modalHost.isOpen || this.outputBusy) return;
     const epoch = this.workspace.activeEpoch;
     const mode = this.mode;
-    if (command === 'file.exportCards') {
+    if (command === 'file.exportCards' || command === 'file.exportQuote') {
       if (!this.showCardExport) return;
       // Give ModalHost the original editing selection as its return target.
       this.focusEditor();
@@ -3096,6 +3219,11 @@ export class LullquillApp {
 
   private async handleEditAction(action: string): Promise<void> {
     const editor = this.editor;
+    if (action === 'pastePlain') {
+      this.focusEditor();
+      await this.pasteFromClipboardApi(true);
+      return;
+    }
     if (action === 'find' || action === 'replace') {
       // Available in both WYSIWYG and source mode.
       this.findReplace.open(action);
@@ -3129,6 +3257,10 @@ export class LullquillApp {
         editor.chain().focus().undo().run();
       } else {
         editor.chain().focus().redo().run();
+      }
+      if (this.state.outlineOpen) {
+        this.currentHeadings();
+        this.updateOutlineActiveByCursor();
       }
       return;
     }
@@ -3179,24 +3311,54 @@ export class LullquillApp {
     }
   }
 
-  private async pasteFromClipboardApi(): Promise<void> {
+  private async pasteFromClipboardApi(plain = false, shortcutTarget?: HTMLElement): Promise<void> {
+    const epoch = this.workspace.activeEpoch;
+    const editor = this.editor;
+    const mode = this.mode;
+    const source = mode === 'source' ? this.sourceEditor : null;
+    const state = editor?.state;
+    // The browser updates its live selection before ProseMirror receives
+    // selectionchange. A clipboard read can settle between those two events.
+    const selection = plain && !source ? document.getSelection() : null;
+    const { anchorNode, anchorOffset = 0, focusNode, focusOffset = 0 } = selection ?? {};
+    const start = source?.selectionStart;
+    const end = source?.selectionEnd;
+    const value = source?.value;
     try {
-      const text = await navigator.clipboard.readText();
-      if (!text) {
-        return;
-      }
-      if (this.mode === 'source') {
-        const textarea = this.sourceEditor;
-        textarea.focus({ preventScroll: true });
-        textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, 'end');
-        this.handleSourceInput();
-      } else if (this.editor) {
-        if (!insertMarkdownFromClipboard(this.editor, text)) {
-          this.editor.chain().focus().insertContent(text).run();
+      // Window capture runs before ProseMirror handles this keydown. It may
+      // still need to adopt the DOM range that was already here at keydown.
+      const shortcutRange = shortcutTarget && editor && anchorNode && focusNode &&
+        shortcutTarget.contains(anchorNode) && shortcutTarget.contains(focusNode) ? {
+          anchor: editor.view.posAtDOM(anchorNode, anchorOffset, 1),
+          head: editor.view.posAtDOM(focusNode, focusOffset, 1),
+        } : null;
+      const text = await (shortcutTarget ? readPlainPaste(shortcutTarget) : navigator.clipboard.readText());
+      if (!text || this.workspace.activeEpoch !== epoch || this.editor !== editor || this.mode !== mode ||
+          this.close.active || this.modalHost.isOpen || document.body.inert) return;
+      if (plain && document.activeElement !== (source ?? editor?.view.dom)) return;
+      if (selection && (selection.anchorNode !== anchorNode || selection.anchorOffset !== anchorOffset ||
+          selection.focusNode !== focusNode || selection.focusOffset !== focusOffset)) return;
+      if (source) {
+        if (source.value !== value || source.selectionStart !== start || source.selectionEnd !== end) return;
+        source.focus({ preventScroll: true });
+        if (!insertTextareaTextUndoable(source, text.replace(/\r\n?/g, '\n')).applied) {
+          this.toast('无法粘贴到源码编辑区', 'error');
+        }
+      } else if (editor && state && !editor.isDestroyed && editor.state.doc === state.doc) {
+        const current = editor.state.selection;
+        const synced = shortcutRange && current.anchor === shortcutRange.anchor && current.head === shortcutRange.head;
+        if (!current.eq(state.selection) && !synced) return;
+        editor.view.focus();
+        if (plain) {
+          insertPlainText(editor, text);
+          if (editor.state.doc !== state.doc) this.typewriter.scheduleCenter();
+        } else if (!insertMarkdownFromClipboard(editor, text)) {
+          editor.commands.insertContent(text);
         }
       }
     } catch {
-      this.toast(`无法读取剪贴板，请按 ${formatShortcut('Ctrl+V')} 粘贴`, 'info');
+      const keys = formatShortcut(plain ? 'Ctrl+Shift+V' : 'Ctrl+V');
+      this.toast(shortcutTarget ? '无法读取剪贴板，请检查粘贴权限' : `无法读取剪贴板，请按 ${keys} 粘贴`, 'info');
     }
   }
 
@@ -3561,6 +3723,11 @@ export class LullquillApp {
     if (!ctrl || alt) {
       return;
     }
+    if (shift && code === 'KeyV' && (inSourceTextarea || (!inSource && target === this.editor?.view.dom))) {
+      if (!event.repeat) void this.pasteFromClipboardApi(true, target);
+      else event.preventDefault();
+      return;
+    }
     if (!shift && code === 'BracketLeft') {
       event.preventDefault();
       void this.navigation.back();
@@ -3651,6 +3818,10 @@ export class LullquillApp {
       return;
     }
     if (inSource) {
+      if (this.outlineList.contains(target) && (code === 'KeyZ' || code === 'KeyY')) {
+        event.preventDefault();
+        void this.handleEditAction(shift || code === 'KeyY' ? 'redo' : 'undo');
+      }
       // Paragraph/format shortcuts are intentionally inert in source mode.
       return;
     }
@@ -3688,7 +3859,7 @@ export class LullquillApp {
           return;
         case 'KeyZ':
           event.preventDefault();
-          editor.chain().focus().redo().run();
+          void this.handleEditAction('redo');
           return;
         default:
           break;
@@ -3719,11 +3890,11 @@ export class LullquillApp {
           return;
         case 'KeyZ':
           event.preventDefault();
-          editor.chain().focus().undo().run();
+          void this.handleEditAction('undo');
           return;
         case 'KeyY':
           event.preventDefault();
-          editor.chain().focus().redo().run();
+          void this.handleEditAction('redo');
           return;
         case 'Digit0':
           event.preventDefault();

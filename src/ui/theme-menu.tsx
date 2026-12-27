@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { Palette } from 'lucide-react';
+import { Monitor, Palette } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,8 +9,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { setTheme, THEMES, type ThemeId } from '@/lib/theme-store';
-import { useTheme } from '@/lib/use-theme';
+import { setTheme, THEMES } from '@/lib/theme-store';
+import { useTheme, useThemePreference } from '@/lib/use-theme';
 
 /**
  * Status-bar theme switcher. Radix DropdownMenu supplies the roving focus,
@@ -19,11 +19,12 @@ import { useTheme } from '@/lib/use-theme';
  */
 export function ThemeSwitcher() {
   const theme = useTheme();
+  const preference = useThemePreference();
+  const system = preference === 'system';
+  const label = system ? `跟随系统（${theme.label}）` : theme.label;
 
   const handleChange = (value: string) => {
-    if (value !== theme.id) {
-      setTheme(value as ThemeId);
-    }
+    if (value !== preference) setTheme(value);
   };
 
   return (
@@ -34,17 +35,17 @@ export function ThemeSwitcher() {
           id="theme-tag"
           className="theme-tag"
           data-theme={theme.id}
-          aria-label={`切换主题，当前：${theme.label}`}
-          title={`主题：${theme.label}`}
+          aria-label={`切换主题，当前：${label}`}
+          title={`主题：${label}`}
         >
           <span className="theme-tag__dot" aria-hidden="true" />
           <Palette className="theme-tag__compact-icon" size={15} strokeWidth={1.8} aria-hidden="true" />
-          <span className="theme-tag__label">{theme.label}</span>
+          <span className="theme-tag__label">{system ? '跟随系统' : theme.label}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" sideOffset={8} aria-label="选择主题">
         <DropdownMenuLabel>主题</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={theme.id} onValueChange={handleChange}>
+        <DropdownMenuRadioGroup value={preference} onValueChange={handleChange}>
           {THEMES.map(item => (
             <DropdownMenuRadioItem
               key={item.id}
@@ -64,10 +65,14 @@ export function ThemeSwitcher() {
               <span className="theme-menu__label">{item.label}</span>
             </DropdownMenuRadioItem>
           ))}
+          <DropdownMenuRadioItem value="system" data-theme-option="system">
+            <Monitor className="mx-[6px] text-lq-text-muted" size={16} aria-hidden="true" />
+            <span className="theme-menu__label">跟随系统</span>
+          </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="theme-menu__hint font-normal tracking-normal text-[11px]">
-          {theme.description}
+          {system ? `当前使用 ${theme.label}` : theme.description}
         </DropdownMenuLabel>
       </DropdownMenuContent>
     </DropdownMenu>

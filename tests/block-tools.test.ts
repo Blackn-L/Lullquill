@@ -2,7 +2,7 @@ import { Editor } from '@tiptap/core';
 import { CellSelection, selectedRect, TableMap, isInTable } from '@tiptap/pm/tables';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEditorExtensions, settleTrailingNode } from '../src/editor/extensions';
-import { insertMarkdownFromClipboard } from '../src/editor/paste';
+import { insertMarkdownFromClipboard, insertPlainText } from '../src/editor/paste';
 import { canRunTableAction, runTableAction } from '../src/editor/table-actions';
 import { isCodeWrapped, selectedCodeBlock, setCodeLanguage, toggleCodeWrap } from '../src/editor/code-block-actions';
 
@@ -33,6 +33,48 @@ function selectCell(editor: Editor, row: number, col: number) {
 function cells(editor: Editor) {
   return editor.state.doc.firstChild!.children.map(row => row.children.map(cell => cell.textContent));
 }
+
+describe('explicit plain text paste', () => {
+  it('keeps literal marks, HTML, URLs, blank lines and tabs inside the surrounding text', () => {
+    const editor = makeEditor('前后');
+    editor.commands.setTextSelection(2);
+    const before = editor.state.doc;
+    insertPlainText(editor, '# 标题\r\n\r\n**原样**\t<b>文字</b>\nhttps://example.org ');
+    const blocks = editor.state.doc.children;
+    expect(blocks.map(block => block.textContent)).toEqual(['前# 标题', '', '**原样**\t<b>文字</b>', 'https://example.org 后']);
+    expect(blocks.every(block => block.type.name === 'paragraph' && block.children.every(node => !node.marks.length))).toBe(true);
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.eq(before)).toBe(true);
+  });
+
+  it('replaces a selection without inheriting marks or converting TSV into a table', () => {
+    const editor = makeEditor('**替换**');
+    editor.commands.setTextSelection({ from: 1, to: 3 });
+    insertPlainText(editor, '项目\t数量');
+    expect(editor.state.doc.firstChild!.firstChild!.marks).toEqual([]);
+    expect(editor.state.doc.firstChild!.textContent).toBe('项目\t数量');
+  });
+
+  it('keeps literal headings and list markers as paragraphs on reopening the saved Markdown', () => {
+    const editor = makeEditor();
+    insertPlainText(editor, '# 题目\n- 列表\n+ 附录\n1. 数字\n9.\n---\n**强调**');
+    const reopened = makeEditor(editor.getMarkdown());
+    expect(reopened.getJSON()).toEqual(editor.getJSON());
+  });
+
+  it('keeps pasted brackets, formula delimiters, links and indentation literal across a save', () => {
+    const editor = makeEditor();
+    insertPlainText(editor, [
+      '[TOC]', '[链接](https://example.org)', '价格 $5 和 $10', '公式 $x$',
+      '$$', 'a + b', '$$', '    四个空格', '\t制表符',
+    ].join('\n'));
+    const saved = editor.getMarkdown();
+    const reopened = makeEditor(saved);
+    expect(reopened.getJSON()).toEqual(editor.getJSON());
+    expect(saved).toContain('价格 $5 和 $10');
+    expect(reopened.getMarkdown()).toBe(saved);
+  });
+});
 
 describe('TSV clipboard', () => {
   it('pastes a rectangular range as literal text, keeps empty cells and undoes only the paste', () => {

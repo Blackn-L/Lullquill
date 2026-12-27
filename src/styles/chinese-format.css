@@ -1,0 +1,163 @@
+.modal-card.modal--typeset {
+  --lq-modal-width: 620px;
+}
+
+.modal--typeset .modal-header {
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.modal--typeset .modal-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.modal--typeset select {
+  color: var(--lq-text);
+  font-size: 13px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.modal--typeset fieldset,
+.modal--typeset label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal--typeset fieldset {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-bottom: 8px;
+}
+
+.modal--typeset label {
+  min-height: 28px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.modal--typeset input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--lq-accent);
+  cursor: pointer;
+}
+
+.typeset-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.typeset-actions select {
+  margin-inline-start: auto;
+  min-height: 28px;
+  max-width: 100%;
+}
+
+.typeset-preview {
+  min-height: 74px;
+  max-height: 48dvh;
+  overflow: auto;
+  border-block: 1px solid var(--lq-border-soft);
+  outline-offset: -2px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.typeset-change {
+  display: flex;
+  align-items: flex-start;
+  padding: 12px 4px;
+}
+
+.typeset-change + .typeset-change {
+  border-top: 1px solid var(--lq-border-soft);
+}
+
+.typeset-change label {
+  margin-top: -3px;
+  padding-right: 12px;
+}
+
+.typeset-preview dl {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 10px;
+}
+
+.typeset-preview dt {
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.typeset-preview dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.typeset-preview dd:first-of-type,
+.typeset-empty {
+  color: var(--lq-text-muted);
+}
+
+.typeset-preview mark {
+  color: var(--lq-syntax-addition);
+  background: var(--lq-syntax-addition-bg);
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+.typeset-preview dd:first-of-type mark {
+  padding-inline: 0.12em;
+  color: var(--lq-syntax-deletion);
+  background: var(--lq-syntax-deletion-bg);
+}
+
+/* Keep the actual space in selectable preview text. */
+.typeset-space {
+  position: relative;
+  display: inline-block;
+  width: 0.65em;
+  white-space: pre;
+}
+
+.typeset-space::before {
+  content: '·';
+  position: absolute;
+  inset: 0;
+  text-align: center;
+}
+
+.typeset-empty {
+  padding: 30px 0;
+  text-align: center;
+}
+
+@media (max-width: 440px) {
+  .modal--typeset .modal-header {
+    padding-left: 16px;
+    gap: 6px;
+  }
+
+  .modal--typeset .modal-body,
+  .modal--typeset .modal-footer {
+    padding-inline: 16px;
+  }
+
+  .typeset-preview dl {
+    column-gap: 6px;
+  }
+}

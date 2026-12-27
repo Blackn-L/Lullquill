@@ -11,6 +11,7 @@ import { UNTITLED_TITLE, type TabEditorMode, type WorkspaceTab } from '../lib/wo
 import { richReadingPosition, sourceReadingPosition } from '../ui/mode-view';
 import { measureSource } from '../ui/source-layout';
 import { createEditorExtensions, setAssetBaseDir, settleTrailingNode, withTrailingParagraph } from './extensions';
+import { sourceOutlineHeadings } from './outline-move';
 import { insertMarkdownFromClipboard } from './paste';
 import { preservedMarkdownFallback } from './preserved-markdown';
 import { TabHistory } from './tab-history';
@@ -314,7 +315,7 @@ export class EditorSession {
     const editor = this.editor;
     if (!editor || !tab.path || this.mounted !== tab) return;
     if (this.mode === 'source') {
-      const headings = extractSourceHeadings(this.sourceText);
+      const headings = this.sourceHeadings(this.sourceText);
       if (!headings.length) return;
       const offset = this.sourceEditor.clientHeight ? sourceReadingPosition(this.sourceEditor).offset
         : this.sourceEditor.selectionStart;
@@ -403,7 +404,7 @@ export class EditorSession {
     const range = normalizeSourceViewRange(snapshot, this.sourceText.length);
     const editor = this.sourceEditor;
     if (tab.restoreHeading !== undefined) {
-      const headings = extractSourceHeadings(this.sourceText).filter(item => headingFingerprint(item.text) === tab.restoreHeading);
+      const headings = this.sourceHeadings(this.sourceText).filter(item => headingFingerprint(item.text) === tab.restoreHeading);
       tab.restoreHeading = undefined;
       if (headings.length === 1) {
         range.selectionStart = range.selectionEnd = headings[0].pos;
@@ -449,6 +450,11 @@ export class EditorSession {
 
   plainTextOf(doc: ProseMirrorNode): string {
     return doc.textBetween(0, doc.content.size, '\n', ' ');
+  }
+
+  sourceHeadings(source: string, scanned = extractSourceHeadings(source)) {
+    if (!this.editor) return scanned;
+    return sourceOutlineHeadings(this.editor, source, scanned) ?? scanned;
   }
 
   sourcePlainText(source: string): string {

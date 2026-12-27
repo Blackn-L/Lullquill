@@ -1,10 +1,10 @@
 import type { CardBlock, CardOptions, CardRun } from './types';
+import { cardStyle, sans, serif } from './templates';
 
 export const WIDTH = 1080;
 export const MAX_HEIGHT = 15000;
 export const LONG_ERROR = `长图高度超过 ${MAX_HEIGHT} 像素，请改用分页比例。`;
-export const sans = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
-const serif = '"Songti SC","STSong","Noto Serif CJK SC","SimSun",serif';
+export { sans };
 const mono = '"SFMono-Regular",Consolas,monospace';
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'grapheme' }) : null;
 
@@ -38,25 +38,30 @@ export interface Line {
   indent: number;
 }
 
-function typography(block: TextBlock, options: CardOptions, coverSize?: number) {
-  const { fontSize, lineHeight, font, theme, ratio } = options;
-  const display = theme === 'white' ? sans : serif;
+function typography(block: TextBlock, options: CardOptions, displaySize?: number) {
+  const { fontSize, lineHeight, font } = options;
+  const { margin, heading, quote } = cardStyle(options);
+  const family = font === 'serif' ? serif : sans;
+  if (displaySize !== undefined && block.kind !== 'heading') {
+    return { size: displaySize, step: Math.round(displaySize * 1.42), family, bold: false, margin };
+  }
+  if (options.quote && block.kind !== 'code') {
+    return { size: quote.size, step: Math.round(quote.size * lineHeight), family, bold: quote.bold, margin };
+  }
   if (block.kind === 'heading') {
-    const square = ratio === '1:1';
-    const sizes = square ? [72, 66, 56] : [104, 78, 58];
     const level = Math.min(block.level, 3);
-    const size = coverSize ?? Math.max(sizes[level - 1], fontSize + 4);
-    return { size, step: Math.round(size * (level === 1 ? 1.32 : 1.45)), family: display, bold: true };
+    const size = displaySize ?? Math.max(heading.sizes[level - 1], fontSize + 4);
+    const step = Math.round(size * (level === 1 ? heading.leading : 1.45));
+    return { size, step, family: heading.family, bold: heading.bold, margin };
   }
   if (block.kind === 'quote') {
-    const size = fontSize + 5;
-    return { size, step: Math.round(size * (lineHeight + 0.03)), family: display, bold: true };
+    return { ...quote, step: Math.round(quote.size * (lineHeight + 0.03)), margin: margin + quote.inset };
   }
   if (block.kind === 'code') {
     const size = Math.round(fontSize * 0.82);
-    return { size, step: Math.round(size * lineHeight), family: mono, bold: false };
+    return { size, step: Math.round(size * lineHeight), family: mono, bold: false, margin };
   }
-  return { size: fontSize, step: Math.round(fontSize * lineHeight), family: font === 'serif' ? serif : sans, bold: false };
+  return { size: fontSize, step: Math.round(fontSize * lineHeight), family, bold: false, margin };
 }
 
 const opening = /^[「『（《【〈〔〖“‘([{]$/u;
@@ -95,9 +100,9 @@ function joinSpans(chars: Span[]) {
   return { spans, width };
 }
 
-export function typeset(block: TextBlock, options: CardOptions, measure: Measure, cover?: { size: number; maxTitle: number }) {
-  const style = typography(block, options, cover?.size);
-  const maxWidth = WIDTH - 2 * options.margin;
+export function typeset(block: TextBlock, options: CardOptions, measure: Measure, display?: { size: number; maxTitle: number }) {
+  const style = typography(block, options, display?.size);
+  const maxWidth = WIDTH - 2 * style.margin;
   const code = block.kind === 'code';
   const runs = block.runs.map(run => {
     const size = run.code && !code ? Math.round(style.size * 0.87) : style.size;
@@ -106,7 +111,7 @@ export function typeset(block: TextBlock, options: CardOptions, measure: Measure
     return {
       text: run.text,
       font: `${run.italic ? 'italic ' : ''}${weight} ${size}px ${family}`,
-      accent: Boolean(run.bold || run.italic || run.code || code || block.kind === 'quote'),
+      accent: Boolean(run.bold || run.italic || run.code || code || (block.kind === 'quote' && !options.quote)),
       strike: run.strike,
     };
   });
@@ -122,14 +127,25 @@ export function typeset(block: TextBlock, options: CardOptions, measure: Measure
   function flush(count?: number) {
     const row = chars.splice(0, count ?? chars.length);
     // Balance display titles and avoid a lone character on the final line of prose.
-    if (!count && !code && previous.length && row.length && (block.kind === 'heading' || width < 3 * style.size)) {
+    if (!count && !code && previous.length && row.length &&
+        (block.kind === 'heading' || options.quote || display || width < 3 * style.size)) {
       const last = lines[lines.length - 1];
-      let difference = last.width - width;
+      let moved = 0;
       let split = previous.length;
       for (let i = previous.length - 1; i > 0; i--) {
-        difference -= previous[i].width * 2;
+        moved += previous[i].width;
+        if (width + moved > maxWidth - indent) break;
+        const difference = last.width - width - 2 * moved;
+        const before = previous[i - 1].text;
+        const after = previous[i].text;
+        const valid = after.trim() && canBreak(before, after);
+        // A natural pause reads better than an exactly even split in a short excerpt.
+        if (options.quote && valid && closing.test(before) && Math.abs(difference) <= 2 * style.size) {
+          split = i;
+          break;
+        }
         if (difference < 0) break;
-        if (previous[i].text.trim() && canBreak(previous[i - 1].text, previous[i].text)) split = i;
+        if (valid) split = i;
       }
       if (split < previous.length) {
         row.unshift(...previous.splice(split));
@@ -138,7 +154,7 @@ export function typeset(block: TextBlock, options: CardOptions, measure: Measure
     }
     const line = joinSpans(row);
     lines.push({ ...line, indent });
-    if (!cover && options.ratio === 'long' && lines.length * style.step > MAX_HEIGHT) throw new Error(LONG_ERROR);
+    if (!display && options.ratio === 'long' && lines.length * style.step > MAX_HEIGHT) throw new Error(LONG_ERROR);
     previous = count ? row : [];
     width = count ? width - line.width : 0;
     indent = hanging;
@@ -148,7 +164,7 @@ export function typeset(block: TextBlock, options: CardOptions, measure: Measure
   let runIndex = 0;
   let end = runs[0]?.text.length ?? 0;
   for (const { segment, index } of graphemes(text)) {
-    if (cover && lines.length * style.step > cover.maxTitle) break;
+    if (display && lines.length * style.step > display.maxTitle) break;
     if (/^[\r\n]/.test(segment)) {
       flush();
       continue;
@@ -165,7 +181,13 @@ export function typeset(block: TextBlock, options: CardOptions, measure: Measure
     width += advance;
   }
   if (chars.length) flush();
-  return { kind: block.kind, level: block.kind === 'heading' ? block.level : 0, lines, step: style.step };
+  if (options.quote && !display) {
+    while (lines.length && !lines.at(-1)?.spans.some(span => span.text.trim())) lines.pop();
+  }
+  return {
+    kind: block.kind, level: block.kind === 'heading' ? block.level : 0,
+    lines, step: style.step, margin: style.margin,
+  };
 }
 
 export function ellipsize(text: string, font: string, width: number, measure: Measure) {

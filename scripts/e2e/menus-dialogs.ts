@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
-  check, eq, insert, isWindows, markdown, menuItem, openMenu, page, press, resetClean, section,
-  shots, sleep, state,
+  check, createNativeDesktop, eq, insert, isWindows, markdown, menuItem, openMenu, page, press, resetClean, section,
+  nativeDeferred, shots, sleep, state, url,
 } from './harness.ts';
 
 // Windows draws its own titlebar buttons. The other shells use the app's quit shortcut.
@@ -16,7 +16,7 @@ await section('menus-and-dialogs', async () => {
   await sleep(120);
   eq(await fileBtn.getAttribute('aria-expanded'), 'true', 'menu button expanded on click');
   eq(await page.locator('.menu-panel[role="menu"]').count(), 1, 'one role=menu panel');
-  eq(await page.locator('.menu-panel [role="menuitem"], .menu-panel [role="menuitemcheckbox"]').count(), 12, 'file menu item count');
+  eq(await page.locator('.menu-panel [role="menuitem"], .menu-panel [role="menuitemcheckbox"]').count(), 13, 'file menu item count');
   const firstFocused = await page.evaluate(() => document.activeElement?.getAttribute('data-menu-item'));
   eq(firstFocused, 'file.new', 'opening menu focuses first item');
   await page.screenshot({ path: path.join(shots, '20-menu-file-1180.png') });
@@ -65,6 +65,7 @@ await section('menus-and-dialogs', async () => {
   await press('ArrowDown');
   await sleep(100);
   eq(await page.evaluate(() => document.activeElement?.getAttribute('data-menu-item')), 'help.shortcuts', 'ArrowDown on menubar opens menu with first item focused');
+  eq(await menuItem('help.updates').count(), 0, 'browser preview has no desktop update command');
   await press('ArrowDown');
   eq(await page.evaluate(() => document.activeElement?.getAttribute('data-menu-item')), 'help.about', 'ArrowDown moves to second Help item');
   await press('ArrowUp');
@@ -116,7 +117,7 @@ await section('menus-and-dialogs', async () => {
   await sleep(220);
   eq((await page.locator('.modal-title').textContent())?.trim(), '关于 Lullquill', 'about dialog title');
   const aboutText = await page.locator('.modal-card').innerText();
-  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.5') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
+  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.6') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
   check((await page.locator('.about-logo svg').count()) === 1, 'about shows brand logo');
   await page.screenshot({ path: path.join(shots, '24-about-modal-1180.png') });
   await page.locator('.modal-footer .btn--primary').click();
@@ -149,6 +150,145 @@ await section('menus-and-dialogs', async () => {
   await page.screenshot({ path: path.join(shots, '25-toast-browser-fallback-1180.png') });
   await sleep(2500);
   eq(await page.locator('.toast').count(), 0, 'toast auto-dismisses');
+});
+
+await section('desktop-update-reminder', async () => {
+  const mock = await createNativeDesktop();
+  const p = mock.page;
+  const help = p.locator('#menubar-button-help');
+  const dialog = p.locator('.modal--updates');
+  const automatic = dialog.getByRole('checkbox', { name: '每天自动检查更新' });
+  const open = async () => {
+    await help.click();
+    await p.locator('[data-menu-item="help.updates"]').click();
+    await dialog.waitFor();
+  };
+  try {
+    p.setDefaultTimeout(8000);
+    mock.availableUpdate = '0.1.10';
+    await p.goto(url);
+    await mock.waitReady();
+    await p.locator('.tiptap').focus();
+    await p.keyboard.insertText('继续写作');
+    const draft = await mock.markdown();
+    await p.locator('#menubar-button-help[data-update-available]').waitFor();
+    check(await p.locator('.tiptap:focus').count() && !await dialog.count(),
+      'a background update marks Help without taking focus');
+    eq(await mock.markdown(), draft, 'background check preserves the dirty draft');
+    eq(await help.getAttribute('title'), 'Lullquill v0.1.10 可用', 'the indicator names the release');
+    await open();
+    await dialog.getByText('发现新版本 v0.1.10').waitFor();
+    eq(await automatic.isChecked(), true, 'automatic checks are on by default');
+    await dialog.getByText('前往下载').click();
+    const opened = mock.calls.find(call => call.cmd === 'open_external');
+    eq(opened?.args.url, 'https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.10',
+      'download opens only the matching official release in the system browser');
+    await dialog.getByText('跳过此版本').click();
+    await dialog.waitFor({ state: 'hidden' });
+    eq(await help.getAttribute('data-update-available'), null, 'skipping clears the reminder');
+    await open();
+    await dialog.getByText('恢复此版本提醒').waitFor();
+    check(await dialog.getByText('前往下载').isVisible(), 'manual checks still offer a skipped version');
+    await automatic.uncheck();
+    await p.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    eq(await mock.markdown(), draft, 'closing update options leaves the editor intact');
+    mock.beforeInvoke = (...[cmd]) => {
+      if (cmd === 'check_for_updates') throw new Error('offline');
+    };
+    await open();
+    await dialog.getByText('暂时无法检查更新').waitFor();
+    check(!await automatic.isChecked(), 'manual offline checks work with reminders turned off');
+    mock.beforeInvoke = null;
+    mock.availableUpdate = null;
+    await dialog.getByText('重试').click();
+    await dialog.getByText('当前无需更新').waitFor();
+    eq(await help.getAttribute('data-update-available'), null, 'retry clears stale results');
+    await p.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    check(await help.evaluate(el => el === document.activeElement), 'Escape returns focus to Help');
+  } finally {
+    await mock.close();
+  }
+});
+
+await section('desktop-update-install', async () => {
+  const mock = await createNativeDesktop();
+  const p = mock.page;
+  const dialog = p.locator('.modal--updates');
+  const open = async () => {
+    await p.locator('#menubar-button-help').click();
+    await p.locator('[data-menu-item="help.updates"]').click();
+    await dialog.waitFor();
+  };
+  const installs = () => mock.calls.filter(call => call.cmd === 'install_update');
+  const download = dialog.getByRole('button', { name: '下载更新' });
+  const restart = dialog.getByRole('button', { name: '更新并重启' });
+  const delayed = nativeDeferred();
+  try {
+    mock.availableUpdate = '0.1.10';
+    p.setDefaultTimeout(8000);
+    await p.goto(url);
+    await mock.waitReady();
+    await p.locator('.tiptap').focus();
+    await p.keyboard.insertText('保留这份草稿');
+    const draft = await mock.markdown();
+    await open();
+    await download.waitFor();
+    check(!mock.calls.some(call => call.cmd === 'download_update'), 'checking requires no package download');
+    mock.beforeInvoke = async (...[cmd]) => {
+      if (cmd === 'download_update') await delayed.promise;
+    };
+    await download.click();
+    await dialog.getByText('取消下载').click();
+    await download.waitFor();
+    delayed.resolve();
+    const started = mock.calls.find(call => call.cmd === 'download_update');
+    const cancelled = mock.calls.find(call => call.cmd === 'cancel_update');
+    check(!!started && cancelled?.args.requestId === started.args.requestId, 'cancel matches the active download');
+    mock.beforeInvoke = (...[cmd]) => {
+      if (cmd === 'download_update') throw new Error('更新包签名校验失败');
+    };
+    await download.click();
+    await dialog.getByRole('alert').waitFor();
+    eq(await restart.count(), 0, 'signature failure cannot install');
+    mock.beforeInvoke = null;
+    await dialog.getByText('重新下载').click();
+    await restart.waitFor();
+    eq(installs().length, 0, 'successful download waits for explicit restart');
+    await dialog.getByText('稍后').click();
+    await open();
+    await restart.click();
+    await p.locator('.modal--confirm [data-action="cancel"]').click();
+    eq(await mock.markdown(), draft, 'cancel before restart preserves unsaved text');
+    eq(installs().length, 0, 'cancelled restart does not install');
+    await open();
+    await restart.click();
+    await p.locator('.modal--confirm [data-action="save"]').click();
+    await p.locator('.modal--confirm').waitFor({ state: 'hidden' });
+    eq(installs().length, 0, 'cancelled Save As aborts the update');
+    mock.nextSave = '/mock/before-update.md';
+    mock.beforeInvoke = (...[cmd]) => {
+      if (cmd === 'install_update') throw new Error('安装失败');
+    };
+    await open();
+    await restart.click();
+    await p.locator('.modal--confirm [data-action="save"]').click();
+    await p.locator('.toast').filter({ hasText: '更新失败' }).waitFor();
+    eq(mock.files.get(mock.nextSave), draft, 'the document is saved before installation');
+    check(await p.evaluate(() => !document.body.inert), 'installation failure restores interaction');
+    mock.beforeInvoke = null;
+    await open();
+    await download.click();
+    await restart.click();
+    await p.waitForFunction(() => document.body.inert);
+    eq(installs().at(-1)?.args.version, '0.1.10', 'retry installs the confirmed version');
+    eq(installs().length, 2, 'one install attempt per confirmed restart');
+    eq(mock.forceCloseCount, 0, 'only the updater exits the app');
+  } finally {
+    delayed.resolve();
+    await mock.close();
+  }
 });
 
 await section('dirty-and-confirm', async () => {

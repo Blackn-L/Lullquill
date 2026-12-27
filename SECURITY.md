@@ -6,7 +6,7 @@ Lullquill 是一个本地优先的跨平台桌面 Markdown 编辑器，支持 Wi
 
 | 版本 | 是否接收安全修复 |
 | --- | --- |
-| 0.1.x（当前为 0.1.5） | 是 |
+| 0.1.x（当前为 0.1.6） | 是 |
 | 旧版本、实验分支或第三方修改版 | 否 |
 
 当前仅维护 `main` 分支上的 0.1.x 系列。请先在最新版本或最新 `main` 上确认问题仍然存在。
@@ -31,7 +31,7 @@ Lullquill 是一个本地优先的跨平台桌面 Markdown 编辑器，支持 Wi
 
 ## 安全边界与设计说明
 
-以下说明适用于 v0.1.5，帮助研究者判断问题是否落在项目责任范围内。
+以下说明适用于 v0.1.6，帮助研究者判断问题是否落在项目责任范围内。
 
 ### 本地文件访问
 
@@ -51,6 +51,9 @@ Lullquill 是一个本地优先的跨平台桌面 Markdown 编辑器，支持 Wi
 
 ### 外部链接与系统调用
 
+- 桌面更新检查由 Rust 向固定地址 `https://github.com/Blackn-L/Lullquill/releases/latest` 发送 HTTPS HEAD 请求。GitHub 可见 IP 和常规请求信息。命令无参数，使用系统信任库，仅解析指向本仓库正式版标签的响应头，版本比较在本机完成。请求不包含文稿、文件路径或当前版本号。点击“前往下载”后，应用用校验过的版本号拼接官方发布页地址，交给系统浏览器。可在“帮助 → 检查更新…”中关闭默认开启的每日检查。
+- 点击“下载更新”后，Rust 从本仓库 Releases 读取 `latest.json`，按当前平台和安装方式限定目标地址，只接受本仓库及 GitHub 资产域名上的 HTTPS 跳转。更新包上限 256 MiB。应用内置公钥，要求更新包签名包含目标版本与文件名。校验通过后将更新包保存在本次会话的临时文件中，安装前重新验签。网页端没有通用更新插件权限。
+- “更新并重启”先完成文稿保存确认。Windows 安装版调用原有 NSIS 静默升级，便携版只从已验签的 ZIP 提取根目录 `Lullquill.exe`。macOS 和 Linux 使用 Tauri 平台安装器，系统可能要求授权。
 - 篇内标题和相对文档链接在应用内打开。外部链接可用 `Ctrl+单击`（macOS 用 `⌘+单击`）或链接对话框中的“打开链接”交给系统默认程序。
 - 对于外部链接，前端只允许 `http(s)://` 或 `mailto:`，Rust 侧 `open_external` 再次独立校验，去除首尾空白，拒绝控制字符，要求字面量 `http://`、`https://`（且解析出有效主机）或 `mailto:`（且目标非空、非路径），拒绝 `file:`、`javascript:`、`vbscript:`、`data:`、`ms-msdt:`、`search-ms:`、`shell:`、`ftp:`、本地路径、无协议文本等。
 - Windows 上通过启用 `shellexecute-on-windows` 的 `open::that_detached` 直接调用 `ShellExecuteExW`，不经过 `cmd.exe`、PowerShell 或字符串拼接的命令行，避免 URL 中的 `&`、`?` 等被 shell 解释；调用在异步工作线程执行，不阻塞窗口消息循环。
@@ -61,7 +64,7 @@ Lullquill 是一个本地优先的跨平台桌面 Markdown 编辑器，支持 Wi
 
 - `tauri.conf.json` 配置了内容安全策略：`default-src 'self'`、`script-src 'self'`、`style-src 'self' 'unsafe-inline'`、`object-src 'none'`、`base-uri 'self'`、`frame-src 'none'`；图片额外允许 `data:`、`blob:`、`asset:`、`http://asset.localhost` 以及 `http(s):`；字体允许自身与 `data:`；连接仅允许自身、Tauri IPC 与 asset 来源。内联样式用于表格列宽等编辑器布局，不包含 `unsafe-eval` 或内联脚本。
 - Tauri capabilities 仅为主窗口授予 `core:default` 与 `dialog:default`，原生打开/保存对话框通过官方 dialog 插件调用。没有启用 shell、任意 fs 或 HTTP 等额外插件权限。
-- 对外暴露 32 个自定义命令，涵盖文本统计与源码分析、文件读写与内容指纹、只读的同目录 Markdown 列举、恢复快照与本地版本历史、外部链接、启动文件、窗口操作、图片资源管理和文档导出。新增命令、放宽 CSP 或扩大 asset scope 都需要专门的安全评审。
+- 对外暴露 36 个自定义命令，涵盖文本统计与源码分析、文件读写与内容指纹、只读的同目录 Markdown 列举、恢复快照与本地版本历史、外部链接、版本检查与更新、启动文件、窗口操作、图片资源管理和文档导出。新增命令、放宽 CSP 或扩大 asset scope 都需要专门的安全评审。
 - `read_export_image` 以传入文档的父目录为根，逐级校验相对路径，并检查文件类型、大小和栅格图片魔数。离线输出将远程或无法嵌入的图片转成替代文字。前端按标签和属性白名单重建内容，独立 HTML 带有禁用脚本和外部资源加载的 CSP。
 - `export_html` 与 `print_document` 通过系统对话框选择导出位置。原生打印引擎只向临时目录生成 PDF。写入选定目标前检查 PDF 头尾标记，替换已有文件前复核内容指纹。
 - `export_card_images` 仅接受 PNG 或 JPEG 的纯 Base64 字符串数组。Rust 校验图片格式和完整性，每次 1 至 500 张，解码后单张最多 20 MiB、合计最多 64 MiB。用户通过系统对话框指定单张文件或批量保存目录，批量图片按页码写入独立子目录。
@@ -75,7 +78,7 @@ Lullquill 是一个本地优先的跨平台桌面 Markdown 编辑器，支持 Wi
 
 ### 未签名二进制与供应链
 
-- 当前各平台可执行文件均未进行商业代码签名：Windows 未 Authenticode 签名，macOS 为 ad-hoc 签名且未公证，Linux 包未签名；没有内置自动更新器。Windows SmartScreen 或 macOS Gatekeeper 可能提示，请只从官方 GitHub Releases 或自己信任的源码构建获取程序，并核对 `SHA256SUMS.txt` 中的 SHA-256；校验和不是签名，只能帮助确认文件与对应发布一致。
+- 当前各平台可执行文件均未进行商业代码签名：Windows 未 Authenticode 签名，macOS 为 ad-hoc 签名且未公证，Linux 包未使用发行版签名。应用内更新独立验证 Tauri 更新签名。Windows SmartScreen 或 macOS Gatekeeper 可能提示，请只从官方 GitHub Releases 或自己信任的源码构建获取程序，并核对 `SHA256SUMS.txt` 中的 SHA-256；校验和不是签名，只能帮助确认文件与对应发布一致。
 - 依赖由 `package-lock.json` 与 `src-tauri/Cargo.lock` 锁定，CI 使用只读权限并通过 Dependabot 跟踪 npm、Cargo 与 GitHub Actions 依赖更新。上游依赖、构建工具链、GitHub Actions 或 Microsoft WebView2 Runtime 自身的漏洞由相应维护方负责修复与披露；如果 Lullquill 的集成方式放大了影响，我们仍欢迎私下告知。
 - 仓库不应包含任何真实凭据。若你发现提交历史、构建产物或发布附件中意外暴露了密钥、证书或私人信息，请按漏洞私下报告，不要复制或扩散该凭据。
 

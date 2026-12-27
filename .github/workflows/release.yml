@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to build and publish (for example v0.1.5)'
+        description: 'Existing release tag to build and publish (for example v0.1.6)'
         required: true
-        default: 'v0.1.5'
+        default: 'v0.1.6'
         type: string
 
 # Least privilege by default; only the publish job may write the release.
@@ -243,6 +243,9 @@ jobs:
           rm -rf dist/release
           mkdir -p dist/release
           cp "$dmg_src" "dist/release/Lullquill_${VERSION}_macos-${arch}.dmg"
+          # Keep the signed .app as the only archive root for Tauri's installer.
+          COPYFILE_DISABLE=1 tar -czf "dist/release/Lullquill_${VERSION}_macos-${arch}.app.tar.gz" \
+            -C "${out}/bundle/macos" Lullquill.app
           ls -lh dist/release
 
       - name: Upload ${{ matrix.platform }} release artifacts
@@ -261,12 +264,37 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install pinned Tauri CLI and signature verifier
+        run: |
+          npm ci --ignore-scripts
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v8
         with:
           path: release-assets
           pattern: release-*
           merge-multiple: true
+
+      - name: Sign and verify updater packages
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: node packaging/scripts/sign-updates.ts
 
       - name: Verify assets and generate SHA256SUMS.txt
         working-directory: release-assets
@@ -283,6 +311,9 @@ jobs:
             "Lullquill_${version}_linux-x86_64.AppImage"
             "Lullquill_${version}_macos-aarch64.dmg"
             "Lullquill_${version}_macos-x64.dmg"
+            "Lullquill_${version}_macos-aarch64.app.tar.gz"
+            "Lullquill_${version}_macos-x64.app.tar.gz"
+            "latest.json"
           )
           for file in "${expected[@]}"; do
             if [[ ! -s "$file" ]]; then
@@ -321,13 +352,16 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          assets=( Lullquill_* SHA256SUMS.txt )
-          echo "Publishing ${#assets[@]} assets to ${RELEASE_TAG} in ${GH_REPO}:"
-          printf '  %s\n' "${assets[@]}"
+          assets=( Lullquill_* latest.json SHA256SUMS.txt )
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_TAG} already exists; uploading with --clobber."
+            draft=$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)
+            if [[ "$draft" != true ]]; then
+              echo "::error::${RELEASE_TAG} is already published."
+              exit 1
+            fi
             gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
           else
-            echo "Release ${RELEASE_TAG} does not exist; creating it."
-            gh release create "${RELEASE_TAG}" "${assets[@]}" --title "Lullquill ${RELEASE_TAG}" --generate-notes --verify-tag
+            gh release create "${RELEASE_TAG}" "${assets[@]}" --draft \
+              --title "Lullquill ${RELEASE_TAG}" --generate-notes --verify-tag
           fi
+          gh release edit "${RELEASE_TAG}" --draft=false --latest

@@ -24,7 +24,9 @@ interface ThemeBootstrap {
   let id = 'github-light';
   try {
     const stored = window.localStorage.getItem('lullquill.theme');
-    if (typeof stored === 'string' && Object.prototype.hasOwnProperty.call(themes, stored)) {
+    if (stored === 'system') {
+      id = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'github-dark' : 'github-light';
+    } else if (typeof stored === 'string' && Object.prototype.hasOwnProperty.call(themes, stored)) {
       id = stored;
     }
   } catch {

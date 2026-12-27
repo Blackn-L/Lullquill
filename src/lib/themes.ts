@@ -8,4 +8,4 @@
  * ./theme-store directly so React stays out of the entry chunk.
  */
 export * from './theme-store';
-export { useTheme } from './use-theme';
+export { useTheme, useThemePreference } from './use-theme';

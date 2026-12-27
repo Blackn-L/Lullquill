@@ -1,4 +1,6 @@
 export interface OutlineHeading {
+  /** Headings inside another block are navigable but move with that block. */
+  nested?: boolean;
   /** Heading level, 1–6. */
   level: number;
   /** Plain text, trimmed. */
@@ -12,7 +14,7 @@ export interface SourceHeading {
   text: string;
   /** Zero-based line index in the source text. */
   line: number;
-  /** Character offset of the heading's `#` marker. */
+  /** UTF-16 offset of the first source line, including any indentation. */
   pos: number;
 }
 

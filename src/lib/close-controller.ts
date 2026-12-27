@@ -13,7 +13,7 @@ interface CloseActions {
   discard(tab: WorkspaceTab): Promise<void>;
   remove(id: string): Promise<boolean>;
   restoreView(tab: WorkspaceTab, view: SourceViewSnapshot): void;
-  forceClose(): Promise<boolean>;
+  forceClose(updateVersion?: string): Promise<boolean>;
 }
 
 function isDirty(tab: WorkspaceTab): boolean {
@@ -42,8 +42,8 @@ export class CloseController {
     await this.pending;
   }
 
-  request(): Promise<void> {
-    this.pending ??= this.closeWindow().finally(() => {
+  request(updateVersion?: string): Promise<void> {
+    this.pending ??= this.closeWindow(updateVersion).finally(() => {
       this.pending = null;
       this.sourceView = null;
     });
@@ -133,7 +133,7 @@ export class CloseController {
     this.workspace.persist();
   }
 
-  private async closeWindow(): Promise<void> {
+  private async closeWindow(updateVersion?: string): Promise<void> {
     this.committed = false;
     const original = this.workspace.active;
     this.sourceView = original && this.session.captureSourceView(original);
@@ -157,6 +157,6 @@ export class CloseController {
     // last await, including tabs that were clean when the prompts started.
     const changed = this.workspace.tabs.some(tab => isDirty(tab) || tab.editRevision !== revisions.get(tab));
     if (changed || this.saves.size > 0) return;
-    this.committed = await this.actions.forceClose();
+    this.committed = await this.actions.forceClose(updateVersion);
   }
 }

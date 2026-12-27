@@ -2,10 +2,12 @@ import { useSyncExternalStore } from 'react';
 import {
   DEFAULT_THEME_ID,
   getThemeId,
+  getThemePreference,
   subscribeTheme,
   THEME_BY_ID,
   type ThemeDefinition,
   type ThemeId,
+  type ThemePreference,
 } from './theme-store';
 
 /**
@@ -23,4 +25,8 @@ export function useTheme(): ThemeDefinition {
     () => DEFAULT_THEME_ID,
   );
   return THEME_BY_ID[id];
+}
+
+export function useThemePreference(): ThemePreference {
+  return useSyncExternalStore(subscribeTheme, getThemePreference, () => DEFAULT_THEME_ID);
 }

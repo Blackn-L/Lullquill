@@ -49,7 +49,7 @@ describe('About dialog GitHub invitation', () => {
   });
 
   it('routes the click through openExternal only on desktop and never opens a tab or window in preview', () => {
-    expect(dialogsCode).toContain("import { desktop } from '@/bridge';");
+    expect(dialogsCode).toMatch(/import \{[^}]*\bdesktop\b[^}]*\} from '@\/bridge';/);
     const handlerStart = dialogsCode.indexOf('function openAboutRepository(');
     const handlerEnd = dialogsCode.indexOf('function AboutDialog(');
     expect(handlerStart).toBeGreaterThan(-1);

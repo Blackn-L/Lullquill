@@ -16,6 +16,7 @@ export const DEFAULT_THEME_ID = 'github-light';
 
 export const THEME_IDS = ['github-light', 'github-dark', 'paper'] as const;
 export type ThemeId = (typeof THEME_IDS)[number];
+export type ThemePreference = ThemeId | 'system';
 export type ThemeColorScheme = 'light' | 'dark';
 
 export interface ThemeDefinition {
@@ -200,6 +201,10 @@ export function normalizeThemeId(value: unknown): ThemeId {
   return isThemeId(value) ? value : DEFAULT_THEME_ID;
 }
 
+function normalizePreference(value: unknown): ThemePreference {
+  return value === 'system' ? value : normalizeThemeId(value);
+}
+
 export type ThemeStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 function resolveStorage(explicit?: ThemeStorage | null): ThemeStorage | null {
@@ -215,22 +220,22 @@ function resolveStorage(explicit?: ThemeStorage | null): ThemeStorage | null {
 }
 
 /** Read the persisted theme; never throws when storage is unavailable. */
-export function readStoredTheme(storage?: ThemeStorage | null): ThemeId {
+export function readStoredTheme(storage?: ThemeStorage | null): ThemePreference {
   try {
-    return normalizeThemeId(resolveStorage(storage)?.getItem(THEME_STORAGE_KEY));
+    return normalizePreference(resolveStorage(storage)?.getItem(THEME_STORAGE_KEY));
   } catch {
     return DEFAULT_THEME_ID;
   }
 }
 
-/** Persist a validated theme id. Returns false when storage rejects writes. */
-export function writeStoredTheme(id: ThemeId, storage?: ThemeStorage | null): boolean {
+/** Persist the choice, including system mode, independently of the active palette. */
+export function writeStoredTheme(id: ThemePreference, storage?: ThemeStorage | null): boolean {
   try {
     const target = resolveStorage(storage);
     if (!target) {
       return false;
     }
-    target.setItem(THEME_STORAGE_KEY, normalizeThemeId(id));
+    target.setItem(THEME_STORAGE_KEY, normalizePreference(id));
     return true;
   } catch {
     return false;
@@ -241,15 +246,35 @@ export function writeStoredTheme(id: ThemeId, storage?: ThemeStorage | null): bo
 // Runtime store
 // ---------------------------------------------------------------------------
 
+let currentPreference: ThemePreference | null = null;
 let currentThemeId: ThemeId | null = null;
+let systemQuery: MediaQueryList | null = null;
 const listeners = new Set<() => void>();
+
+export function getThemePreference(): ThemePreference {
+  return currentPreference ??= readStoredTheme();
+}
+
+function onSystemChange(): void {
+  if (currentPreference === 'system') applyTheme('system');
+}
+
+function resolveTheme(preference: ThemePreference): ThemeId {
+  if (preference !== 'system') {
+    systemQuery?.removeEventListener('change', onSystemChange);
+    systemQuery = null;
+    return preference;
+  }
+  if (!systemQuery && typeof window !== 'undefined' && window.matchMedia) {
+    systemQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    systemQuery.addEventListener('change', onSystemChange);
+  }
+  return systemQuery?.matches ? 'github-dark' : 'github-light';
+}
 
 /** Currently applied theme id; falls back to persisted/default before init. */
 export function getThemeId(): ThemeId {
-  if (currentThemeId === null) {
-    currentThemeId = readStoredTheme();
-  }
-  return currentThemeId;
+  return currentThemeId ??= resolveTheme(getThemePreference());
 }
 
 export function getTheme(): ThemeDefinition {
@@ -268,8 +293,10 @@ export interface ApplyThemeOptions {
  * metadata follows the active theme.
  */
 export function applyTheme(id: unknown, options: ApplyThemeOptions = {}): ThemeDefinition {
-  const theme = THEME_BY_ID[normalizeThemeId(id)];
-  const changed = currentThemeId !== theme.id;
+  const preference = normalizePreference(id);
+  const theme = THEME_BY_ID[resolveTheme(preference)];
+  const changed = currentThemeId !== theme.id || currentPreference !== preference;
+  currentPreference = preference;
   currentThemeId = theme.id;
 
   if (typeof document !== 'undefined') {
@@ -295,7 +322,7 @@ export function applyTheme(id: unknown, options: ApplyThemeOptions = {}): ThemeD
   }
 
   if (options.persist) {
-    writeStoredTheme(theme.id, options.storage);
+    writeStoredTheme(preference, options.storage);
   }
   if (changed) {
     listeners.forEach(listener => listener());

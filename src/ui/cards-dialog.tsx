@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, SlidersHorizontal } from 'lucide-react';
 import { desktop, toErrorMessage } from '@/bridge';
 import { Button } from '@/components/ui/button';
 import {
@@ -12,17 +12,96 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { layoutCards } from '../export/cards/layout';
-import { saveCards } from '../export/cards/save';
+import { lastCardSettings, rememberCardSettings } from '../export/cards/preferences';
+import { copyCardImage, saveCards } from '../export/cards/save';
 import {
-  DEFAULT_CARD_OPTIONS,
+  type CardAnchor,
   type CardContent,
   type CardFormat,
   type CardOptions,
   type CardScope,
   type CardsInput,
 } from '../export/cards/types';
+import { CardPresets } from './card-presets';
+import { PageBreaks, PageThumbnails } from './cards-pagination';
 import type { ModalApi, ModalHost } from './modal';
 import '@/styles/cards-dialog.css';
+
+function Templates() {
+  return (
+    <>
+      <option value="classic">经典</option>
+      <option value="magazine">杂志</option>
+      <option value="notes">手记</option>
+      <option value="minimal">极简</option>
+    </>
+  );
+}
+
+function CoverSettings({ options, content, update }: {
+  options: CardOptions;
+  content: CardContent | null;
+  update: (changes: Partial<CardOptions>) => void;
+}) {
+  return (
+    <>
+      <div className="cards-checks">
+        <label>
+          <input
+            id="cards-cover" type="checkbox" checked={options.cover}
+            onChange={event => update({ cover: event.target.checked })}
+          />
+          添加封面
+        </label>
+        {options.cover && content?.blocks.some(block => block.kind === 'image') && (
+          <label>
+            <input
+              id="cards-cover-image" type="checkbox" checked={options.coverImage}
+              onChange={event => update({ coverImage: event.target.checked })}
+            />
+            使用首图
+          </label>
+        )}
+      </div>
+      {options.cover && (
+        <>
+          <label className="cards-font">
+            封面模板
+            <select
+              id="cards-cover-template" value={options.coverTemplate}
+              onChange={event => update({ coverTemplate: event.target.value as CardOptions['coverTemplate'] })}
+            >
+              <option value="auto">跟随正文</option>
+              <Templates />
+            </select>
+          </label>
+          <label className="cards-field">
+            封面标题
+            <Input
+              id="cards-cover-title" autoComplete="off" placeholder={content?.title || '默认使用文稿标题'}
+              value={options.coverTitle}
+              onChange={event => update({ coverTitle: event.target.value })}
+            />
+          </label>
+          <label className="cards-field">
+            副标题
+            <Input
+              id="cards-cover-subtitle" autoComplete="off" placeholder="可选" value={options.coverSubtitle}
+              onChange={event => update({ coverSubtitle: event.target.value })}
+            />
+          </label>
+          <label className="cards-field">
+            作者
+            <Input
+              id="cards-cover-author" autoComplete="off" placeholder="可选" value={options.coverAuthor}
+              onChange={event => update({ coverAuthor: event.target.value })}
+            />
+          </label>
+        </>
+      )}
+    </>
+  );
+}
 
 function CardSettings({ options, content, count, update }: {
   options: CardOptions;
@@ -60,65 +139,43 @@ function CardSettings({ options, content, count, update }: {
       {slider('fontSize', '字号', 36, 64)}
       {slider('lineHeight', '行距', 1.3, 2, 0.05)}
       {slider('margin', '边距', 54, 140)}
-      <div className="cards-checks">
-        <label title="取消勾选后按内容自动分页">
-          <input
-            id="cards-by-heading" type="checkbox" aria-describedby="cards-break-hint"
-            disabled={long} checked={!long && options.byHeading}
-            onChange={event => update({ byHeading: event.target.checked })}
-          />
-          按标题分页
-        </label>
-        {!long && count > 1 && (
-          <label>
-            <input
-              id="cards-page-numbers" type="checkbox" checked={options.pageNumbers}
-              onChange={event => update({ pageNumbers: event.target.checked })}
-            />
-            页码
-          </label>
-        )}
-      </div>
-      <p id="cards-break-hint" className="field-hint">
+      {(!options.quote || count > 1) && (
+        <div className="cards-checks">
+          {!options.quote && (
+            <label title="取消勾选后按内容自动分页">
+              <input
+                id="cards-by-heading" type="checkbox" aria-describedby="cards-break-hint"
+                disabled={long} checked={!long && options.byHeading}
+                onChange={event => update({ byHeading: event.target.checked })}
+              />
+              按标题分页
+            </label>
+          )}
+          {!long && count > 1 && (
+            <label>
+              <input
+                id="cards-page-numbers" type="checkbox" checked={options.pageNumbers}
+                onChange={event => update({ pageNumbers: event.target.checked })}
+              />
+              页码
+            </label>
+          )}
+        </div>
+      )}
+      {!options.quote && <p id="cards-break-hint" className="field-hint">
         {long ? '长图忽略手动分页和按标题分页。' : (
           <>在源码中单独一行写 <span className="whitespace-nowrap">{'<!-- page -->'}</span> 可手动分页。</>
         )}
-      </p>
+      </p>}
       <label className="cards-field">
-        署名
+        {options.quote ? '出处' : '署名'}
         <Input
-          id="cards-signature" autoComplete="off" placeholder="可选" value={options.signature}
-          onChange={event => update({ signature: event.target.value })}
+          id={options.quote ? 'cards-quote-source' : 'cards-signature'} autoComplete="off" placeholder="可选"
+          value={options.quote ? options.quoteSource : options.signature}
+          onChange={event => update({ [options.quote ? 'quoteSource' : 'signature']: event.target.value })}
         />
       </label>
-      <div className="cards-checks">
-        <label>
-          <input
-            id="cards-cover" type="checkbox" checked={options.cover}
-            onChange={event => update({ cover: event.target.checked })}
-          />
-          添加封面
-        </label>
-        {options.cover && content?.blocks.some(block => block.kind === 'image') && (
-          <label>
-            <input
-              id="cards-cover-image" type="checkbox" checked={options.coverImage}
-              onChange={event => update({ coverImage: event.target.checked })}
-            />
-            使用首图
-          </label>
-        )}
-      </div>
-      {options.cover && (
-        <label className="cards-field">
-          封面标题
-          <Input
-            id="cards-cover-title" autoComplete="off" placeholder={content?.title || '默认使用文稿标题'}
-            value={options.coverTitle}
-            onChange={event => update({ coverTitle: event.target.value })}
-          />
-        </label>
-      )}
+      {!options.quote && <CoverSettings options={options} content={content} update={update} />}
     </>
   );
 }
@@ -129,9 +186,15 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
   const [request, setRequest] = useState<{ scope: CardScope }>({ scope: input.hasSelection ? 'selection' : 'document' });
   const [content, setContent] = useState<CardContent | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [options, setOptions] = useState(DEFAULT_CARD_OPTIONS);
+  const [initial] = useState(() => lastCardSettings(!!input.quote));
+  const [options, setOptions] = useState(initial.options);
   const [expanded, setExpanded] = useState(false);
-  const [format, setFormat] = useState<CardFormat>('png');
+  const [adjusting, setAdjusting] = useState(false);
+  const [pendingBreak, setPendingBreak] = useState<{
+    blockIndex: number;
+    previous: CardOptions['breaks'];
+  } | null>(null);
+  const [format, setFormat] = useState<CardFormat>(initial.format);
   const [index, setIndex] = useState(0);
   const [drawError, setDrawError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -156,13 +219,25 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
     setLoadError('');
     setNotice(null);
     setIndex(0);
+    setOptions(current => ({ ...current, breaks: undefined }));
+    setAdjusting(false);
     setRequest({ scope });
   }
 
   function update(changes: Partial<CardOptions>) {
     setNotice(null);
-    if (changes.cover !== undefined || changes.ratio || changes.byHeading !== undefined) setIndex(0);
+    if (changes.cover !== undefined || changes.ratio || changes.byHeading !== undefined ||
+        changes.coverTemplate || changes.coverTitle !== undefined || changes.coverSubtitle !== undefined ||
+        changes.coverAuthor !== undefined || changes.coverImage !== undefined) setIndex(0);
+    if (changes.ratio === 'long') setAdjusting(false);
     setOptions(current => ({ ...current, ...changes }));
+  }
+
+  function toggleBreak(anchor: CardAnchor) {
+    const breaks = new Map(options.breaks);
+    breaks.set(anchor.blockIndex, !anchor.breakBefore);
+    setPendingBreak({ blockIndex: anchor.blockIndex, previous: options.breaks });
+    update({ breaks });
   }
 
   // Keep the exact book used by the canvas for both export actions.
@@ -175,12 +250,33 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
     }
   }, [content, options]);
   const count = book?.pages.length ?? 0;
-  const current = Math.min(index, Math.max(0, count - 1));
+  const followed = pendingBreak && book
+    ? book.pages.findIndex(page => page.anchors?.some(anchor => anchor.blockIndex === pendingBreak.blockIndex))
+    : -1;
+  const current = followed >= 0 ? followed : Math.min(index, Math.max(0, count - 1));
   const page = book?.pages[current];
   const long = options.ratio === 'long';
 
   useLayoutEffect(() => {
-    setIndex(current);
+    if (!pendingBreak) return;
+    setPendingBreak(null);
+    const { blockIndex, previous } = pendingBreak;
+    // A split past the batch limit should only undo this particular split.
+    if (layoutError) {
+      setOptions(options => ({ ...options, breaks: previous }));
+      setNotice({ message: layoutError, error: true });
+      return;
+    }
+    const target = stage.current?.querySelector<HTMLButtonElement>(`[data-block="${blockIndex}"]`);
+    (target ?? stage.current)?.focus({ preventScroll: true });
+    if (stage.current) stage.current.scrollTop = target?.offsetTop ?? 0;
+    if (!target && options.breaks?.get(blockIndex) === false && followed >= 0) {
+      setNotice({ message: '上一页空间不足，已按内容自动分页' });
+    }
+  }, [pendingBreak, followed, options.breaks, layoutError]);
+
+  useLayoutEffect(() => {
+    if (page) setIndex(current);
     setDrawError('');
     const sheet = canvas.current;
     if (!sheet || !book || !page) return;
@@ -195,8 +291,7 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
     };
   }, [book, current, page]);
 
-  function turn(step: number) {
-    const next = current + step;
+  function go(next: number) {
     if (saving || next < 0 || next >= count) return;
     setNotice(null);
     setIndex(next);
@@ -209,11 +304,30 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    turn(event.key === 'ArrowLeft' ? -1 : 1);
+    go(current + (event.key === 'ArrowLeft' ? -1 : 1));
   }
 
   const previewError = loadError || layoutError || drawError;
   const canSave = !!page && !previewError && !saving;
+  useEffect(() => {
+    if (book && !previewError) rememberCardSettings(options, format);
+  }, [book, previewError, options, format]);
+  const canAdjust = !long && (adjusting || !!options.breaks?.size || book?.pages.some(sheet =>
+    sheet.anchors?.some(anchor => anchor.breakBefore || !anchor.pageStart)));
+
+  async function copy() {
+    if (!canSave || !canvas.current) return;
+    setSaving(true);
+    setNotice(null);
+    try {
+      await copyCardImage(canvas.current);
+      setNotice({ message: '已复制图片' });
+    } catch (error) {
+      setNotice({ message: toErrorMessage(error), error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function save(target: number | null) {
     if (!book || !canSave) return;
@@ -247,13 +361,17 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
           if (event.target instanceof HTMLElement) event.target.focus();
         }}
         onKeyDown={handleKeys}
-        onEscapeKeyDown={event => { if (event.isComposing || saving) event.preventDefault(); }}
+        onEscapeKeyDown={event => {
+          if (event.isComposing || saving || (event.target instanceof Element && event.target.closest('.cards-presets form'))) {
+            event.preventDefault();
+          }
+        }}
         aria-busy={saving}
       >
         <DialogHeader>
-          <DialogTitle>图文导出</DialogTitle>
+          <DialogTitle>{input.quote ? '摘录卡片' : '图文导出'}</DialogTitle>
           <DialogDescription className="sr-only">使用左右方向键翻页，按 Esc 返回文稿。</DialogDescription>
-          {input.hasSelection && (
+          {input.hasSelection && !input.quote && (
             <select
               id="cards-scope" aria-label="导出范围" value={request.scope} disabled={saving}
               onChange={event => reload(event.target.value as CardScope)}
@@ -262,7 +380,22 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
               <option value="selection">选区</option>
             </select>
           )}
+          {canAdjust && (
+            <Button
+              id="cards-adjust" size="sm" variant={adjusting ? 'secondary' : 'ghost'}
+              disabled={saving} aria-pressed={adjusting}
+              onClick={() => { setAdjusting(!adjusting); setExpanded(false); }}
+            >
+              {adjusting ? '完成分页' : '调整分页'}
+            </Button>
+          )}
           <div className="cards-tools">
+            <select
+              id="cards-template" aria-label="图文模板" value={options.template} disabled={saving}
+              onChange={event => update({ template: event.target.value as CardOptions['template'] })}
+            >
+              <Templates />
+            </select>
             <select
               id="cards-ratio" aria-label="图片比例" value={options.ratio} disabled={saving}
               onChange={event => update({ ratio: event.target.value as CardOptions['ratio'] })}
@@ -282,25 +415,42 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
             </select>
             <Button
               id="cards-settings" variant={expanded ? 'secondary' : 'ghost'} size="sm"
-              aria-expanded={expanded} aria-controls="cards-options" onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded} aria-controls="cards-options" disabled={saving} aria-label="更多设置"
+              onClick={() => { setExpanded(!expanded); setAdjusting(false); }}
             >
               <SlidersHorizontal size={14} aria-hidden="true" />
-              更多设置
+              <span>更多设置</span>
             </Button>
           </div>
         </DialogHeader>
+        {adjusting && (
+          <div className="cards-break-tools">
+            <span>点击段落在段前分页，点 − 取消。仅本次导出有效。</span>
+            <Button
+              variant="ghost" size="sm" id="cards-reset-breaks" disabled={saving || !options.breaks?.size}
+              onClick={() => update({ breaks: undefined })}
+            >重置分页</Button>
+          </div>
+        )}
         <div className="cards-body">
           <fieldset id="cards-options" hidden={!expanded} disabled={saving} aria-label="排版设置">
+            <CardPresets
+              options={options} format={format}
+              apply={preset => { update(preset.options); setFormat(preset.format); }}
+            />
             <CardSettings options={options} content={content} count={count} update={update} />
           </fieldset>
           <div
             ref={stage} className="cards-stage" tabIndex={0} role="region" aria-label="图文预览"
-            data-long={long || undefined}
+            data-long={long || undefined} data-adjusting={adjusting || undefined}
           >
             <canvas
               ref={canvas} hidden={!page || !!previewError} role="img"
               aria-label={page && `第 ${current + 1} 页，${page.text}`}
             />
+            {adjusting && page && content && !previewError && (
+              <PageBreaks canvas={canvas} content={content} page={page} change={toggleBreak} disabled={saving} />
+            )}
             {previewError ? (
               <div role="alert">
                 {previewError}
@@ -311,6 +461,9 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
             )}
           </div>
         </div>
+        {adjusting && book && count > 1 && (
+          <PageThumbnails book={book} current={current} disabled={saving} go={go} />
+        )}
         {!!content?.warnings.length && (
           <div className="cards-warnings" role="status">{content.warnings.join(' · ')}</div>
         )}
@@ -320,20 +473,27 @@ function CardsDialog({ api, input }: { api: ModalApi; input: CardsInput }) {
             <div className="cards-paging">
               <Button
                 id="cards-prev" variant="ghost" size="icon" aria-label="上一页" title="上一页（←）"
-                disabled={saving || !current} onClick={() => turn(-1)}
+                disabled={saving || !current} onClick={() => go(current - 1)}
               >
                 <ChevronLeft size={17} aria-hidden="true" />
               </Button>
               <span aria-live="polite">{current + 1} / {count}</span>
               <Button
                 id="cards-next" variant="ghost" size="icon" aria-label="下一页" title="下一页（→）"
-                disabled={saving || current + 1 >= count} onClick={() => turn(1)}
+                disabled={saving || current + 1 >= count} onClick={() => go(current + 1)}
               >
                 <ChevronRight size={17} aria-hidden="true" />
               </Button>
             </div>
           )}
           {page && <span className="cards-size">{page.width} × {page.height} px</span>}
+          <Button
+            id="cards-copy" variant="ghost" disabled={!canSave} onClick={copy}
+            title="复制本页为 PNG 图片" aria-label="复制本页"
+          >
+            <Copy size={15} aria-hidden="true" />
+            <span>复制本页</span>
+          </Button>
           <select
             id="cards-format" aria-label="图片格式" disabled={saving} value={format}
             onChange={event => {

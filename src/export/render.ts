@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core';
-import { DOMSerializer, Fragment, type DOMOutputSpec, type Node as PMNode } from '@tiptap/pm/model';
+import { DOMSerializer, Fragment, type DOMOutputSpec, type Node as PMNode, type ResolvedPos } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
 import { lowlight } from '../editor/extensions';
 import { preparePreservedMarkdownExport } from '../editor/preserved-markdown';
 import { fileNameFromPath, isExternalOpenableUrl } from '../lib/url';
@@ -12,7 +13,19 @@ const headingLabels = new WeakMap<HTMLElement, string[]>();
 
 type DocumentSnapshot = Pick<Editor, 'schema' | 'markdown' | 'state'>;
 
-function documentContent(editor: DocumentSnapshot, source: string | null, selectionOnly: boolean): Fragment {
+// A text slice retains its ancestors but drops earlier siblings along its left edge.
+function numberSelectedLists(fragment: Fragment, $from: ResolvedPos, depth = 1): Fragment {
+  const node = fragment.firstChild;
+  if (!node || depth > $from.depth) return fragment;
+  const content = numberSelectedLists(node.content, $from, depth + 1);
+  const skipped = node.type.name === 'orderedList' ? $from.index(depth) : 0;
+  const first = skipped
+    ? node.type.create({ ...node.attrs, start: Number(node.attrs.start ?? 1) + skipped }, content, node.marks)
+    : node.copy(content);
+  return fragment.replaceChild(0, first);
+}
+
+function documentContent(editor: DocumentSnapshot, source: string | null, selectionOnly: boolean, cards: boolean): Fragment {
   if (source !== null) {
     if (!editor.markdown) throw new Error('无法解析 Markdown 源码');
     return editor.schema.nodeFromJSON(editor.markdown.parse(source)).content;
@@ -21,6 +34,7 @@ function documentContent(editor: DocumentSnapshot, source: string | null, select
   if (!selectionOnly || selection.empty) return doc.content;
 
   const { content } = selection.content();
+  if (cards && selection instanceof TextSelection) return numberSelectedLists(content, selection.$from);
   // A rectangular cell selection can return just the selected rows.
   if (content.firstChild?.type.name === 'tableRow') {
     return Fragment.from(editor.schema.nodes.table.create(null, content));
@@ -84,7 +98,7 @@ function newArticle(): HTMLElement {
 export function captureDocument(
   editor: DocumentSnapshot, source: string | null, selectionOnly: boolean, target?: 'cards',
 ): HTMLElement {
-  const content = documentContent(editor, source, selectionOnly);
+  const content = documentContent(editor, source, selectionOnly, target === 'cards');
   const article = newArticle();
   const nodes = DOMSerializer.nodesFromSchema(editor.schema);
   const labels: string[] = [];

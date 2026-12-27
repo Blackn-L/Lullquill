@@ -50,6 +50,7 @@ await section('themes-and-narrow', async () => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await resetFreshWelcome();
   await page.evaluate(() => localStorage.removeItem('lullquill.theme'));
+  await page.emulateMedia({ colorScheme: 'dark' });
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForSelector('.tiptap');
   await sleep(220);
@@ -67,7 +68,7 @@ await section('themes-and-narrow', async () => {
 
   await page.locator('#theme-tag').click();
   await sleep(140);
-  eq(await page.locator('[role="menuitemradio"]').count(), 3, 'theme menu exposes three radio options');
+  eq(await page.locator('[role="menuitemradio"]').count(), 4, 'theme menu offers three palettes and system mode');
   eq(await page.locator('[data-theme-option="github-light"]').getAttribute('aria-checked'), 'true', 'current theme is checked in menu');
   await page.screenshot({ path: path.join(shots, '90-theme-menu-light.png') });
   await page.locator('[data-theme-option="github-dark"]').click();
@@ -78,6 +79,30 @@ await section('themes-and-narrow', async () => {
   eq(t.stored, 'github-dark', 'GitHub Dark persists to local storage');
   eq(t.canvas, 'rgb(13, 17, 23)', 'dark theme paints token canvas');
   await page.screenshot({ path: path.join(shots, '91-theme-dark-1180.png') });
+
+  const system = page.locator('[data-theme-option="system"]');
+  await page.locator('#theme-tag').click();
+  await system.click();
+  t = await themeState();
+  eq(t.stored, 'system', 'system mode persists even when its palette matches the manual choice');
+  check(t.label.includes('跟随系统') && t.label.includes('GitHub 深色'), 'trigger exposes system mode and resolved dark palette');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.locator('#theme-tag').click();
+  eq(await system.getAttribute('aria-checked'), 'true', 'saved system preference is selected after reload');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForSelector('#theme-tag[data-theme="github-light"]');
+  t = await themeState();
+  check(t.theme === 'github-light' && !t.dark && t.label.includes('GitHub 浅色'), 'system changes update the open menu and trigger');
+  eq(t.stored, 'system', 'system changes preserve the preference');
+  eq(await system.getAttribute('aria-checked'), 'true', 'system radio stays checked across palette changes');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForSelector('#theme-tag[data-theme="github-dark"]');
+  await page.locator('[data-theme-option="github-dark"]').click();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  t = await themeState();
+  check(t.stored === 'github-dark' && t.dark && !t.label.includes('跟随系统'), 'choosing the active palette manually stops following the system');
+  await page.emulateMedia({ colorScheme: null });
 
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForSelector('#theme-tag');
