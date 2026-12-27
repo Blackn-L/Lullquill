@@ -99,6 +99,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 
 - `tests/card-*.test.ts` 覆盖图文内容转换、中英文换行、手动和自动分页、长图上限、封面与逐页编码。首屏依赖测试检查按需加载。
 - `node scripts/e2e-check.ts card-output` 检查菜单开关、排版和源码选区、图片回退、翻页、保存取消后重试、返回文稿时的焦点与选区。浏览器解码后逐像素对比预览与第一张 PNG，并检查 JPEG 尺寸。
+- `node scripts/e2e-check.ts writing-layout` 检查两种编辑模式中的中文排版预览、章节拖动和键盘移动、撤销、四套图文模板、窄屏分页定位、缩略图跳页、分页重置和导出范围隔离。
 - `card_export.rs` 测试格式校验、保留文件名、重复导出和失败清理。桌面验收时在同一目录连续导出两批，确认生成不同文件夹、页码顺序正确，再取消单页保存并核对源文稿。
 
 - `tests/export-render.test.ts` 覆盖双模式内容提取、选区、代码高亮、表格、任务列表、图片及链接过滤、HTML 转义和剪贴板双格式。

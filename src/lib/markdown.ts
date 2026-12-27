@@ -1,4 +1,6 @@
 export interface OutlineHeading {
+  /** Headings inside another block are navigable but move with that block. */
+  nested?: boolean;
   /** Heading level, 1–6. */
   level: number;
   /** Plain text, trimmed. */

@@ -243,8 +243,9 @@ await section('formatting-and-table-tools', async () => {
   const fDisabled = await page.locator('.menu-panel .menu-item:disabled').count();
   const fEnabled = await page.locator('.menu-panel .menu-item:not(:disabled)').count();
   check(
-    fDisabled > 0 && fEnabled === 1 && (await menuItem('format.assets').isEnabled()),
-    'format menu in source mode disables rich-only items but keeps 图片资源… enabled',
+    fDisabled > 0 && fEnabled === 2 && (await menuItem('format.assets').isEnabled()) &&
+      (await menuItem('format.chinese').isEnabled()),
+    'source mode supports image management and Chinese typography in the format menu',
     `${fDisabled}/${fEnabled}`,
   );
   await press('Escape');

@@ -29,6 +29,12 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 
 ## Features
 
+### In development for v0.1.6
+
+- Preview Chinese punctuation, spacing between Chinese and Latin text or digits, and spacing between numbers and units. Apply the selected rules to a selection or the whole document in one undoable edit.
+- Drag a heading in the outline or press `Alt+↑/↓` to move a section and all its subsections among sibling headings.
+- Choose Classic, Magazine, Notes, or Minimal for image export. Click paragraphs to adjust page breaks in the preview and use thumbnails to jump between pages. Changes apply to the current export.
+
 ### New in v0.1.5
 
 - **PDF export and printing.** Use **File → Export PDF…** to choose paper size, orientation, margins, and theme, and toggle page numbers, syntax highlighting, and images. For direct printing, choose **File → Print…** (`Ctrl+P`).

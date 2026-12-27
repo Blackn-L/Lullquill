@@ -106,6 +106,31 @@ describe('cards preview dialog', () => {
     expect(control<HTMLButtonElement>('#cards-save').disabled).toBe(false);
   });
 
+  it('keeps previous breaks and the current page if a new split exceeds the page limit', async () => {
+    const chapters = { ...content, blocks: Array(3).fill(content.blocks[0]) };
+    vi.mocked(layoutCards).mockImplementation((_, options) => {
+      if (options.breaks?.get(2)) throw new Error('超过 500 页');
+      const split = options.breaks?.get(1) === true;
+      const anchors = [
+        { blockIndex: 1, y: 200, breakBefore: split },
+        { blockIndex: 2, y: 400, breakBefore: false },
+      ];
+      const page = { ...pages[0], anchors };
+      return { ...book, pages: split ? [pages[0], page] : [page] };
+    });
+    void openCardsDialog(host, { ...input, load: async () => chapters });
+    await vi.waitFor(() => expect(book.draw).toHaveBeenCalled());
+    control('#cards-adjust').click();
+    await vi.waitFor(() => expect(control('[data-block="1"]').dataset.break).toBe('false'));
+    control('[data-block="1"]').click();
+    await vi.waitFor(() => expect(control('.cards-paging span').textContent).toBe('2 / 2'));
+    control('[data-block="2"]').click();
+    await vi.waitFor(() => expect(control('.cards-notice').textContent).toContain('超过 500 页'));
+    expect(control('.cards-paging span').textContent).toBe('2 / 2');
+    expect(control('[data-block="1"]').dataset.break).toBe('true');
+    expect(control<HTMLButtonElement>('#cards-save').disabled).toBe(false);
+  });
+
   it('saves the displayed book and page, allows retry, and reports batch progress', async () => {
     void openCardsDialog(host, input);
     await vi.waitFor(() => expect(book.draw).toHaveBeenCalled());

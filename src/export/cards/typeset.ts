@@ -1,10 +1,10 @@
 import type { CardBlock, CardOptions, CardRun } from './types';
+import { cardStyle, sans, serif } from './templates';
 
 export const WIDTH = 1080;
 export const MAX_HEIGHT = 15000;
 export const LONG_ERROR = `长图高度超过 ${MAX_HEIGHT} 像素，请改用分页比例。`;
-export const sans = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
-const serif = '"Songti SC","STSong","Noto Serif CJK SC","SimSun",serif';
+export { sans };
 const mono = '"SFMono-Regular",Consolas,monospace';
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'grapheme' }) : null;
 
@@ -39,24 +39,23 @@ export interface Line {
 }
 
 function typography(block: TextBlock, options: CardOptions, coverSize?: number) {
-  const { fontSize, lineHeight, font, theme, ratio } = options;
-  const display = theme === 'white' ? sans : serif;
+  const { fontSize, lineHeight, font } = options;
+  const { margin, heading, quote } = cardStyle(options);
   if (block.kind === 'heading') {
-    const square = ratio === '1:1';
-    const sizes = square ? [72, 66, 56] : [104, 78, 58];
     const level = Math.min(block.level, 3);
-    const size = coverSize ?? Math.max(sizes[level - 1], fontSize + 4);
-    return { size, step: Math.round(size * (level === 1 ? 1.32 : 1.45)), family: display, bold: true };
+    const size = coverSize ?? Math.max(heading.sizes[level - 1], fontSize + 4);
+    const step = Math.round(size * (level === 1 ? heading.leading : 1.45));
+    return { size, step, family: heading.family, bold: heading.bold, margin };
   }
   if (block.kind === 'quote') {
-    const size = fontSize + 5;
-    return { size, step: Math.round(size * (lineHeight + 0.03)), family: display, bold: true };
+    return { ...quote, step: Math.round(quote.size * (lineHeight + 0.03)), margin: margin + quote.inset };
   }
   if (block.kind === 'code') {
     const size = Math.round(fontSize * 0.82);
-    return { size, step: Math.round(size * lineHeight), family: mono, bold: false };
+    return { size, step: Math.round(size * lineHeight), family: mono, bold: false, margin };
   }
-  return { size: fontSize, step: Math.round(fontSize * lineHeight), family: font === 'serif' ? serif : sans, bold: false };
+  const family = font === 'serif' ? serif : sans;
+  return { size: fontSize, step: Math.round(fontSize * lineHeight), family, bold: false, margin };
 }
 
 const opening = /^[「『（《【〈〔〖“‘([{]$/u;
@@ -97,7 +96,7 @@ function joinSpans(chars: Span[]) {
 
 export function typeset(block: TextBlock, options: CardOptions, measure: Measure, cover?: { size: number; maxTitle: number }) {
   const style = typography(block, options, cover?.size);
-  const maxWidth = WIDTH - 2 * options.margin;
+  const maxWidth = WIDTH - 2 * style.margin;
   const code = block.kind === 'code';
   const runs = block.runs.map(run => {
     const size = run.code && !code ? Math.round(style.size * 0.87) : style.size;
@@ -165,7 +164,10 @@ export function typeset(block: TextBlock, options: CardOptions, measure: Measure
     width += advance;
   }
   if (chars.length) flush();
-  return { kind: block.kind, level: block.kind === 'heading' ? block.level : 0, lines, step: style.step };
+  return {
+    kind: block.kind, level: block.kind === 'heading' ? block.level : 0,
+    lines, step: style.step, margin: style.margin,
+  };
 }
 
 export function ellipsize(text: string, font: string, width: number, measure: Measure) {

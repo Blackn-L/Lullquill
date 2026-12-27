@@ -1,0 +1,82 @@
+.modal-card.modal--typeset {
+  --lq-modal-width: 620px;
+}
+
+.modal--typeset .modal-header {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.modal--typeset select {
+  color: var(--lq-text);
+  font-size: 13px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.modal--typeset fieldset,
+.modal--typeset label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal--typeset fieldset {
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-bottom: 12px;
+}
+
+.modal--typeset label {
+  min-height: 28px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.modal--typeset input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--lq-accent);
+}
+
+.typeset-preview {
+  max-height: 48dvh;
+  overflow: auto;
+  border-block: 1px solid var(--lq-border-soft);
+  outline-offset: -2px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.typeset-preview dl {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  gap: 5px 10px;
+  padding: 14px 0;
+}
+
+.typeset-preview dl + dl {
+  border-top: 1px solid var(--lq-border-soft);
+}
+
+.typeset-preview dt,
+.modal--typeset .modal-footer__spacer {
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.typeset-preview dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.typeset-preview dd:first-of-type,
+.typeset-preview p {
+  color: var(--lq-text-muted);
+}
+
+.typeset-preview p {
+  padding: 30px 0;
+  text-align: center;
+}

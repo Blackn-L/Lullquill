@@ -1,9 +1,8 @@
 import { desktop } from '../../bridge';
 import { encodeBase64, MAX_IMAGE_BYTES } from '../../images/image-assets';
-import type { CardBook, CardFormat } from './types';
+import { MAX_CARDS, type CardBook, type CardFormat } from './types';
 
 // Keep in sync with card_export.rs. IPC and ZIP both need a second copy of the batch.
-const MAX_CARDS = 500;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
 interface SaveOptions {

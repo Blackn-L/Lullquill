@@ -51,6 +51,21 @@
   margin-left: auto;
 }
 
+#cards-adjust {
+  order: 1;
+}
+
+.cards-break-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: max-content;
+  padding: 0 var(--cards-inset) 8px;
+  font-size: 12px;
+  color: var(--lq-text-muted);
+}
+
 .cards-body {
   display: flex;
   flex: 1;
@@ -90,6 +105,99 @@
 .cards-stage[data-long] canvas {
   width: min(100%, 560px);
   max-height: none;
+}
+
+.cards-stage[data-adjusting] {
+  position: relative;
+  padding: 12px 28px;
+}
+
+/* Short windows scroll through a legible page instead of shrinking the
+   paragraph targets to a few pixels. The overlay shares the canvas inset. */
+.cards-stage[data-adjusting] canvas {
+  max-height: max(100%, 440px);
+}
+
+.cards-breaks {
+  position: absolute;
+  pointer-events: none;
+}
+
+.cards-breaks button {
+  position: absolute;
+  left: 0;
+  width: calc(100% + 26px);
+  padding: 0;
+  background: transparent;
+  color: var(--lq-text-muted);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.cards-breaks svg {
+  position: absolute;
+  right: 5px;
+  top: 0;
+  transform: translateY(-20%);
+  pointer-events: none;
+}
+
+.cards-breaks button[data-break='true'],
+.cards-breaks button:is(:hover, :focus-visible) {
+  color: var(--lq-accent);
+}
+
+.cards-breaks button:is(:hover, :focus-visible)::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: 1%;
+  right: 24px;
+  border-top: 1px dashed currentColor;
+  pointer-events: none;
+}
+
+.cards-thumbnails {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  padding: 6px var(--cards-inset);
+  border-bottom: 1px solid var(--lq-border-soft);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.cards-thumbnails button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px 3px 3px;
+  color: var(--lq-text-muted);
+  font-size: 12px;
+  border-radius: var(--lq-radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.cards-thumbnails button:first-child { margin-left: auto; }
+.cards-thumbnails button:last-child { margin-right: auto; }
+
+.cards-thumbnails canvas {
+  flex: none;
+  width: auto;
+  height: clamp(32px, 6dvh, 60px);
+  box-shadow: 0 0 0 1px var(--lq-border-soft);
+}
+
+.cards-thumbnails button:hover {
+  background: var(--lq-surface-hover);
+}
+
+.cards-thumbnails [aria-current] {
+  background: var(--lq-surface-active);
+  box-shadow: inset 0 0 0 1px var(--lq-border-strong);
+  color: var(--lq-text);
 }
 
 #cards-options[hidden],
@@ -261,11 +369,16 @@
   }
 }
 
-@media (max-width: 620px) {
+@media (max-width: 745px) {
   .modal--cards .modal-header {
     flex-wrap: wrap;
     gap: 4px 10px;
     padding-right: var(--cards-inset);
+  }
+
+  #cards-adjust {
+    order: 0;
+    padding-inline: 6px;
   }
 
   .cards-tools {
@@ -273,6 +386,27 @@
     justify-content: space-between;
     gap: 4px;
   }
+}
+
+@media (max-width: 390px) {
+  #cards-settings span {
+    display: none;
+  }
+
+  .modal--cards select {
+    padding-inline: 2px;
+  }
+
+  .modal--cards .modal-header {
+    column-gap: 4px;
+  }
+
+  .cards-break-tools {
+    padding-bottom: 4px;
+  }
+}
+
+@media (max-width: 620px) {
 
   .cards-paging {
     gap: 4px;

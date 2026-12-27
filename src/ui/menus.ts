@@ -102,6 +102,7 @@ export const MENUS: MenuDef[] = [
       { kind: 'item', id: 'format.image', label: '图片…', shortcut: 'Ctrl+Shift+I', icon: 'image', richOnly: true },
       separator,
       { kind: 'item', id: 'format.assets', label: '图片资源…' },
+      { kind: 'item', id: 'format.chinese', label: '中文自动排版…' },
       separator,
       { kind: 'item', id: 'format.clear', label: '清除格式', icon: 'clearFormat', richOnly: true },
     ],
@@ -198,6 +199,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: '返回上次位置', keys: 'Ctrl+[' },
       { label: '切换大纲', keys: 'Ctrl+Shift+L' },
+      { label: '在大纲中移动同级章节', keys: 'Alt+↑/↓' },
       { label: '源码模式', keys: 'Ctrl+/' },
       { label: '切换专注写作', keys: 'Ctrl+Shift+F' },
       { label: '退出专注写作', keys: 'Esc' },

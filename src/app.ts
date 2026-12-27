@@ -7,6 +7,7 @@ import {
 } from './bridge';
 import { EditorSession, type DocumentState } from './editor/editor-session';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
+import { moveOutlineSection, outlineMoveTarget } from './editor/outline-move';
 import { insertMarkdownFromClipboard } from './editor/paste';
 import { replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { outputDocument, type OutputCommand } from './export/output';
@@ -69,6 +70,7 @@ import { loadDialogs } from './ui/lazy-dialogs';
 import { MenuBar, type MenuItemState } from './ui/menubar';
 import { ModalHost, preloadModalRuntime } from './ui/modal';
 import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition, trackReadingPosition } from './ui/mode-view';
+import { installOutlineSort, type OutlineSortSession } from './ui/outline-sort';
 import { measureSourceHeadings } from './ui/source-layout';
 import { TableTools } from './ui/table-tools';
 import { mountToaster, notify, type NoticeKind } from './ui/toaster';
@@ -1178,6 +1180,7 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private bindEvents(): void {
+    this.disposers.push(installOutlineSort(this.outlineList, this.outlineNav, () => this.beginOutlineSort()));
     this.on(window, 'keydown', this.onGlobalKeyDown, true);
     this.on(window, 'resize', () => {
       this.scheduleTableUpdate();
@@ -1258,7 +1261,14 @@ export class LullquillApp {
       event.stopPropagation();
     }, true);
     this.on(this.editorMount, 'click', event => this.onEditorClick(event));
-    this.on(this.sourceEditor, 'input', () => this.handleSourceInput());
+    this.on(this.sourceEditor, 'input', event => {
+      this.handleSourceInput();
+      if (this.state.outlineOpen && event instanceof InputEvent &&
+        (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
+        this.currentHeadings();
+        this.updateOutlineActiveByCaret();
+      }
+    });
     this.on(this.sourceEditor, 'keydown', event => this.onSourceKeyDown(event));
     this.on(this.sourceEditor, 'blur', () => { this.sourceTabExit = false; });
     this.on(this.sourceEditor, 'keyup', () => {
@@ -1493,12 +1503,13 @@ export class LullquillApp {
     if (!doc) {
       return headings;
     }
-    doc.descendants((node, pos) => {
+    doc.descendants((node, pos, parent) => {
       if (node.type.name === 'heading') {
         headings.push({
           level: Number(node.attrs.level) || 1,
           text: node.textContent.trim() || '无标题',
           pos,
+          nested: parent !== doc,
         });
         return false;
       }
@@ -1545,6 +1556,24 @@ export class LullquillApp {
   private async showWritingStats(): Promise<void> {
     const dialog = await this.loadDocumentDialog(() => import('./ui/writing-stats'));
     dialog?.openWritingStatsDialog(this.modalHost, this.editor, this.mode === 'source' ? this.sourceEditor : null);
+  }
+
+  private async showChineseFormat(): Promise<void> {
+    const editor = this.editor;
+    if (!editor) return;
+    const epoch = this.workspace.activeEpoch;
+    const mode = this.mode;
+    const source = mode === 'source' ? this.sourceEditor : null;
+    const original = source ? source.value : editor.state.doc;
+    const isCurrent = () => !this.close.active && this.workspace.activeEpoch === epoch &&
+      this.editor === editor && this.mode === mode && !editor.isDestroyed &&
+      original === (source ? source.value : editor.state.doc);
+    const dialog = await this.loadDocumentDialog(() => import('./ui/chinese-format-dialog'));
+    if (!dialog || !isCurrent()) return;
+    this.focusEditor();
+    dialog.openChineseFormatDialog(this.modalHost, {
+      editor, source, isCurrent, onFailure: message => this.toast(message, 'error'),
+    });
   }
 
   private async showVersions(): Promise<void> {
@@ -2526,7 +2555,43 @@ export class LullquillApp {
     return this.headingList();
   }
 
-  private headingList(): Array<OutlineHeading | SourceHeading> {
+  private beginOutlineSort(): OutlineSortSession | null {
+    const editor = this.editor;
+    const mode = this.mode;
+    const epoch = this.workspace.activeEpoch;
+    const source = mode === 'source' ? this.sourceEditor : null;
+    const available = () => this.state.outlineOpen && !this.close.active && !this.modalHost.isOpen &&
+      !this.focusMode.active && this.workspace.activeEpoch === epoch && this.editor === editor && this.mode === mode;
+    if (!editor || !available() || (!source && editor.view.composing)) return null;
+    const content = source ? source.value : editor.state.doc;
+    const rendered = this.renderedHeadings;
+    if (!rendered) return null;
+    return {
+      headings: rendered,
+      move: (from, to, side) => {
+        if (!available() || content !== (source ? source.value : editor.state.doc)) return null;
+        // A debounced analysis may have been pending at pointer-down. Only
+        // act on the exact set of headings that the user saw.
+        this.currentHeadings();
+        if (this.renderedHeadings !== rendered) return null;
+        const moved = moveOutlineSection(editor, source, from, to, side);
+        if (moved === null) {
+          this.toast('无法移动该章节，请检查标题和正文结构。', 'info');
+          return null;
+        }
+        this.currentHeadings();
+        this.outlineLockUntil = performance.now() + 550;
+        this.setActiveOutline(moved, true);
+        if (source) {
+          const top = this.sourceHeadingTops()[moved] - source.clientHeight * SOURCE_READING_POSITION;
+          this.scrollToHeading(source, top);
+        }
+        return moved;
+      },
+    };
+  }
+
+  private headingList(): OutlineHeading[] {
     return this.mode === 'source' ? this.sourceHeadings : this.headings;
   }
 
@@ -2538,7 +2603,8 @@ export class LullquillApp {
     // position by index on click, so their labels and focus stay valid.
     if (
       rendered && headings.length === rendered.length &&
-      headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text)
+      headings.every((h, i) => h.level === rendered[i].level && h.text === rendered[i].text &&
+        !!h.nested === !!rendered[i].nested)
     ) {
       return;
     }
@@ -2570,6 +2636,10 @@ export class LullquillApp {
       button.style.setProperty('--outline-level', String(Math.min(6, Math.max(1, heading.level))));
       button.textContent = heading.text;
       button.title = heading.text;
+      if (outlineMoveTarget(headings, index, -1) !== null || outlineMoveTarget(headings, index, 1) !== null) {
+        button.title += ' · 拖动或按 ' + formatShortcut('Alt+↑/↓') + ' 移动同级章节';
+        button.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+      }
       button.addEventListener('click', () => this.onOutlineItemClick(index));
       item.appendChild(button);
       rows.appendChild(item);
@@ -2966,8 +3036,10 @@ export class LullquillApp {
       return;
     }
 
-    // The local image resource manager works in both rich and source mode.
-    // It is loaded on demand so the dialog bundle stays out of the entry chunk.
+    if (id === 'format.chinese') {
+      await this.showChineseFormat();
+      return;
+    }
     if (id === 'format.assets') {
       await this.openImageManagerDialog();
       return;
@@ -3129,6 +3201,10 @@ export class LullquillApp {
         editor.chain().focus().undo().run();
       } else {
         editor.chain().focus().redo().run();
+      }
+      if (this.state.outlineOpen) {
+        this.currentHeadings();
+        this.updateOutlineActiveByCursor();
       }
       return;
     }
@@ -3651,6 +3727,10 @@ export class LullquillApp {
       return;
     }
     if (inSource) {
+      if (this.outlineList.contains(target) && (code === 'KeyZ' || code === 'KeyY')) {
+        event.preventDefault();
+        void this.handleEditAction(shift || code === 'KeyY' ? 'redo' : 'undo');
+      }
       // Paragraph/format shortcuts are intentionally inert in source mode.
       return;
     }
@@ -3688,7 +3768,7 @@ export class LullquillApp {
           return;
         case 'KeyZ':
           event.preventDefault();
-          editor.chain().focus().redo().run();
+          void this.handleEditAction('redo');
           return;
         default:
           break;
@@ -3719,11 +3799,11 @@ export class LullquillApp {
           return;
         case 'KeyZ':
           event.preventDefault();
-          editor.chain().focus().undo().run();
+          void this.handleEditAction('undo');
           return;
         case 'KeyY':
           event.preventDefault();
-          editor.chain().focus().redo().run();
+          void this.handleEditAction('redo');
           return;
         case 'Digit0':
           event.preventDefault();

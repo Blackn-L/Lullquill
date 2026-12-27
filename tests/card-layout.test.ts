@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { paginate } from '../src/export/cards/layout';
+import { describe, expect, it, vi } from 'vitest';
+import { layoutCards, paginate } from '../src/export/cards/layout';
 import { DEFAULT_CARD_OPTIONS, type CardBlock, type CardOptions } from '../src/export/cards/types';
 import { typeset, type Line } from '../src/export/cards/typeset';
 
@@ -12,6 +12,7 @@ const manual: CardBlock = { kind: 'break' };
 const rule: CardBlock = { kind: 'rule' };
 const lineText = (line: Line) => line.spans.map(span => span.text).join('');
 const measure = () => 50;
+const templates = ['classic', 'magazine', 'notes', 'minimal'] as const;
 
 function layout(blocks: CardBlock[], options: Partial<CardOptions> = {}) {
   return paginate({ title: '题目', warnings: [], blocks }, { ...DEFAULT_CARD_OPTIONS, ...options }, measure);
@@ -47,6 +48,81 @@ describe('card line breaking', () => {
 });
 
 describe('card pagination', () => {
+  it('applies overrides to original indices and merges adjacent manual and heading breaks', () => {
+    const blocks = [manual, heading('甲'), manual, manual, paragraph(' '), heading('乙', 2),
+      manual, paragraph('丙'), heading('丁'), paragraph('戊'), rule, manual];
+    const breaks = new Map([[1, true], [5, false], [7, false], [8, false], [9, true]]);
+    expect(textPages(blocks)).toEqual([['甲'], ['乙'], ['丙'], ['丁', '戊']]);
+    expect(textPages(blocks, { breaks })).toEqual([['甲', '乙', '丙', '丁'], ['戊']]);
+    const flags = (options: Partial<CardOptions>) => layout(blocks, options).anchors.flat()
+      .map(anchor => [anchor.blockIndex, anchor.breakBefore]);
+    expect(flags({})).toEqual([[1, false], [5, true], [7, true], [8, true], [9, false]]);
+    expect(flags({ breaks })).toEqual([[1, false], [5, false], [7, false], [8, false], [9, true]]);
+    expect(layout(blocks, { ratio: 'long', breaks })).toEqual(layout(blocks, { ratio: 'long', byHeading: false }));
+    expect(flags({ ratio: 'long', breaks }).every(([, forced]) => !forced)).toBe(true);
+  });
+
+  it('keeps automatic overflow after cancellation and marks only the first visible line', () => {
+    const blocks = [paragraph('甲'.repeat(18 * 15)), manual, paragraph('乙'.repeat(18 * 32))];
+    const { pages, anchors } = layout(blocks, { breaks: new Map([[2, false]]) });
+    expect(pages).toHaveLength(4);
+    expect(anchors).toEqual([
+      [{ blockIndex: 0, y: 110, breakBefore: false, pageStart: true }],
+      [{ blockIndex: 2, y: 110, breakBefore: false, pageStart: true }], [], [],
+    ]);
+    const leading = layout([paragraph('甲'), manual, paragraph('\n'.repeat(31) + '乙')]);
+    expect(leading.pages).toHaveLength(2);
+    expect(leading.anchors[1]).toEqual([{ blockIndex: 2, y: 191, breakBefore: true, pageStart: true }]);
+  });
+
+  it('can split at the first anchor below continuation lines, including an image', () => {
+    for (const block of [paragraph('乙'), picture]) {
+      const blocks = [paragraph('甲'.repeat(18 * 16)), block, paragraph('丙')];
+      const { anchors } = layout(blocks);
+      expect(anchors[1][0]).toMatchObject({ blockIndex: 1, breakBefore: false, pageStart: false });
+      const split = layout(blocks, { breaks: new Map([[1, true]]) });
+      expect(split.anchors[1]).toEqual([]);
+      expect(split.anchors[2][0]).toMatchObject({ blockIndex: 1, breakBefore: true, pageStart: true });
+      expect(split.anchors[2][1]).toMatchObject({ blockIndex: 2, breakBefore: false, pageStart: false });
+    }
+  });
+
+  it('rejects visual breaks beyond 500 nonempty pages and can retry with the same source', () => {
+    const blocks = [...Array.from({ length: 499 }, () => heading('章')), paragraph('前'), paragraph('后'), manual];
+    const breaks = new Map([[499, true]]);
+    expect(layout(blocks, { breaks }).pages).toHaveLength(500);
+    breaks.set(500, true);
+    expect(() => layout(blocks, { breaks })).toThrow(/超过 500 页/);
+    breaks.delete(500);
+    expect(layout(blocks, { breaks }).pages).toHaveLength(500);
+    expect(() => layout(blocks, { breaks, cover: true })).toThrow(/超过 500 页/);
+  });
+
+  it('does not reserve space for a paragraph explicitly separated from a heading', () => {
+    const blocks = [paragraph('甲'.repeat(18 * 12)), heading('小节', 3), paragraph('下一页\n第二行')];
+    const pages = textPages(blocks, { breaks: new Map([[2, true]]) });
+    expect(pages[0].at(-1)).toBe('小节');
+    expect(pages[1]).toEqual(['下一页', '第二行']);
+  });
+
+  it.each(templates)('tracks body lines and pictures through a %s cover without renumbering', template => {
+    const blocks = [paragraph(' '), heading('题目'), paragraph('正文'), picture, rule, picture, paragraph('后记')];
+    const options = { template, breaks: new Map([[3, true], [5, true]]) };
+    const { pages, anchors } = layout(blocks, { ...options, cover: true });
+    expect(anchors[0]).toEqual([]);
+    expect(anchors.flat().map(start => start.blockIndex)).toEqual([2, 5, 6]);
+    expect(anchors[1][0].breakBefore).toBe(false);
+    const photo = pages[2][0];
+    expect(photo.kind).toBe('image');
+    expect(anchors[2][0]).toEqual({ blockIndex: 5, y: photo.y, breakBefore: true, pageStart: true });
+    const body = layout(blocks, options);
+    expect(body.anchors.flat().map(start => start.blockIndex)).toEqual([1, 2, 3, 5, 6]);
+    expect(body.anchors.flat().filter(start => start.breakBefore).map(start => start.blockIndex)).toEqual([3, 5]);
+    const long = layout(blocks, { ...options, cover: true, ratio: 'long' });
+    expect(long.pages).toHaveLength(1);
+    expect(long.anchors[0].map(start => start.blockIndex)).toEqual([2, 5, 6]);
+  });
+
   it('starts H1 and H2 on fresh pages, even when adjacent, and ignores redundant breaks', () => {
     const blocks = [manual, heading('甲'), heading('乙', 2), heading('丙', 3), rule, paragraph('丁'),
       manual, manual, heading('戊'), manual];
@@ -111,5 +187,92 @@ describe('card pagination', () => {
       return 50;
     })).toThrow(/长图.*15000.*分页/);
     expect(measured).toBeLessThan(4000);
+  });
+});
+
+describe('card templates and thumbnails', () => {
+  const quote: CardBlock = { kind: 'quote', runs: [{ text: '山中一夜雨' }] };
+  const wide: CardBlock = {
+    kind: 'image', image: { naturalWidth: 1600, naturalHeight: 800 } as HTMLImageElement, alt: '山水',
+  };
+
+  it('preserves classic by default and gives each template its own composition', () => {
+    const blocks = [heading('题目'), wide, heading('小节'), quote, wide];
+    expect(layout(blocks, { template: undefined })).toEqual(layout(blocks, { template: 'classic' }));
+    const books = templates.map(template => layout(blocks, { template, cover: true }));
+    const titlePositions = [];
+    const quotePositions = [];
+    const imageWidths = [];
+    for (const { pages } of books) {
+      const title = pages[0].find(item => item.kind === 'text')!;
+      const quotation = pages[1].find(item => item.kind === 'text' && item.role === 'quote')!;
+      const image = pages[1].find(item => item.kind === 'image')!;
+      titlePositions.push(title.x);
+      quotePositions.push(quotation.y);
+      imageWidths.push(image.width);
+    }
+    expect(new Set(titlePositions).size).toBe(3);
+    expect(new Set(quotePositions).size).toBe(4);
+    expect(new Set(imageWidths).size).toBe(4);
+  });
+
+  it.each(templates)('fits custom %s typography, images and a signature on a square page', template => {
+    const blocks = [heading('题目'), wide, heading('小节'), quote, paragraph('字'.repeat(100)), picture];
+    const { pages, anchors } = layout(blocks, {
+      template, cover: true, ratio: '1:1', margin: 140, signature: '作者', font: 'serif', fontSize: 64, lineHeight: 2,
+    });
+    expect(anchors.flat().map(start => start.blockIndex)).toEqual([2, 3, 4, 5]);
+    for (const page of pages) {
+      let bottom = 0;
+      for (const item of page) {
+        if (item.kind === 'rule') continue;
+        const top = item.kind === 'text' ? item.y - item.step / 2 : item.y;
+        expect(top).toBeGreaterThanOrEqual(bottom);
+        bottom = top + (item.kind === 'text' ? item.step : item.height);
+        expect(bottom).toBeLessThanOrEqual(1080 - 140 - 34);
+        expect(item.x).toBeGreaterThanOrEqual(0);
+        expect(item.x + (item.kind === 'text' ? item.line.width : item.width)).toBeLessThanOrEqual(1080);
+        if (item.kind === 'text' && item.role === 'paragraph') {
+          expect(item.line.spans[0].font).toContain('64px "Songti SC"');
+          expect(item.step).toBe(128);
+        }
+      }
+    }
+  });
+
+  it('uses the same full-size coordinates for thumbnails and export across paper colors', () => {
+    const ctx = {
+      measureText: () => ({ width: 50 }), scale: vi.fn(), drawImage: vi.fn(), strokeRect: vi.fn(),
+      fillRect: vi.fn(), fillText: vi.fn(), fillStyle: '',
+    };
+    const canvas = document.createElement('canvas');
+    const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    try {
+      const colors = new Set<string>();
+      ctx.fillRect.mockImplementation((x, y, width, height) => {
+        if (x === 0 && y === 0 && width === 1080 && height === 1440) colors.add(ctx.fillStyle);
+      });
+      for (const template of templates) {
+        for (const theme of ['paper', 'white', 'night'] as const) {
+          const blocks = [heading('题目'), paragraph('正文'), quote, wide];
+          const book = layoutCards({ title: '题目', blocks, warnings: [] }, { ...DEFAULT_CARD_OPTIONS, template, theme });
+          const page = book.pages[0];
+          expect(page.text).toBe('题目\n正文\n山中一夜雨\n山水');
+          expect(page.anchors?.map(start => start.blockIndex)).toEqual([0, 1, 2, 3]);
+          book.draw(canvas, 0, 0.25);
+          expect([canvas.width, canvas.height]).toEqual([270, 360]);
+          expect(ctx.scale).toHaveBeenLastCalledWith(0.25, 0.25);
+          const thumbnail = ctx.drawImage.mock.lastCall;
+          expect(thumbnail?.[2]).toBe(page.anchors?.[3].y);
+          book.draw(canvas, 0);
+          expect([canvas.width, canvas.height]).toEqual([1080, 1440]);
+          expect(ctx.drawImage.mock.lastCall).toEqual(thumbnail);
+        }
+      }
+      expect(colors.size).toBe(3);
+      expect(ctx.scale).toHaveBeenCalledTimes(12);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
