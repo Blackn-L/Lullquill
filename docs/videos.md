@@ -59,10 +59,10 @@ async function select(film) {
       :aria-label="current.title"
       width="1080"
       height="1920"
-      controls playsinline
+      controls controlslist="nodownload" playsinline
       @error="failed = true"
     ></video>
-    <p v-if="failed" role="status">暂时无法播放，可下载视频后观看。</p>
+    <p v-if="failed" role="status">暂时无法播放，请在列表中重新选择视频重试。</p>
   </div>
   <div class="playlist">
     <h1>视频介绍</h1>
@@ -83,9 +83,6 @@ async function select(film) {
         </button>
       </li>
     </ul>
-    <a class="download" href="https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_videos.zip">
-      下载全部视频（ZIP，38 MB）
-    </a>
   </div>
 </main>
 
@@ -172,8 +169,7 @@ async function select(film) {
   background: var(--vp-c-default-soft);
 }
 .poster:focus-visible,
-.playlist button:focus-visible,
-.download:focus-visible {
+.playlist button:focus-visible {
   outline: 2px solid var(--vp-c-brand-1);
   outline-offset: 2px;
 }
@@ -197,16 +193,6 @@ async function select(film) {
 }
 .duration {
   font-variant-numeric: tabular-nums;
-}
-.download {
-  display: inline-block;
-  margin: 22px 0 0 14px;
-  color: var(--vp-c-brand-1);
-  font-size: 14px;
-  font-weight: 500;
-}
-.download:hover {
-  text-decoration: underline;
 }
 @media (max-width: 720px) {
   .screening {
