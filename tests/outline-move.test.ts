@@ -1,7 +1,10 @@
 import { Editor } from '@tiptap/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEditorExtensions, settleTrailingNode } from '../src/editor/extensions';
-import { canMoveOutline, moveOutlineSection, outlineMoveTarget, outlineSection } from '../src/editor/outline-move';
+import {
+  canMoveOutline, moveOutlineSection, outlineMoveTarget, outlineSection, sourceOutlineHeadings,
+} from '../src/editor/outline-move';
+import { headingIds } from '../src/lib/heading-links';
 import { extractSourceHeadings, normalizeMarkdown } from '../src/lib/markdown';
 
 const editors: Editor[] = [];
@@ -75,6 +78,67 @@ describe('outline insertion points', () => {
 });
 
 describe('source chapter moves', () => {
+  it('stops copies and deletions before a Setext sibling, including its first line', () => {
+    const first = '## 同名\n\n甲段 🖋️\n\n### 子级\n\n甲子';
+    const tail = '同名\n---\n\n乙段\n\n# 尾\n\n尾段';
+    const { editor, source } = sourceEditor(first + '\n\n' + tail);
+    const headings = sourceOutlineHeadings(editor, source.value)!;
+    expect(headings.map(h => h.text)).toEqual(['同名', '子级', '同名', '尾']);
+    expect(headings[2]).toMatchObject({ level: 2, line: 8, pos: first.length + 2 });
+    const section = outlineSection(editor, source, headings, 0)!;
+    expect(section.markdown()).toBe(first);
+    expect(section.remove()).toBe(true);
+    expect(source.value).toBe(tail);
+  });
+
+  it('moves a multiline Setext chapter intact and locates the caret without searching subsequent headings', () => {
+    const first = '  第一行\n第二行\n===\n\n正文';
+    const next = '# 下一章\n\n尾';
+    const { editor, source } = sourceEditor(first + '\n\n' + next);
+    expect(moveOutlineSection(editor, source, 0, 1, 'after')).toBe(1);
+    expect(source.value).toBe(next + '\n\n' + first);
+    expect(source.selectionStart).toBe(source.value.indexOf('第一行'));
+  });
+
+  it('uses the editor block rules for horizontal lines, protected text and unnamed headings', () => {
+    const raw = [
+      '---\ntitle: 元数据\n---', '# 开始', '---', '~~~\n假标题\n===\n~~~',
+      '<!--\n注释\n---\n-->', '$$\n公式\n===\n$$', '#', '正文', '结尾\n===',
+    ].join('\n\n');
+    const { editor, source } = sourceEditor(raw);
+    const headings = sourceOutlineHeadings(editor, source.value)!;
+    expect(headings.map(h => h.text)).toEqual(['开始', '无标题', '结尾']);
+    expect(outlineSection(editor, source, headings, 0)?.markdown()).toContain('公式');
+    expect(outlineSection(editor, source, headings, 0)?.markdown()).not.toContain('正文');
+  });
+
+  it('shares visible heading labels and duplicate link IDs with rich text, retaining raw Markdown on move', () => {
+    const first = '## [同名](#开头)\n\n甲';
+    const next = '## **同名**\n\n乙';
+    const { editor, source } = sourceEditor(first + '\n\n' + next);
+    const headings = sourceOutlineHeadings(editor, source.value)!;
+    expect(headingIds(headings.map(h => h.text))).toEqual(['同名', '同名-1']);
+    expect(moveOutlineSection(editor, source, 0, 1, 'after')).toBe(1);
+    expect(source.value).toBe(next + '\n\n' + first);
+    expect(source.selectionStart).toBe(source.value.indexOf('[同名]'));
+  });
+
+  it('counts nested headings and references in the same order as rich navigation', () => {
+    const raw = [
+      '## [同名](#开头)', '> **同名**\n> ---', '- ## 列表首段', '- 正文\n  ## [同名](a.md)',
+      '## [同名][ref]', '## 同名', '[ref]: https://example.org',
+    ].join('\n\n');
+    const { editor } = sourceEditor(raw);
+    const headings = sourceOutlineHeadings(editor, raw)!;
+    const titles: string[] = [];
+    mount(raw).state.doc.descendants(node => {
+      if (node.type.name === 'heading') titles.push(node.textContent || '无标题');
+    });
+    expect(headings.map(h => h.text)).toEqual(titles);
+    expect(headingIds(titles)).toEqual(['同名', '同名-1', '同名-2', '无标题', '同名-3']);
+    expect(headings.filter(h => h.nested).map(h => h.line)).toEqual([2, 8]);
+  });
+
   it.each(['', '\n', '\n\n', '\n \t\n'])('preserves separators and EOF %j in both directions', suffix => {
     const intro = '---\ntitle: 示例\n# 元数据\n---\n\n引言\n\n# 父\n父的正文\n\n';
     const first = '## 重名\n\n- 甲\n- 乙\n\n#### 子\n~~~md\n## 代码\n~~~\n\n行末  ';
@@ -115,8 +179,9 @@ describe('source chapter moves', () => {
     const { editor, source, exec } = sourceEditor(first + '\n\n' + second);
     expect(moveOutlineSection(editor, source, 1, 0, 'before')).toBeNull();
     expect(moveOutlineSection(editor, source, 0, 1, 'after')).toBeNull();
+    expect(moveOutlineSection(editor, source, 2, 0, 'before')).toBeNull();
     expect(exec).not.toHaveBeenCalled();
-    expect(moveOutlineSection(editor, source, 2, 0, 'before')).toBe(0);
+    expect(moveOutlineSection(editor, source, 3, 0, 'before')).toBe(0);
     expect(source.value).toBe(second + '\n\n' + first);
     expect(source.selectionStart).toBe(second.indexOf('乙'));
   });

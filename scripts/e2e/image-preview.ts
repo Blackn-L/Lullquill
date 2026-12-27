@@ -74,7 +74,12 @@ await section('image-preview', async () => {
     check(await scroller.evaluate(el => el === document.activeElement &&
       el.scrollWidth === 1800 && el.scrollHeight === 3200), 'keyboard opens a focused original-size viewport');
     await press('ArrowRight');
-    await page.waitForFunction(() => (document.activeElement?.scrollLeft ?? 0) > 0);
+    // Let the native arrow scroll settle before setting up the wheel anchor.
+    await page.waitForFunction(async () => {
+      const left = document.activeElement?.scrollLeft;
+      await new Promise(requestAnimationFrame);
+      return left && left === document.activeElement?.scrollLeft;
+    });
     await scroller.evaluate(el => el.scrollTo(el.scrollWidth, el.scrollHeight));
     const lastPixel = await dialog.locator('canvas').evaluate(async (canvas: HTMLCanvasElement) => {
       await new Promise(requestAnimationFrame);
@@ -113,6 +118,12 @@ await section('image-preview', async () => {
     const panned = await metrics();
     check(panned.left === zoomed.left + 60 && panned.top === zoomed.top + 40,
       'drag pans both axes and release stops panning', JSON.stringify({ zoomed, panned }));
+    check(await scroller.evaluate(el => {
+      const width = el.scrollWidth;
+      return [{ isComposing: true }, { keyCode: 229 }].every(ime =>
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, ...ime })) &&
+        el.scrollWidth === width);
+    }), 'IME key events leave preview zoom and keyboard handling alone');
     await press('0');
     eq((await metrics()).width, 1800, '0 restores original size');
     await press('=');

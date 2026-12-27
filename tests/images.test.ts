@@ -1682,7 +1682,7 @@ describe('image resource manager UI', () => {
     setInputValue(input, 'new name.png');
     await settleUi();
     input.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await settleUi();
+    await vi.waitFor(() => expect(document.querySelector('[data-asset-path="assets/new-name.png"]')).not.toBeNull());
 
     expect(calls.rename).toEqual([
       { documentPath: 'C:\\docs\\note.md', relativePath: 'assets/old.png', newFileName: 'new-name.png' },
@@ -1694,7 +1694,6 @@ describe('image resource manager UI', () => {
       }
     });
     expect(srcs).toEqual(['assets/new-name.png']);
-    expect(document.querySelector('[data-asset-path="assets/new-name.png"]')).not.toBeNull();
     expect(document.querySelector('[data-asset-path="assets/old.png"]')).toBeNull();
     expect(document.querySelector('[data-missing-ref]')).toBeNull();
     expect(toasts).toEqual([]);
@@ -1745,16 +1744,16 @@ describe('image resource manager UI', () => {
     setInputValue(input, 'renamed.png');
     await settleUi();
     input.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await settleUi();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-asset-path="assets/renamed.png"]')?.getAttribute('data-asset-status'))
+        .toBe('referenced');
+    });
 
     expect(gatewayCalls.rename).toEqual([
       { documentPath: 'C:\\docs\\note.md', relativePath: 'assets/old.png', newFileName: 'renamed.png' },
     ]);
     expect(calls).toEqual([['assets/old.png', 'assets/renamed.png']]);
     expect(markdown).toBe('![图](assets/renamed.png)\n');
-    expect(
-      document.querySelector('[data-asset-path="assets/renamed.png"]')?.getAttribute('data-asset-status'),
-    ).toBe('referenced');
     expect(document.querySelector('[data-missing-ref]')).toBeNull();
     expect(toasts).toEqual([]);
   });

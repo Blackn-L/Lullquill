@@ -1,7 +1,7 @@
 import { Editor } from '@tiptap/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEditorExtensions, settleTrailingNode } from '../src/editor/extensions';
-import { extractSourceHeadings } from '../src/lib/markdown';
+import { moveOutlineSection, sourceOutlineHeadings } from '../src/editor/outline-move';
 import { OutlineActions } from '../src/ui/outline-actions';
 
 const dispose: Array<() => void> = [];
@@ -15,7 +15,7 @@ function mount(text = '# 甲\n\n### 子\n\n##### 孙\n\n# 乙') {
   document.body.append(header, nav, element);
   const editor = new Editor({ element, extensions: createEditorExtensions(), content: text, contentType: 'markdown' });
   settleTrailingNode(editor);
-  const headings = extractSourceHeadings(text);
+  const headings = sourceOutlineHeadings(editor, text)!;
   const links = headings.map((heading, index) => {
     const item = document.createElement('li');
     item.className = 'outline__item';
@@ -29,7 +29,8 @@ function mount(text = '# 甲\n\n### 子\n\n##### 孙\n\n# 乙') {
     return link;
   });
   const state = { tab: 'one', available: true, source: null as HTMLTextAreaElement | null };
-  const move = vi.fn(() => null);
+  const move = vi.fn((from: number, to: number, side: 'before' | 'after') =>
+    moveOutlineSection(editor, state.source, from, to, side));
   const notify = vi.fn();
   const actions = new OutlineActions({
     list, nav, header, notify,
@@ -58,6 +59,29 @@ afterEach(() => {
 });
 
 describe('outline actions', () => {
+  it('moves nested folds even when every title matches and the app reuses the same rows', () => {
+    const chapter = (body: string) => '## 同名\n\n' + body + '\n\n### 子\n\n#### 孙';
+    const { links, editor, actions } = mount(chapter('甲') + '\n\n' + chapter('乙'));
+    const hidden = () => links.flatMap((link, i) => link.parentElement?.hidden ? [i] : []);
+    key(links[1], 'ArrowLeft');
+    key(links[0], 'ArrowLeft');
+    expect(actions.beginSort()!.move(0, 3, 'after')).toBe(3);
+    expect(hidden()).toEqual([4, 5]);
+    editor.commands.undo();
+    expect(hidden()).toEqual([1, 2]);
+    editor.commands.redo();
+    expect(hidden()).toEqual([4, 5]);
+    key(links[3], 'ArrowRight');
+    expect(hidden()).toEqual([5]);
+    expect(actions.highlight(5)).toBe(4);
+    expect(actions.beginSort()!.move(3, 0, 'after')).toBeNull();
+    expect(hidden()).toEqual([5]);
+    editor.commands.undo();
+    expect(hidden()).toEqual([2]);
+    editor.commands.redo();
+    expect(hidden()).toEqual([5]);
+  });
+
   it('preserves flat indices, nested folds and the real active item through keyboard navigation', () => {
     const { links, list, header, state, actions } = mount();
     expect(list.querySelectorAll('.outline__fold')).toHaveLength(2);

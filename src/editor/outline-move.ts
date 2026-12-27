@@ -1,4 +1,4 @@
-import type { Editor } from '@tiptap/core';
+import { decodeHtmlEntities, type Editor, type MarkdownToken } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { Selection, TextSelection } from '@tiptap/pm/state';
 import { extractSourceHeadings, type SourceHeading } from '../lib/markdown';
@@ -74,25 +74,84 @@ function richHeadings(doc: PMNode) {
   return headings;
 }
 
-export function sourceOutlineHeadings(editor: Editor, text: string): Array<SourceHeading & Heading> | null {
-  const headings = extractSourceHeadings(text);
-  // A two-space list continuation can look exactly like an independent ATX
-  // heading to the outline scan. Only consult the block lexer for indentation.
-  if (!headings.some(heading => text[heading.pos] === ' ')) return headings;
-  const topLevel = new Set<number>();
-  try {
-    const markdown = editor.markdown;
-    if (!markdown) return null;
-    let offset = 0;
-    for (const token of markdown.instance.lexer(text)) {
-      if (!text.startsWith(token.raw, offset)) return null;
-      if (token.type === 'heading') topLevel.add(offset);
-      offset += token.raw.length;
+// Use the already-tokenized inline content so reference links retain their
+// document context. Atomic nodes, including images, have no PM textContent.
+function headingText(token: MarkdownToken): string {
+  if (token.type === 'text') return decodeHtmlEntities(token.text ?? '');
+  if (token.type === 'codespan' || token.type === 'escape') return token.text ?? '';
+  if (token.type === 'image') return '';
+  return token.tokens?.map(headingText).join('') ?? '';
+}
+
+function* blockHeadings(block: MarkdownToken): Generator<MarkdownToken> {
+  if (block.type === 'heading') {
+    yield block;
+  } else if (block.items || block.type === 'blockquote' || block.type === 'list_item' || block.type === 'taskItem') {
+    const children: MarkdownToken[] = block.items ?? block.nestedTokens ?? block.tokens ?? [];
+    for (const child of children) {
+      // TipTap turns a heading at the start of a list item into its paragraph.
+      if (block.type === 'list_item' && child === children[0] && child.type === 'heading') continue;
+      yield* blockHeadings(child);
     }
+  }
+}
+
+/** The native and JS line scans cover plain ATX headings. The editor's block
+ * lexer distinguishes Setext underlines from rules, tables and literal text.
+ * Never edit by offsets if a tokenizer failed to preserve the source. */
+export function sourceOutlineHeadings(
+  editor: Editor,
+  text: string,
+  scanned = extractSourceHeadings(text),
+): Array<SourceHeading & Heading> | null {
+  const underlineOrEmpty = /^ {0,3}(?:=+|-+|#{1,6}(?:[ \t]+#+)?)[ \t]*$/m;
+  const inContainer = /^[ \t]*(?:>|[-*+] |\d+[.)] )[^\n]*[#=-]|^[ \t]+#/m;
+  if (!underlineOrEmpty.test(text) && !inContainer.test(text) &&
+      !scanned.some(h => /[\\`*_~[<&$]/.test(h.text))) return scanned;
+  const markdown = editor.markdown;
+  if (!markdown) return null;
+  const headings: Array<SourceHeading & Heading> = [];
+  try {
+    let offset = 0;
+    let line = 0;
+    for (const block of markdown.instance.lexer(text)) {
+      if (!text.startsWith(block.raw, offset)) return null;
+      const start = offset;
+      const end = start + block.raw.length;
+      for (const heading of blockHeadings(block)) {
+        // Only top-level offsets can delimit edits. Container prefixes are
+        // stripped by the lexer, so locate each nested title for navigation.
+        const nested = heading !== block;
+        let pos = start;
+        if (nested) {
+          const first = heading.raw?.split('\n', 1)[0].trimStart();
+          if (!first) return null;
+          const at = block.raw.indexOf(first, offset - start);
+          if (at < 0) return null;
+          pos = start + at;
+        }
+        if (!heading.depth) return null;
+        for (; offset < pos; offset++) {
+          if (text[offset] === '\n') line++;
+        }
+        headings.push({ level: heading.depth, text: headingText(heading).trim() || '无标题', line, pos, nested });
+        offset = pos + 1;
+      }
+      for (; offset < end; offset++) {
+        if (text[offset] === '\n') line++;
+      }
+    }
+    return offset === text.length ? headings : null;
   } catch {
     return null;
   }
-  return headings.map(heading => ({ ...heading, nested: !topLevel.has(heading.pos) }));
+}
+
+/** The rendered label need not occur literally in the Markdown source. */
+export function sourceHeadingCaret(text: string, pos: number): number {
+  const prefix = / {0,3}(?:#{1,6}(?:[ \t]+|(?=\n|$)))?/y;
+  prefix.lastIndex = pos;
+  return pos + (prefix.exec(text)?.[0].length ?? 0);
 }
 
 // Keep the separator between sections and the exact EOF suffix in place.
@@ -193,8 +252,7 @@ export function moveOutlineSection(
 
     if (!replaceTextareaRangeUndoable(source, start, end, replacement).changed) return null;
     const moved = reordered[move.newIndex];
-    const markerEnd = next.indexOf('#', moved.pos) + moved.level;
-    const caret = next.indexOf(moved.text, markerEnd);
+    const caret = sourceHeadingCaret(next, moved.pos);
     source.focus({ preventScroll: true });
     source.setSelectionRange(caret, caret);
     return move.newIndex;

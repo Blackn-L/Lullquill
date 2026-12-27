@@ -19,6 +19,7 @@ const caretKeys = new Set([
  * search result or heading must be free to leave the caret off centre. */
 export class TypewriterMode {
   private events: AbortController | null = null;
+  private sourceCaret?: SourceCaret;
   private frame = 0;
   private composing = false;
 
@@ -26,6 +27,21 @@ export class TypewriterMode {
 
   get active(): boolean {
     return this.events !== null;
+  }
+
+  /** Shared by native editing gestures and rich edits that emit no input event. */
+  scheduleCenter(): void {
+    if (!this.active || this.composing || this.frame) return;
+    const editor = this.options.getEditor();
+    // Native keyboard navigation may reach ProseMirror via selectionchange
+    // after the first frame. A concurrent reflow also restores the reading
+    // position in ResizeObserver before the next paint.
+    this.frame = requestAnimationFrame(() => {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = 0;
+        if (editor === this.options.getEditor()) this.center();
+      });
+    });
   }
 
   toggle(): void {
@@ -38,21 +54,7 @@ export class TypewriterMode {
     this.setGutters(true);
     this.events = new AbortController();
     const { signal } = this.events;
-    const { editorPane, getEditor } = this.options;
-    const sourceCaret = new SourceCaret();
-    const schedule = () => {
-      if (this.composing || this.frame) return;
-      const editor = getEditor();
-      // Native keyboard navigation may reach ProseMirror via selectionchange
-      // after the first frame. A concurrent reflow also restores the reading
-      // position in ResizeObserver before the next paint.
-      this.frame = requestAnimationFrame(() => {
-        this.frame = requestAnimationFrame(() => {
-          this.frame = 0;
-          if (editor === getEditor()) this.center(sourceCaret);
-        });
-      });
-    };
+    const { editorPane } = this.options;
 
     editorPane.addEventListener('compositionstart', () => {
       this.cancel();
@@ -60,15 +62,15 @@ export class TypewriterMode {
     }, { signal });
     editorPane.addEventListener('compositionend', () => {
       this.composing = false;
-      schedule();
+      this.scheduleCenter();
     }, { signal });
     editorPane.addEventListener('input', event => {
-      if (!event.isComposing) schedule();
+      if (!event.isComposing) this.scheduleCenter();
     }, { signal });
     // ProseMirror handles structural edits (e.g. splitting a paragraph)
     // directly on keydown, sometimes without a corresponding input event.
     editorPane.addEventListener('keydown', event => {
-      if (!event.isComposing && event.keyCode !== 229 && caretKeys.has(event.key)) schedule();
+      if (!event.isComposing && event.keyCode !== 229 && caretKeys.has(event.key)) this.scheduleCenter();
     }, { signal });
     editorPane.addEventListener('focusout', () => {
       this.composing = false;
@@ -76,7 +78,7 @@ export class TypewriterMode {
     }, { signal });
     editorPane.addEventListener('pointerdown', this.cancel, { signal });
     editorPane.addEventListener('wheel', this.cancel, { passive: true, signal });
-    this.center(sourceCaret);
+    this.center();
   }
 
   private cancel = (): void => {
@@ -84,12 +86,13 @@ export class TypewriterMode {
     this.frame = 0;
   };
 
-  private center(sourceCaret: SourceCaret): void {
+  private center(): void {
     const { editorPane, sourceEditor, canInteract, getEditor } = this.options;
     if (!canInteract()) return;
     if (!sourceEditor.hidden) {
       if (document.activeElement !== sourceEditor || sourceEditor.selectionStart !== sourceEditor.selectionEnd) return;
-      sourceEditor.scrollTop = sourceCaret.centeredScrollTop(sourceEditor);
+      this.sourceCaret ??= new SourceCaret();
+      sourceEditor.scrollTop = this.sourceCaret.centeredScrollTop(sourceEditor);
       return;
     }
 
@@ -117,6 +120,7 @@ export class TypewriterMode {
     if (!this.events) return;
     this.events.abort();
     this.events = null;
+    this.sourceCaret = undefined;
     this.cancel();
     this.composing = false;
     this.setGutters(false);

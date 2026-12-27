@@ -141,7 +141,7 @@ function mountPreview(viewport: HTMLElement, image: HTMLImageElement, api: Modal
     if (action) changeZoom(action);
   }, { signal });
   dialog.addEventListener('keydown', event => {
-    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
     const action = zoomKeys[event.key.toLowerCase()];
     if (!action) return;
     event.preventDefault();

@@ -7,7 +7,7 @@ import {
 } from './bridge';
 import { EditorSession, type DocumentState } from './editor/editor-session';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
-import { moveOutlineSection, outlineMoveTarget } from './editor/outline-move';
+import { moveOutlineSection, outlineMoveTarget, sourceHeadingCaret } from './editor/outline-move';
 import { insertMarkdownFromClipboard, insertPlainText, readPlainPaste } from './editor/paste';
 import { insertTextareaTextUndoable, replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { outputDocument, type OutputCommand } from './export/output';
@@ -23,7 +23,6 @@ import { FileSessionController } from './lib/file-session-controller';
 import { LinkNavigation } from './lib/link-navigation';
 import { SaveController } from './lib/save-controller';
 import {
-  extractSourceHeadings,
   normalizeMarkdown,
   type OutlineHeading,
   type SourceHeading,
@@ -1203,7 +1202,7 @@ export class LullquillApp {
   // ---------------------------------------------------------------------------
 
   private bindEvents(): void {
-    this.disposers.push(installOutlineSort(this.outlineList, this.outlineNav, () => this.beginOutlineSort()));
+    this.disposers.push(installOutlineSort(this.outlineList, this.outlineNav, () => this.outlineActions.beginSort()));
     this.on(window, 'keydown', this.onGlobalKeyDown, true);
     this.on(window, 'resize', () => {
       this.scheduleTableUpdate();
@@ -2255,7 +2254,7 @@ export class LullquillApp {
     const tab = this.workspace.active;
     if (tab?.isDirty) this.scheduleAutosave(tab.id);
     this.state.stats = countTextStats(this.session.sourcePlainText(this.sourceText));
-    this.sourceHeadings = extractSourceHeadings(this.sourceText);
+    this.sourceHeadings = this.session.sourceHeadings(this.sourceText);
     this.refreshOutline();
     this.renderTitle();
     this.renderStatus();
@@ -2332,7 +2331,7 @@ export class LullquillApp {
         const result = await desktop.analyzeSource(raw);
         return {
           stats: { words: result.stats.words, chars: result.stats.chars },
-          headings: result.headings,
+          headings: this.session.sourceHeadings(raw, result.headings),
           normalized: result.normalized,
         };
       } catch (error) {
@@ -2341,7 +2340,7 @@ export class LullquillApp {
     }
     return {
       stats: countTextStats(this.session.sourcePlainText(raw)),
-      headings: extractSourceHeadings(raw),
+      headings: this.session.sourceHeadings(raw),
       normalized: normalizeMarkdown(raw),
     };
   }
@@ -2572,7 +2571,7 @@ export class LullquillApp {
 
   // Queries and link jumps must include edits still waiting for debounced analysis.
   private currentHeadings(): OutlineHeading[] {
-    if (this.mode === 'source') this.sourceHeadings = extractSourceHeadings(this.sourceText);
+    if (this.mode === 'source') this.sourceHeadings = this.session.sourceHeadings(this.sourceText);
     else this.headings = this.extractHeadings();
     this.refreshOutline();
     return this.headingList();
@@ -2775,10 +2774,7 @@ export class LullquillApp {
         return;
       }
       const textarea = this.sourceEditor;
-      const newlineIndex = this.sourceText.indexOf('\n', heading.pos);
-      const lineText = this.sourceText.slice(heading.pos, newlineIndex < 0 ? undefined : newlineIndex);
-      const textOffset = lineText.indexOf(heading.text);
-      const caret = heading.pos + Math.max(0, textOffset);
+      const caret = sourceHeadingCaret(this.sourceText, heading.pos);
       textarea.focus({ preventScroll: true });
       textarea.setSelectionRange(caret, caret);
       // Land on the same reading line used by the scroll handler. Round up
@@ -3300,11 +3296,18 @@ export class LullquillApp {
     // The browser updates its live selection before ProseMirror receives
     // selectionchange. A clipboard read can settle between those two events.
     const selection = plain && !source ? document.getSelection() : null;
-    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+    const { anchorNode, anchorOffset = 0, focusNode, focusOffset = 0 } = selection ?? {};
     const start = source?.selectionStart;
     const end = source?.selectionEnd;
     const value = source?.value;
     try {
+      // Window capture runs before ProseMirror handles this keydown. It may
+      // still need to adopt the DOM range that was already here at keydown.
+      const shortcutRange = shortcutTarget && editor && anchorNode && focusNode &&
+        shortcutTarget.contains(anchorNode) && shortcutTarget.contains(focusNode) ? {
+          anchor: editor.view.posAtDOM(anchorNode, anchorOffset, 1),
+          head: editor.view.posAtDOM(focusNode, focusOffset, 1),
+        } : null;
       const text = await (shortcutTarget ? readPlainPaste(shortcutTarget) : navigator.clipboard.readText());
       if (!text || this.workspace.activeEpoch !== epoch || this.editor !== editor || this.mode !== mode ||
           this.close.active || this.modalHost.isOpen || document.body.inert) return;
@@ -3317,11 +3320,17 @@ export class LullquillApp {
         if (!insertTextareaTextUndoable(source, text.replace(/\r\n?/g, '\n')).applied) {
           this.toast('无法粘贴到源码编辑区', 'error');
         }
-      } else if (editor && state && !editor.isDestroyed && editor.state.doc === state.doc &&
-                 editor.state.selection.eq(state.selection)) {
+      } else if (editor && state && !editor.isDestroyed && editor.state.doc === state.doc) {
+        const current = editor.state.selection;
+        const synced = shortcutRange && current.anchor === shortcutRange.anchor && current.head === shortcutRange.head;
+        if (!current.eq(state.selection) && !synced) return;
         editor.view.focus();
-        if (plain) insertPlainText(editor, text);
-        else if (!insertMarkdownFromClipboard(editor, text)) editor.commands.insertContent(text);
+        if (plain) {
+          insertPlainText(editor, text);
+          if (editor.state.doc !== state.doc) this.typewriter.scheduleCenter();
+        } else if (!insertMarkdownFromClipboard(editor, text)) {
+          editor.commands.insertContent(text);
+        }
       }
     } catch {
       const keys = formatShortcut(plain ? 'Ctrl+Shift+V' : 'Ctrl+V');

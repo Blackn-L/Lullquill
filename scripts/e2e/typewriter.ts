@@ -79,6 +79,19 @@ await section('typewriter', async () => {
   await richCentered('the new last paragraph stays centred');
   await composeAtEnd('#editor-pane');
   await richCentered('rich composition commit resumes centring');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { readText: async () => '一\n二\n三\n四' },
+    });
+  });
+  try {
+    await openMenu('编辑');
+    await menuItem('edit.pastePlain').click();
+    eq(await page.locator('.tiptap p').last().textContent(), '四', 'plain paste inserts the final line');
+    await richCentered('multiline plain paste centres the new caret without a native input event');
+  } finally {
+    await page.evaluate(() => Reflect.deleteProperty(navigator, 'clipboard'));
+  }
   const beforeSelect = await pane.evaluate(el => el.scrollTop);
   await press('Shift+ArrowUp');
   await settle();

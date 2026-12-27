@@ -1,8 +1,11 @@
 import type { Editor } from '@tiptap/core';
-import { outlineMoveTarget, outlineSection, sourceOutlineHeadings } from '../editor/outline-move';
+import { isHistoryTransaction } from '@tiptap/pm/history';
+import type { Transaction } from '@tiptap/pm/state';
+import { outlineMoveTarget, outlineSection } from '../editor/outline-move';
 import { headingIds } from '../lib/heading-links';
 import { icon, type IconName } from '../lib/icons';
 import { formatShortcut } from '../lib/platform';
+import { headingFingerprint, RevisionTracker } from '../lib/revision';
 import type { OutlineSortSession } from './outline-sort';
 import '../styles/outline-actions.css';
 
@@ -21,9 +24,23 @@ interface Row {
   item: HTMLElement;
   link: HTMLButtonElement;
   level: number;
+  name: string;
   key: string;
   parent?: Row;
+  end: number;
   toggle?: HTMLButtonElement;
+}
+
+// History remembers which chapter occupied a duplicate slot. Its fold is
+// shared across revisions, so undoing text edits never undoes a later toggle.
+interface Fold {
+  limit?: number;
+}
+
+function nextKey(counts: Map<string, number>, name: string): string {
+  const count = counts.get(name) ?? 0;
+  counts.set(name, count + 1);
+  return count + ':' + name;
 }
 
 interface Command {
@@ -42,8 +59,11 @@ export class OutlineActions {
   private readonly menu = document.createElement('div');
   private opener: HTMLElement | null = null;
   private rows: Row[] = [];
-  // A limit on the direct children also handles skipped heading levels.
-  private readonly limits = new Map<string, number>();
+  private folds = new Map<string, Fold>();
+  private duplicates = false;
+  private readonly revisions = new RevisionTracker();
+  private readonly history = new Map<string, Map<string, Fold>>();
+  private watched: Editor | null = null;
   private tab = '';
   private active = -1;
   private highlighted?: HTMLElement;
@@ -94,10 +114,16 @@ export class OutlineActions {
     nav.addEventListener('scroll', () => this.close(true), { signal });
     window.addEventListener('resize', () => this.close(true), { signal });
     window.addEventListener('blur', () => this.close(), { signal });
+    document.addEventListener('input', event => {
+      if (event instanceof InputEvent && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') &&
+        event.target === this.options.getSource()) this.restoreFolds();
+    }, { capture: true, signal });
   }
 
   dispose(): void {
     this.events.abort();
+    this.watched?.off('transaction', this.onTransaction);
+    this.history.clear();
     this.close();
     this.levels.remove();
     this.clearRows();
@@ -117,30 +143,35 @@ export class OutlineActions {
     this.close();
     this.clearRows();
     const tab = this.options.getTabId();
-    if (this.tab !== tab) this.limits.clear();
-    this.tab = tab;
-    let headings = this.options.begin()?.headings;
     const editor = this.options.getEditor();
-    const source = this.options.getSource();
-    if (editor && source && /^ {1,3}#/m.test(source.value)) {
-      headings = sourceOutlineHeadings(editor, source.value) ?? headings;
+    if (this.tab !== tab || editor !== this.watched) {
+      this.watched?.off('transaction', this.onTransaction);
+      this.watched = editor;
+      editor?.on('transaction', this.onTransaction);
+      this.history.clear();
+      this.folds.clear();
     }
+    this.tab = tab;
+    const headings = this.options.begin()?.headings;
     const ancestors: Row[] = [];
     const counts = new Map<string, number>();
-    for (const item of Array.from(this.options.list.children)) {
+    const folds = new Map<string, Fold>();
+    const items = Array.from(this.options.list.children);
+    for (const item of items) {
       const link = item.firstElementChild;
       if (!(item instanceof HTMLElement) || !(link instanceof HTMLButtonElement)) continue;
       const level = Number(link.dataset.level);
       const nested = headings?.[this.rows.length]?.nested;
-      while (!nested && ancestors.length && ancestors[ancestors.length - 1].level >= level) ancestors.pop();
+      while (!nested && ancestors.length && ancestors[ancestors.length - 1].level >= level) {
+        ancestors.pop()!.end = this.rows.length;
+      }
       const parent = ancestors.at(-1);
-      const base = level + ':' + link.textContent;
-      const count = counts.get(base) ?? 0;
-      counts.set(base, count + 1);
-      const row = { item, link, level, parent, key: count + ':' + base };
+      const name = level + ':' + link.textContent;
+      const row = { item, link, level, parent, name, key: nextKey(counts, name), end: items.length };
       this.rows.push(row);
       if (!nested) ancestors.push(row);
       if (parent && !parent.toggle) {
+        folds.set(parent.key, this.folds.get(parent.key) ?? {});
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'outline__fold';
@@ -149,8 +180,75 @@ export class OutlineActions {
         parent.toggle = toggle;
       }
     }
+    // An ordinary edit can temporarily remove a folded heading (e.g. while
+    // renaming it). Keep its limit for undo without retaining every old label.
+    for (const [key, fold] of this.folds) {
+      if (fold.limit !== undefined) folds.set(key, fold);
+    }
+    this.folds = folds;
+    this.duplicates = counts.size < this.rows.length;
     this.levels.hidden = !this.rows.some(row => row.toggle);
     this.applyFolds();
+  }
+
+  private revision(editor: Editor): string {
+    const source = this.options.getSource();
+    if (source) return 's' + headingFingerprint(source.value);
+    return 'r' + this.revisions.fingerprint(editor.state.doc);
+  }
+
+  private readonly onTransaction = ({ transaction }: { transaction: Transaction }) => {
+    if (isHistoryTransaction(transaction) && !this.options.getSource()) this.restoreFolds();
+  };
+
+  private restoreFolds(): void {
+    if (!this.watched || !this.history.size || this.tab !== this.options.getTabId() ||
+      this.watched !== this.options.getEditor()) return;
+    const folds = this.history.get(this.revision(this.watched));
+    if (folds) {
+      this.folds = folds;
+      this.applyFolds();
+    }
+  }
+
+  // The app may rebuild every row during move(), or reuse all of them when
+  // even the child titles match. Keep the original flat range in either case.
+  private edit(from: number, commit: () => number | null): number | null {
+    if (!this.duplicates || !this.folds.size) return commit();
+    const editor = this.options.getEditor();
+    const rows = this.rows;
+    if (!editor || editor.isDestroyed || !rows[from]) return null;
+    const previous = this.folds;
+    const before = this.revision(editor);
+    const moved = commit();
+    if (moved === null) return null;
+    // A successful delete has no destination (-1).
+    const end = rows[from].end;
+    let order = rows.slice(0, from).concat(rows.slice(end));
+    if (moved >= 0) order = order.slice(0, moved).concat(rows.slice(from, end), order.slice(moved));
+    const counts = new Map<string, number>();
+    const folds = new Map<string, Fold>();
+    for (const row of order) {
+      const key = nextKey(counts, row.name);
+      const fold = previous.get(row.key);
+      if (fold) folds.set(key, fold);
+    }
+    this.history.set(before, previous);
+    this.history.set(this.revision(editor), folds);
+    // Match the editor's 100 undo steps plus the current revision.
+    while (this.history.size > 101) this.history.delete(this.history.keys().next().value!);
+    this.folds = folds;
+    if (moved >= 0 || rows !== this.rows) this.applyFolds();
+    return moved;
+  }
+
+  beginSort(): OutlineSortSession | null {
+    const session = this.options.begin();
+    if (!session) return null;
+    return {
+      headings: session.headings,
+      move: (from, to, side) => this.edit(from, () => session.move(from, to, side)),
+    };
   }
 
   highlight(index: number): number {
@@ -169,9 +267,9 @@ export class OutlineActions {
 
   private applyFolds(): void {
     for (const { item, level, parent, link, key, toggle } of this.rows) {
-      item.hidden = !!parent && (parent.item.hidden || level > (this.limits.get(parent.key) ?? 6));
+      item.hidden = !!parent && (parent.item.hidden || level > (this.folds.get(parent.key)?.limit ?? 6));
       if (toggle) {
-        const expanded = !this.limits.has(key);
+        const expanded = this.folds.get(key)?.limit === undefined;
         if (toggle.getAttribute('aria-expanded') === String(expanded)) continue;
         toggle.setAttribute('aria-expanded', String(expanded));
         toggle.setAttribute('aria-label', (expanded ? '折叠' : '展开') + '「' + link.textContent + '」');
@@ -181,7 +279,9 @@ export class OutlineActions {
   }
 
   private toggle(row: Row): void {
-    if (!this.limits.delete(row.key)) this.limits.set(row.key, 0);
+    const fold = this.folds.get(row.key);
+    if (!fold) return;
+    fold.limit = fold.limit === undefined ? 0 : undefined;
     this.applyFolds();
   }
 
@@ -193,9 +293,10 @@ export class OutlineActions {
 
   private openLevels(last = false): void {
     const expand = (level: number) => {
-      this.limits.clear();
+      for (const fold of this.folds.values()) fold.limit = undefined;
       for (const row of this.rows) {
-        if (row.parent && row.level > level) this.limits.set(row.parent.key, level);
+        const fold = row.parent && this.folds.get(row.parent.key);
+        if (fold && row.level > level) fold.limit = level;
       }
       this.applyFolds();
     };
@@ -211,7 +312,7 @@ export class OutlineActions {
 
   private openSection(row: Row, point?: MouseEvent): void {
     const { begin, getEditor, getSource, getTabId, notify } = this.options;
-    const session = begin();
+    const session = this.beginSort();
     const editor = getEditor();
     const source = getSource();
     const tab = getTabId();
@@ -239,7 +340,9 @@ export class OutlineActions {
     };
     const remove = () => {
       if (!current()) return stale();
-      if (!section.remove()) notify('无法删除该章节，请检查标题和正文结构。', 'error');
+      if (this.edit(index, () => section.remove() ? -1 : null) === null) {
+        notify('无法删除该章节，请检查标题和正文结构。', 'error');
+      }
     };
     this.show(row.link, '章节操作', [
       {
@@ -369,7 +472,8 @@ export class OutlineActions {
       if (!row) return;
       if (key === 'ContextMenu' || (key === 'F10' && event.shiftKey)) this.openSection(row);
       else if (!event.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-        if (row.toggle && this.limits.has(row.key) === (key === 'ArrowRight')) this.toggle(row);
+        const folded = this.folds.get(row.key)?.limit !== undefined;
+        if (row.toggle && folded === (key === 'ArrowRight')) this.toggle(row);
         else if (key === 'ArrowLeft') row.parent?.link.focus();
         else if (row.toggle) this.rows[Number(row.link.dataset.outlineIndex) + 1]?.link.focus();
       } else return;

@@ -42,12 +42,12 @@ export async function cardContent(article: HTMLElement, name: string): Promise<C
       const marker = listMarker(item, list.localName === 'ol' ? start + index : null);
       const prefix = { text: '  '.repeat(depth) + marker };
       const parts = await read(item, 'paragraph', depth + 1);
-      // A nested list already has its own markers, even if the parent item is empty.
+      // A selection can leave only the nested list inside an otherwise empty parent.
       const first = parts[0];
       if (first?.kind === 'paragraph') {
         first.kind = 'list';
         first.runs.unshift(prefix);
-      } else {
+      } else if (first && first.kind !== 'list') {
         blocks.push({ kind: 'list', runs: [prefix] });
       }
       blocks.push(...parts);

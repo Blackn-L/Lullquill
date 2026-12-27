@@ -72,6 +72,44 @@ describe('cardContent', () => {
     }
   });
 
+  it('keeps the original numbers at each level of a rich selection without empty parent markers', async () => {
+    const editor = new Editor({
+      extensions: createEditorExtensions(),
+      content: `<ol start="10"><li>首</li><li><p>父</p>
+        <ol start="6"><li>前</li><li><p>中</p><ul><li>子</li></ul></li><li>末</li></ol>
+      </li><li>尾</li></ol>`,
+    });
+    try {
+      const positions = new Map<string, number>();
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText) positions.set(node.textContent, pos);
+      });
+      async function selected(first: string, last: string) {
+        editor.commands.setTextSelection({ from: positions.get(first)!, to: positions.get(last)! + 1 });
+        const before = editor.state;
+        const article = await prepareOutput(captureDocument(editor, null, true, 'cards'), undefined);
+        expect(editor.state).toBe(before);
+        return (await cardContent(article, '摘录')).blocks.map(text);
+      }
+      expect(await selected('中', '尾')).toEqual(['  7. 中', '    • 子', '  8. 末', '12. 尾']);
+      expect(await selected('子', '子')).toEqual(['    • 子']);
+      expect(await selected('子', '尾')).toEqual(['    • 子', '  8. 末', '12. 尾']);
+      expect(await selected('父', '尾')).toEqual(['11. 父', '  6. 前', '  7. 中', '    • 子', '  8. 末', '12. 尾']);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('keeps markers for image and code items and preserves mixed content around nested lists', async () => {
+    mockImages();
+    const article = snapshot(`<ol start="3">
+      <li><img src="${png}" alt="图"><p>图注</p><ul><li>子项</li></ul><p>续段</p></li>
+      <li><pre>代码</pre><p>说明</p></li>
+    </ol>`);
+    const { blocks } = await cardContent(article, '文稿');
+    expect(blocks.map(text)).toEqual(['3. ', '图', '图注', '  • 子项', '续段', '4. ', '代码', '说明']);
+  });
+
   it('reads LaTeX once in titles, cells and display math and preserves empty and multiline cells', async () => {
     const formula = '<span data-math="inline" data-latex="x^2"><math>x2<annotation>x^2</annotation></math></span>';
     const article = snapshot(`<h3>计算 ${formula}</h3>

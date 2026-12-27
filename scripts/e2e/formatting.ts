@@ -8,8 +8,14 @@ await section('paste-plain', async () => {
   await resetClean();
   const literal = '**文字**\t<em>原样</em>\n# 保留标题符号\n[TOC]\n$y$\n    四个空格\nhttps://example.org';
   await page.locator('.tiptap').focus();
-  await page.evaluate(text => {
-    const target = window.__lqTest.editor.view.dom;
+  const shortcut = (text: string, offset?: number) => page.evaluate(({ text, offset }) => {
+    const { editor } = window.__lqTest;
+    const target = editor.view.dom;
+    if (offset !== undefined) {
+      // Move the DOM caret and paste in the same task, before selectionchange.
+      editor.commands.setTextSelection(1);
+      window.getSelection()!.collapse(target.querySelector('p')!.firstChild!, offset);
+    }
     const clipboardData = new DataTransfer();
     clipboardData.setData('text/plain', text);
     clipboardData.setData('text/html', '<h1>带格式</h1>');
@@ -17,7 +23,8 @@ await section('paste-plain', async () => {
       code: 'KeyV', key: 'V', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
     }));
     target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-  }, literal);
+  }, { text, offset });
+  await shortcut(literal);
   eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal,
     'plain shortcut bypasses HTML, Markdown and TSV');
   eq(await page.locator('.tiptap :is(strong, em, table, h1)').count(), 0, 'paste has no formatting marks');
@@ -53,6 +60,20 @@ await section('paste-plain', async () => {
     await menuItem('edit.pastePlain').click();
     eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal,
       'moving the caret while awaiting the clipboard prevents stale insertion');
+    await page.evaluate(() => {
+      const { editor } = window.__lqTest;
+      navigator.clipboard.readText = async () => {
+        editor.commands.insertContentAt(editor.state.doc.content.size - 1, '新', { updateSelection: false });
+        return '迟到的剪贴板';
+      };
+    });
+    await openMenu('编辑');
+    await menuItem('edit.pastePlain').click();
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })), literal + '新',
+      'a document change away from the caret cancels pending paste');
+    await shortcut('追加', 2);
+    eq(await page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' })),
+      literal.slice(0, 2) + '追加' + literal.slice(2) + '新', 'plain paste follows a caret moved just before the shortcut');
     await page.evaluate(text => { navigator.clipboard.readText = async () => text; }, literal);
     await press('ControlOrMeta+/');
     await source.fill('前后');
