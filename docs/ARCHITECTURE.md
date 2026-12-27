@@ -125,7 +125,7 @@ flowchart TB
 | `src/styles/tokens.css` | 三层主题：原始色板 + 每套主题完整语义令牌 |
 | `src/index.css` | Tailwind 4 与 shadcn 入口、层顺序、`@theme inline` 映射 |
 | `src/styles/{base,shell,editor,overlays,highlight}.css` | 基础、桌面壳层、编辑器排版、浮层与扩展高亮，仅消费语义令牌 |
-| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 插件和 `CloseState`，注册 33 个命令及窗口事件处理程序 |
+| `src-tauri/src/main.rs` | 初始化 Tauri、dialog 和 updater 插件、`UpdateState` 与 `CloseState`，注册 36 个命令及窗口事件处理程序 |
 | `src/lib/updates.ts` / `src-tauri/src/updates.rs` | 桌面更新检查。前端将偏好、跳过的版本、最近检查时间与结果保存在 `lullquill.updates`，工作区恢复后按 24 小时间隔调度。手动检查可随时发起，与后台检查共享进行中的请求 |
 | `src-tauri/src/commands.rs` | 21 个命令，文件、分析、恢复和资源操作通过 `run_blocking` 调度 |
 | `src-tauri/src/printing.rs` / `printing/` | 系统保存面板、打印接口、PDF 临时文件校验及输出文件的原子写入 |
@@ -150,7 +150,7 @@ flowchart TB
 
 ### 4.1 应用初始化
 
-`main.rs` 注册 `tauri_plugin_dialog::init()`、`CloseState::new()`、`commands`、`folder`、`printing`、`card_export`、`versions`、`updates` 与 `assets` 子模块中的命令和 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
+`main.rs` 注册 `tauri_plugin_dialog::init()`、`tauri_plugin_updater`、`UpdateState`、`CloseState::new()`、`commands`、`folder`、`printing`、`card_export`、`versions`、`updates` 与 `assets` 子模块中的命令和 `events::handle_window_event`。release 使用 `windows_subsystem = "windows"` 隐藏控制台；debug 保留控制台便于日志。`tauri.conf.json` 定义唯一主窗口 `main`：1180×800、最小 760×520、居中、无系统装饰、可缩放。未配置 `devUrl`，调试运行也内嵌 `dist/`，因此 `cargo test` / `cargo run` 前需 `npm run build` 让 Tauri 的 `generate_context!` 读取 `frontendDist`。
 
 ### 4.2 命令契约
 
@@ -169,6 +169,9 @@ flowchart TB
 | `list_folder_markdown_files` | `{ documentPath } → { directory, directoryName, files:[{path,name}] }` | `folder.rs`：相对路径按当前工作目录词法绝对化并折叠 `.`/`..`；取父目录单层 `read_dir`，仅保留扩展名为 `md/markdown/mdown/mkd/txt`（ASCII 忽略大小写）且 `file_type`/元数据均为普通文件的条目，符号链接、junction 等非普通项及单个读取失败条目跳过；按 Unicode 小写后原名升序；只读、不递归、不读取文件内容；输入为目录、空/NUL、根路径无父级或父目录不可读时返回中文错误 |
 | `open_external` | `{ url } → null` | `url_policy::validate_external_url` 后 `open::that_detached`；Windows 启用 `shellexecute-on-windows` 直接 `ShellExecuteExW`，不拼 shell |
 | `check_for_updates` | `() → string \| null` | 只向本仓库的 GitHub Releases 最新版入口发 HEAD 请求，10 秒超时，禁用重定向跟随。严格校验响应中的仓库和 `vX.Y.Z` 标签，按 SemVer 与 Cargo 版本比较。发现更高版本返回 `X.Y.Z`，当前无需更新返回 `null`，网络或解析失败返回错误 |
+| `download_update` | `{ version, requestId, progress } → null` | Rust 读取 GitHub 最新正式版的 `latest.json`，只接受高于当前版本且符合指定版本、平台和安装方式的包。通过 Channel 报告进度。文件名和版本须受签名保护，验签后用临时文件保留到本次会话结束 |
+| `cancel_update` | `{ requestId } → null` | 仅取消匹配的下载任务，释放连接和缓存 |
+| `install_update` | `{ version } → null` | 通过关窗保存检查后调用。重新验证临时文件，按安装类型更新并重启。Windows 便携版只替换程序，其他版本使用 Tauri 平台安装器 |
 | `get_startup_file` | `() → string \| null` | 取 `argv[1..]` 第一个非选项候选，不在 Rust 校验存在性 |
 | `start_drag` / `minimize_window` / `toggle_maximize_window` | 窗口操作 | 自绘标题栏拖动、最小化、最大化/还原并返回切换结果 |
 | `force_close` | 窗口 + AppHandle + CloseState | 置强制标志后关闭；`close()` 失败退回 `destroy()` 再退回 `app.exit(0)`，避免关闭死循环 |
@@ -191,7 +194,8 @@ flowchart TB
 
 - Rust `CloseState { force_close_requested: AtomicBool }` 初始为 false，`CloseRequested` 时 `should_intercept_close()` 为真则 `api.prevent_close()` 并 emit `app-close-requested`。
 - `CloseController.request()` 合并并发的关闭请求，先结算已打开的对话框和保存操作，再按标签确认保存、放弃或取消。恢复用户原来的活动标签后，逐一核对未保存标记、编辑修订号和待完成的保存。全部通过后短暂冻结输入并请求原生关闭。原生调用失败时恢复交互与焦点。
-- `force_close` 将标志置 true 并再次关闭窗口，新 `CloseRequested` 放行直接退出。标志无需复位，因为置位意味着本次应用生命周期结束。
+- 应用内更新复用 `CloseController.request(version)` 的保存检查。取消、保存失败或编辑修订变化都会终止更新。通过后冻结输入，改由 `install_update` 安装，失败则恢复编辑。
+- 普通退出时 `force_close` 将标志置 true 并再次关闭窗口，新 `CloseRequested` 放行直接退出。标志无需复位，因为置位意味着本次应用生命周期结束。
 - `WindowEvent::Resized` 后读取 `is_maximized()` 并 emit `window-maximized`，前端更新按钮图标、标签与 `data-state`。emit 失败只记录 stderr。
 - 标题栏/菜单退出走同一前端确认流程；浏览器预览下 `isTauri` 为假，不监听原生事件，只提示预览限制。
 

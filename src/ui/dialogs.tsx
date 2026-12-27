@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { ArrowUpRight, Star } from 'lucide-react';
 import { version as appVersion } from '../../package.json';
-import { desktop } from '@/bridge';
+import { desktop, toErrorMessage } from '@/bridge';
 import { BrandMark } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
 import {
@@ -620,24 +620,60 @@ export function openAboutDialog(host: ModalHost): void {
   host.present(api => <AboutDialog api={api} />);
 }
 
-type UpdateStatus = 'checking' | 'failed' | 'current' | { version: string };
+type UpdateStatus = 'checking' | 'failed' | 'current' | {
+  version: string;
+  phase: 'available' | 'downloading' | 'ready';
+  error?: string;
+};
 
-function UpdateDialog({ api, updates }: { api: ModalApi; updates: UpdateReminder }) {
+function UpdateDialog({ api, updates, install }: {
+  api: ModalApi;
+  updates: UpdateReminder;
+  install: (version: string) => void;
+}) {
   const [automatic, setAutomatic] = useState(updates.automatic);
   const [status, setStatus] = useState<UpdateStatus>('checking');
   const [openFailed, setOpenFailed] = useState(false);
+  const [percent, setPercent] = useState(0);
+  const download = useRef<AbortController | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const version = typeof status === 'object' ? status.version : null;
+  const release = typeof status === 'object' ? status : null;
+  const version = release?.version;
+
+  useEffect(() => () => download.current?.abort(), []);
 
   useEffect(() => {
     if (status !== 'checking') return;
     let closed = false;
     void updates.check().then(
-      latest => { if (!closed) setStatus(latest ? { version: latest } : 'current'); },
+      latest => {
+        if (!closed) setStatus(latest ? {
+          version: latest, phase: updates.downloaded === latest ? 'ready' : 'available',
+        } : 'current');
+      },
       () => { if (!closed) setStatus('failed'); },
     );
     return () => { closed = true; };
   }, [status, updates]);
+
+  async function startDownload(target: string) {
+    if (download.current) return;
+    const controller = new AbortController();
+    download.current = controller;
+    setOpenFailed(false);
+    setPercent(0);
+    setStatus({ version: target, phase: 'downloading' });
+    try {
+      await updates.download(target, controller.signal, setPercent);
+      if (!controller.signal.aborted) setStatus({ version: target, phase: 'ready' });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setStatus({ version: target, phase: 'available', error: toErrorMessage(error) });
+      }
+    } finally {
+      if (download.current === controller) download.current = null;
+    }
+  }
 
   function openRelease() {
     const path = version ? `tag/v${version}` : 'latest';
@@ -649,7 +685,7 @@ function UpdateDialog({ api, updates }: { api: ModalApi; updates: UpdateReminder
     <Dialog open onOpenChange={open => { if (!open) api.dismiss(); }}>
       <DialogContent
         className="modal-card modal--updates"
-        style={modalStyle(410)}
+        style={modalStyle(456)}
         onCloseAutoFocus={api.handleCloseAutoFocus}
         onOpenAutoFocus={event => {
           event.preventDefault();
@@ -663,13 +699,23 @@ function UpdateDialog({ api, updates }: { api: ModalApi; updates: UpdateReminder
               {status === 'checking' && '正在检查更新…'}
               {status === 'failed' && '暂时无法检查更新'}
               {status === 'current' && '当前无需更新'}
-              {version && `发现新版本 v${version}`}
+              {release?.phase === 'available' && `发现新版本 v${version}`}
+              {release?.phase === 'downloading' && (percent === 100 ? '正在验证更新包…' : `正在下载 v${version}`)}
+              {release?.phase === 'ready' && `v${version} 已准备好`}
             </DialogTitle>
             <DialogDescription>Lullquill 当前版本 v{appVersion}</DialogDescription>
           </div>
         </DialogHeader>
         <div className="modal-body">
           {status === 'failed' && <p>请检查网络连接，或直接查看 GitHub 发布页。</p>}
+          {release?.phase === 'downloading' && (
+            <div className="updates-progress">
+              <progress max={100} value={percent || undefined} aria-label="下载进度" />
+              <span>{percent ? `${percent}%` : '正在连接 GitHub…'}</span>
+            </div>
+          )}
+          {release?.phase === 'ready' && <p>更新包已通过签名验证。重启前会提示你处理未保存的文稿。</p>}
+          {release?.error && <p role="alert">{release.error}</p>}
           <label className="updates-auto">
             <input type="checkbox" checked={automatic} onChange={event => {
               setAutomatic(event.target.checked);
@@ -680,19 +726,40 @@ function UpdateDialog({ api, updates }: { api: ModalApi; updates: UpdateReminder
           {openFailed && <p role="alert">无法打开系统浏览器，请稍后重试。</p>}
         </div>
         <DialogFooter>
-          {version && automatic && (
+          {release?.phase === 'available' && automatic && (
             <Button type="button" variant="ghost" onClick={() => {
-              updates.skip(updates.skipped === version ? null : version);
+              updates.skip(updates.skipped === release.version ? null : release.version);
               api.close();
             }}>
               {updates.skipped === version ? '恢复此版本提醒' : '跳过此版本'}
             </Button>
           )}
-          {(version || status === 'failed') && (
-            <Button type="button" variant={version ? 'default' : 'outline'} onClick={openRelease}>
+          {(release?.phase === 'available' || status === 'failed') && (
+            <Button type="button" variant="outline" onClick={openRelease}>
               {version ? '前往下载' : '查看发布页'}
               <ArrowUpRight size={15} aria-hidden="true" />
             </Button>
+          )}
+          {release?.phase === 'available' && (
+            <Button type="button" onClick={() => void startDownload(release.version)}>
+              {release.error ? '重新下载' : '下载更新'}
+            </Button>
+          )}
+          {release?.phase === 'downloading' && (
+            <Button type="button" variant="outline" onClick={() => {
+              download.current?.abort();
+              download.current = null;
+              setStatus({ version: release.version, phase: 'available' });
+            }}>取消下载</Button>
+          )}
+          {release?.phase === 'ready' && (
+            <>
+              <Button type="button" variant="outline" onClick={() => api.close()}>稍后</Button>
+              <Button type="button" onClick={() => {
+                api.close();
+                install(release.version);
+              }}>更新并重启</Button>
+            </>
           )}
           {status === 'failed' && (
             <Button type="button" onClick={() => {
@@ -709,8 +776,8 @@ function UpdateDialog({ api, updates }: { api: ModalApi; updates: UpdateReminder
   );
 }
 
-export function openUpdateDialog(host: ModalHost, updates: UpdateReminder): void {
-  host.present(api => <UpdateDialog api={api} updates={updates} />);
+export function openUpdateDialog(host: ModalHost, updates: UpdateReminder, install: (version: string) => void): void {
+  host.present(api => <UpdateDialog api={api} updates={updates} install={install} />);
 }
 
 /* -------------------------------------------------------------------------- */

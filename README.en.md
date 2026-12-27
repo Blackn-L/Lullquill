@@ -17,7 +17,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.5** adds PDF, HTML, and image export, printing, Quick Open, regex replacement, and local version history. See the [changelog](CHANGELOG.md).
+> **v0.1.6** adds Chinese typography, outline reordering, image templates, quote cards, and in-app updates. See the [changelog](CHANGELOG.md).
 
 ## Why Lullquill
 
@@ -29,9 +29,9 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 
 ## Features
 
-### In development for v0.1.6
+### New in v0.1.6
 
-- **Help → Check for Updates…** checks GitHub for the latest stable desktop release. Lullquill checks daily by default and shows a dot beside Help when a newer version is available. You can open the release page to download it, skip that version, or turn off automatic checks.
+- **Help → Check for Updates…** checks GitHub for the latest stable desktop release. Lullquill checks daily by default and shows a dot beside Help when a newer version is available. Choose Download Update, then Update and Restart after signature verification. Lullquill prompts you about unsaved documents before restarting. You can also skip a version or disable automatic checks. Install v0.1.6 manually when upgrading from v0.1.5 or earlier.
 - **View → Typewriter Mode** keeps the current line centered as you type in either WYSIWYG or source mode. It’s off by default.
 - **Edit → Paste as Plain Text** (`Ctrl+Shift+V`) keeps Markdown markers literal. **Format → Autoformat Chinese Text…** highlights punctuation and spacing changes in the selection or the whole document. Choose which paragraphs to update, then apply the changes in one undoable edit.
 - Collapse or expand the outline, or expand to a specific heading level. Right-click a heading or focus it and press `Shift+F10` to copy its link, copy the section as Markdown, move it among siblings, or delete it. Drag a heading or press `Alt+↑/↓` to move it with its subsections.
@@ -145,7 +145,7 @@ The table uses Windows and Linux shortcuts. On macOS, use `⌘` for most command
 | Inline format | `Ctrl+B` Bold · `Ctrl+I` Italic · `Alt+Shift+5` Strikethrough · `Ctrl+E` Inline code · `Ctrl+K` Link · `Ctrl+Shift+I` Image |
 | View | `Ctrl+Shift+L` Toggle outline · `Ctrl+/` Toggle source mode |
 | Navigation | `Ctrl+Shift+O` Quick Open · `Ctrl+Shift+T` Reopen closed document · `Ctrl+[` Back to previous position (`⌘[` on Mac) |
-| v0.1.6 development | `Ctrl+Shift+V` Paste as plain text · On an outline heading, `Shift+F10` opens the section menu and `Alt+↑/↓` moves the section among siblings |
+| v0.1.6 | `Ctrl+Shift+V` Paste as plain text · On an outline heading, `Shift+F10` opens the section menu and `Alt+↑/↓` moves the section among siblings |
 | Common actions | `Alt+R` Toggle regex in the find bar · `Ctrl+P` Print · `Ctrl+Shift+F` Toggle focus mode · `Esc` Exit focus mode · `Shift+F10` Table or code block menu · `Alt+Enter` View selected image at original size |
 | Tips | In the find field, `Enter` / `Shift+Enter` go to the next / previous match; in the replace field, `Enter` replaces the current match; `Esc` closes and returns to the editor · `Ctrl+Enter` in a code block starts a paragraph after it · `Tab` / `Shift+Tab` indent lists/tasks or move table cells · `Ctrl+Click` follows a link · `Esc` closes menus/dialogs · the status-bar theme pill is keyboard operable |
 
@@ -224,7 +224,7 @@ Lullquill/
 │  │  ├─ workspace.css / find.css / images.css  Matte tab strip, folder menu, dialogs; search highlights; image manager
 │  │  └─ (Tailwind entry and mapping live in src/index.css)
 ├─ src-tauri/
-│  ├─ src/main.rs               Tauri setup and registration of 33 commands
+│  ├─ src/main.rs               Tauri setup and registration of 36 commands
 │  ├─ src/commands.rs           Async commands + run_blocking (spawn_blocking)
 │  ├─ src/folder.rs             Read-only sibling Markdown listing (extension filter, case-insensitive sort, skips symlinks/non-regular entries, never reads contents)
 │  ├─ src/engine.rs             Pure Rust: counts, visible text, source outline, canonicalization
@@ -323,7 +323,7 @@ Lullquill is built for cross-platform writing while only shipping platforms that
 - **Windows “Open with” is an optional additive registration from the installer, not a default association.** It is written per user only by the NSIS installer or an upgrade, never by the portable zip, which writes no registry entries. It covers `md`/`markdown`/`mdown`/`mkd` only, not `.txt`, and never overwrites extension default values, existing handlers, or the protected `UserChoice`; choosing Lullquill once via Open with uses it for that action, and making it the default remains a user decision in Windows Settings that can be reverted at any time. Uninstall removes only hook-owned ProgIDs, Applications entries, Capabilities, and candidate values. For help with registration, see [`SUPPORT.md`](SUPPORT.md).
 - **Image assets are local raster files only.** PNG / JPEG / GIF / WebP / BMP up to 20 MiB each; SVG, HTML, unknown, or mismatched content is rejected. Pasting or dropping to disk and the asset manager require a saved local document; browser preview only shows a notice. Images are not uploaded, synced, or transcoded. The existing image dialog still accepts remote URLs, `data:image/`, and local relative paths; remote images depend on network access and the remote host. The manager recognizes document references under `assets/` and keeps a conservative safety net for unrecognized syntax; rename rewrites matching document references but not links in other files. A case-only rename uses a protected `.lullquill-keep-*.preserved` staging name; after an interruption it is not auto-cleaned or auto-restored, so rename that file to a normal image name with the right extension to recover it. Cleanup only moves selected unreferenced files into `.lullquill-trash/`. Trash stays on disk until manually cleared or restored.
 - **Markdown round trips normalize text.** Tables are padded to align columns; blank-line runs outside fenced code collapse and leading/trailing blank lines are trimmed. Inside fences, blank lines, indentation, and trailing spaces are preserved. Lullquill protects recognized extensions. Other Markdown formatting may change.
-- **Unsigned desktop packages.** Windows executables are not code-signed and SmartScreen may warn; macOS builds are ad-hoc signed and not notarized, so Gatekeeper may block first launch; Linux packages are unsigned. There is no built-in auto-updater.
+- **Unsigned desktop packages.** Windows executables are not code-signed and SmartScreen may warn; macOS builds are ad-hoc signed and not notarized, so Gatekeeper may block first launch; Linux packages are unsigned. In-app updates use a separate signing key to verify the package, filename, and version.
 - **Interface language.** In-app UI and built-in copy are currently Simplified Chinese.
 
 ## Contributing

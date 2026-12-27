@@ -30,6 +30,14 @@
       }
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIxQThCMzg4MkU5RjU4QkEKUldTNldKOHVpTE9vSVF0a2dNN0V1aThKd1prUmN2b2tJeGs3SGsxNjVKN2VVVXU4UWJGVEN3ejAK",
+      "endpoints": ["https://github.com/Blackn-L/Lullquill/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "quiet" }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis"],

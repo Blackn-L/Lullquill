@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   check, createNativeDesktop, eq, insert, isWindows, markdown, menuItem, openMenu, page, press, resetClean, section,
-  shots, sleep, state, url,
+  nativeDeferred, shots, sleep, state, url,
 } from './harness.ts';
 
 // Windows draws its own titlebar buttons. The other shells use the app's quit shortcut.
@@ -208,6 +208,85 @@ await section('desktop-update-reminder', async () => {
     await dialog.waitFor({ state: 'hidden' });
     check(await help.evaluate(el => el === document.activeElement), 'Escape returns focus to Help');
   } finally {
+    await mock.close();
+  }
+});
+
+await section('desktop-update-install', async () => {
+  const mock = await createNativeDesktop();
+  const p = mock.page;
+  const dialog = p.locator('.modal--updates');
+  const open = async () => {
+    await p.locator('#menubar-button-help').click();
+    await p.locator('[data-menu-item="help.updates"]').click();
+    await dialog.waitFor();
+  };
+  const installs = () => mock.calls.filter(call => call.cmd === 'install_update');
+  const download = dialog.getByRole('button', { name: '下载更新' });
+  const restart = dialog.getByRole('button', { name: '更新并重启' });
+  const delayed = nativeDeferred();
+  try {
+    mock.availableUpdate = '0.1.10';
+    p.setDefaultTimeout(8000);
+    await p.goto(url);
+    await mock.waitReady();
+    await p.locator('.tiptap').focus();
+    await p.keyboard.insertText('保留这份草稿');
+    const draft = await mock.markdown();
+    await open();
+    await download.waitFor();
+    check(!mock.calls.some(call => call.cmd === 'download_update'), 'checking requires no package download');
+    mock.beforeInvoke = async (...[cmd]) => {
+      if (cmd === 'download_update') await delayed.promise;
+    };
+    await download.click();
+    await dialog.getByText('取消下载').click();
+    await download.waitFor();
+    delayed.resolve();
+    const started = mock.calls.find(call => call.cmd === 'download_update');
+    const cancelled = mock.calls.find(call => call.cmd === 'cancel_update');
+    check(!!started && cancelled?.args.requestId === started.args.requestId, 'cancel matches the active download');
+    mock.beforeInvoke = (...[cmd]) => {
+      if (cmd === 'download_update') throw new Error('更新包签名校验失败');
+    };
+    await download.click();
+    await dialog.getByRole('alert').waitFor();
+    eq(await restart.count(), 0, 'signature failure cannot install');
+    mock.beforeInvoke = null;
+    await dialog.getByText('重新下载').click();
+    await restart.waitFor();
+    eq(installs().length, 0, 'successful download waits for explicit restart');
+    await dialog.getByText('稍后').click();
+    await open();
+    await restart.click();
+    await p.locator('.modal--confirm [data-action="cancel"]').click();
+    eq(await mock.markdown(), draft, 'cancel before restart preserves unsaved text');
+    eq(installs().length, 0, 'cancelled restart does not install');
+    await open();
+    await restart.click();
+    await p.locator('.modal--confirm [data-action="save"]').click();
+    await p.locator('.modal--confirm').waitFor({ state: 'hidden' });
+    eq(installs().length, 0, 'cancelled Save As aborts the update');
+    mock.nextSave = '/mock/before-update.md';
+    mock.beforeInvoke = (...[cmd]) => {
+      if (cmd === 'install_update') throw new Error('安装失败');
+    };
+    await open();
+    await restart.click();
+    await p.locator('.modal--confirm [data-action="save"]').click();
+    await p.locator('.toast').filter({ hasText: '更新失败' }).waitFor();
+    eq(mock.files.get(mock.nextSave), draft, 'the document is saved before installation');
+    check(await p.evaluate(() => !document.body.inert), 'installation failure restores interaction');
+    mock.beforeInvoke = null;
+    await open();
+    await download.click();
+    await restart.click();
+    await p.waitForFunction(() => document.body.inert);
+    eq(installs().at(-1)?.args.version, '0.1.10', 'retry installs the confirmed version');
+    eq(installs().length, 2, 'one install attempt per confirmed restart');
+    eq(mock.forceCloseCount, 0, 'only the updater exits the app');
+  } finally {
+    delayed.resolve();
     await mock.close();
   }
 });

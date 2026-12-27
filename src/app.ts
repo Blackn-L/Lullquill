@@ -418,7 +418,7 @@ export class LullquillApp {
         this.session.restoreSourceView(tab, view);
         this.updateOutlineActiveByCaret();
       },
-      forceClose: () => this.forceCloseApp(),
+      forceClose: version => this.forceCloseApp(version),
     });
 
     // Find/replace reads the live editor, mode and source textarea through
@@ -2182,7 +2182,7 @@ export class LullquillApp {
   // Native window close
   // ---------------------------------------------------------------------------
 
-  private async forceCloseApp(): Promise<boolean> {
+  private async forceCloseApp(updateVersion?: string): Promise<boolean> {
     this.menuBar.close(false);
     if (!desktop.isTauri) {
       this.toast('浏览器预览模式无法关闭窗口，请在 Lullquill 桌面应用中使用。', 'info');
@@ -2192,12 +2192,18 @@ export class LullquillApp {
     const focused = document.activeElement;
     document.body.inert = true;
     try {
-      await desktop.forceClose();
+      if (updateVersion && this.updates) {
+        this.toast('正在安装更新，完成后将自动重启…', 'info');
+        await this.updates.install(updateVersion);
+      } else {
+        await desktop.forceClose();
+      }
       return true;
     } catch (error) {
       document.body.inert = false;
       if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
-      this.toast(`无法关闭窗口：${toErrorMessage(error)}`, 'error');
+      const message = updateVersion ? '更新失败' : '无法关闭窗口';
+      this.toast(`${message}：${toErrorMessage(error)}`, 'error');
       return false;
     }
   }
@@ -3019,7 +3025,7 @@ export class LullquillApp {
       if (id === 'help.shortcuts') {
         dialogs.openShortcutsDialog(this.modalHost);
       } else if (id === 'help.updates' && this.updates) {
-        dialogs.openUpdateDialog(this.modalHost, this.updates);
+        dialogs.openUpdateDialog(this.modalHost, this.updates, version => void this.close.request(version));
       } else if (id === 'help.about') {
         dialogs.openAboutDialog(this.modalHost);
       }

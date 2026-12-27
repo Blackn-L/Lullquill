@@ -6,9 +6,11 @@
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-27
+
 ### 新增
 
-- **桌面更新提醒**　每天自动检查一次 GitHub 正式版。有新版时，“帮助”菜单显示圆点。可在“帮助 → 检查更新…”中手动检查、跳过此版本、关闭自动检查，或前往官方发布页下载。
+- **应用内更新**　桌面版默认每天检查一次 GitHub 正式版。在“帮助 → 检查更新…”中下载更新，验证签名后可选择稍后处理或更新并重启。重启前逐一确认未保存的文稿。可跳过此版本或关闭自动检查。从 v0.1.5 及更早版本升级需先手动安装 v0.1.6。
 - **打字机模式**　从“视图”菜单开启，排版和源码模式都会在输入时将当前行居中。默认关闭。
 - **粘贴为纯文本**　选择“编辑 → 粘贴为纯文本”或按 `Ctrl+Shift+V`，只插入文字，保留 Markdown 标记。
 - **中文自动排版**　从“格式”菜单预览全文或选区的中英文间距、中文标点和数字与单位间距。可分别开关规则，对照高亮变化逐段勾选，应用后可一步撤销。
@@ -196,7 +198,8 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
-[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.5
 [0.1.4]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.3

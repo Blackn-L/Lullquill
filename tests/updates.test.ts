@@ -100,4 +100,38 @@ describe('desktop update reminders', () => {
     updates.setAutomatic(true);
     expect(updates.reminder).toBeNull();
   });
+
+  it('ignores cancelled progress and limits installation to a verified, current download', async () => {
+    const updates = new UpdateReminder(vi.fn());
+    const check = vi.spyOn(desktop, 'checkForUpdates').mockResolvedValue('0.1.10');
+    let finish!: () => void;
+    const first = new Promise<void>(resolve => { finish = resolve; });
+    const download = vi.spyOn(desktop, 'downloadUpdate').mockReturnValueOnce(first).mockResolvedValue();
+    const cancel = vi.spyOn(desktop, 'cancelUpdate').mockResolvedValue();
+    const install = vi.spyOn(desktop, 'installUpdate').mockResolvedValue();
+    const progress = vi.fn();
+    await updates.check();
+    await expect(updates.install('0.1.10')).rejects.toThrow();
+    const controller = new AbortController();
+    const pending = updates.download('0.1.10', controller.signal, progress);
+    const [, id, report] = download.mock.calls[0];
+    report(42);
+    controller.abort();
+    report(99);
+    expect(progress).toHaveBeenCalledExactlyOnceWith(42);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+    finish();
+    await pending;
+    expect(updates.downloaded).toBeNull();
+    await updates.download('0.1.10', new AbortController().signal, progress);
+    check.mockResolvedValue('0.1.11');
+    await updates.check();
+    await expect(updates.install('0.1.10')).rejects.toThrow();
+    await expect(updates.install('0.1.11')).rejects.toThrow();
+    expect(install).not.toHaveBeenCalled();
+    await updates.download('0.1.11', new AbortController().signal, progress);
+    await updates.install('0.1.11');
+    await expect(updates.install('0.1.11')).rejects.toThrow();
+    expect(install).toHaveBeenCalledExactlyOnceWith('0.1.11');
+  });
 });

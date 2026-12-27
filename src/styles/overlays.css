@@ -278,6 +278,21 @@
   color: var(--lq-danger);
 }
 
+.updates-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  accent-color: var(--lq-accent);
+}
+
 /* Forms — visual styling lives in the shadcn Input / Label / Button
    components; these rules only own field rhythm and helper copy. ----------- */
 

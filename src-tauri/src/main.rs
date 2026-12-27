@@ -29,6 +29,8 @@ fn main() {
     tauri::Builder::default()
         // 原生打开/保存对话框（前端通过 @tauri-apps/plugin-dialog 的 open / save 调用）。
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::UpdateState::default())
         .setup(|app| {
             versions::init(app.handle());
             Ok(())
@@ -44,6 +46,9 @@ fn main() {
             folder::list_folder_markdown_files,
             commands::open_external,
             updates::check_for_updates,
+            updates::download_update,
+            updates::cancel_update,
+            updates::install_update,
             commands::get_startup_file,
             commands::start_drag,
             commands::minimize_window,

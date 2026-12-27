@@ -17,7 +17,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 ![Lullquill 默认浅色主题](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.5** 新增 PDF、HTML 和图文导出，支持打印、快速打开、正则替换与本地版本历史。详见[更新日志](CHANGELOG.md)。
+> **v0.1.6** 新增中文自动排版、大纲章节排序、图文模板、摘录卡片和应用内更新。详见[更新日志](CHANGELOG.md)。
 
 ## 为什么是 Lullquill
 
@@ -29,9 +29,9 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 
 ## 功能特性
 
-### v0.1.6 开发中
+### v0.1.6 新增功能
 
-- **帮助 → 检查更新…** 桌面版默认每天检查一次 GitHub 正式版。有新版时“帮助”旁会出现圆点，可前往发布页下载、跳过此版本或关闭自动检查。[更新提醒](docs/guide/index.md#更新提醒)
+- **帮助 → 检查更新…** 桌面版默认每天检查一次 GitHub 正式版。发现新版后，点击“下载更新”，验签通过后选择“更新并重启”。重启前会提示处理未保存的文稿。可跳过此版本或关闭自动检查。从 v0.1.5 及更早版本升级，请先手动安装 v0.1.6。[更新提醒](docs/guide/index.md#更新提醒)
 - **视图 → 打字机模式** 默认关闭。开启后，在排版和源码模式中输入时，当前行会保持在编辑区中央。
 - **编辑 → 粘贴为纯文本**（`Ctrl+Shift+V`）只插入文字，保留 Markdown 标记。**格式 → 中文自动排版…** 高亮全文或选区中的间距与标点变化，可逐段勾选后应用。[中文排版](docs/guide/editing.md#中文自动排版)
 - 大纲可折叠、全部展开或展开到指定层级。右击标题或聚焦后按 `Shift+F10`，可复制标题链接、复制章节为 Markdown、在同级间上下移动或删除章节。也可拖动标题或按 `Alt+↑/↓` 排序。[大纲与源码模式](docs/guide/editing.md#大纲与源码模式)
@@ -145,7 +145,7 @@ Lullquill（**Lull** + **Quill**）是一张安静的白纸：一款本地优先
 | 行内格式 | `Ctrl+B` 加粗 · `Ctrl+I` 斜体 · `Alt+Shift+5` 删除线 · `Ctrl+E` 行内代码 · `Ctrl+K` 超链接 · `Ctrl+Shift+I` 图片 |
 | 视图 | `Ctrl+Shift+L` 切换大纲 · `Ctrl+/` 切换源码模式 |
 | 导航 | `Ctrl+Shift+O` 快速打开 · `Ctrl+Shift+T` 重开关闭的文档 · `Ctrl+[` 返回上次位置（Mac 用 `⌘[`） |
-| v0.1.6 开发版 | `Ctrl+Shift+V` 粘贴为纯文本 · 大纲标题上按 `Shift+F10` 打开章节操作，`Alt+↑/↓` 移动同级章节 |
+| v0.1.6 | `Ctrl+Shift+V` 粘贴为纯文本 · 大纲标题上按 `Shift+F10` 打开章节操作，`Alt+↑/↓` 移动同级章节 |
 | 常用操作 | 查找栏内 `Alt+R` 切换正则 · `Ctrl+P` 打印 · `Ctrl+Shift+F` 切换专注写作 · `Esc` 退出专注写作 · `Shift+F10` 表格或代码块操作 · `Alt+Enter` 查看选中图片的原图 |
 | 编辑技巧 | 查找框内 `Enter` / `Shift+Enter` 下一个 / 上一个匹配，替换框内 `Enter` 替换当前匹配，`Esc` 关闭并返回编辑区 · 代码块内 `Ctrl+Enter` 在其后新建段落 · 列表/任务项内 `Tab` / `Shift+Tab` 缩进或取消缩进 · 表格内 `Tab` / `Shift+Tab` 移动单元格 · `Ctrl+单击` 打开链接 · `Esc` 关闭菜单或对话框 · 状态栏主题胶囊可从键盘打开并选择主题 |
 
@@ -227,7 +227,7 @@ Lullquill/
 │  │  ├─ workspace.css / find.css / images.css  哑光标签栏/同目录菜单/对话框、查找高亮、资源管理
 │  │  └─ （Tailwind 入口与映射在 src/index.css）
 ├─ src-tauri/
-│  ├─ src/main.rs               Tauri 初始化、33 个命令注册
+│  ├─ src/main.rs               Tauri 初始化、36 个命令注册
 │  ├─ src/commands.rs           async 命令 + run_blocking（spawn_blocking）
 │  ├─ src/folder.rs             只读同目录 Markdown 列举（扩展名过滤、忽略大小写排序、跳过符号链接等非普通项、不读正文）
 │  ├─ src/engine.rs             纯 Rust：字数、可见正文、源码大纲、规范化
@@ -327,7 +327,7 @@ Lullquill 面向跨平台写作，同时坚持只发布经过真实验证的平�
 - **PDF 导出与打印**在 Mac 上需要 macOS 11+。“系统页眉和页码”同时控制页码和页眉，页眉包含应用名 Lullquill 和系统时间。Windows 与 Linux 的页码显示取决于系统 WebView 对 CSS 页码的支持。暂不支持 Word 导出。
 - 在**导出、打印和复制富文本**时可嵌入有效的内联栅格图。桌面端还可读取文档目录及其子目录内以相对路径引用的普通栅格图片。远程、越界或无效图片用替代文字表示。取消勾选 PDF 的“包含图片”会直接略过图片。
 - **Markdown 往返会规范化**：表格会按列宽对齐填充，围栏代码块之外的连续空行会折叠、首尾空行会清理；围栏内部保留空行、缩进与尾随空格。编辑器会保护可识别的扩展语法，普通排版仍可能变化。
-- **桌面安装包未签名**：Windows 可执行文件未代码签名，可能触发 SmartScreen；macOS 使用 ad-hoc 签名且未公证，可能被 Gatekeeper 拦截；Linux 包未签名。没有内置自动更新器。
+- **桌面安装包未签名**：Windows 可执行文件未代码签名，可能触发 SmartScreen；macOS 使用 ad-hoc 签名且未公证，可能被 Gatekeeper 拦截；Linux 包未签名。应用内更新通过独立的更新签名验证安装包、文件名和版本。
 - **界面语言**：应用界面与内置文案目前为简体中文。
 
 ## 参与贡献

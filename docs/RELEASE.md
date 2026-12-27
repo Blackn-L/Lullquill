@@ -1,6 +1,6 @@
 # 发布手册
 
-本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.5**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
+本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.6**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
 
 ## 0. 发布流程：分支 → PR → CI → 合入 main → 标签发布
 
@@ -10,8 +10,8 @@
 2. 推送分支并创建面向 `main` 的 PR。等待 `CI` 与 `Documentation` 的 PR 检查全部通过；任何失败都先读取真实日志定位根因，不通过放宽断言掩盖回归。
 3. 经评审后把 PR 合入 `main`。`main` 的 `CI`、`Documentation` 与 Pages 部署应通过；Pages 地址为 `https://blackn-l.github.io/Lullquill/`。
 4. 在已验证的 `main` 合并提交上创建并推送带注释的版本标签 `vX.Y.Z`；`.github/workflows/release.yml` 会自动构建四平台产物、核对版本、生成校验和并发布 GitHub Release。
-5. 检查已发布 Release 的正文、版本、六件资产、`SHA256SUMS.txt` 与 `isDraft=false`；核对下载文件 SHA-256，必要时用 `gh release edit vX.Y.Z --notes-file <file>` 补充已审核的中文说明。
-6. 发布后不要静默替换同名版本或移动标签；需要修复时递增版本并再次走 PR。当前没有内置自动更新器，用户通过 Releases 手动升级。
+5. 检查已发布 Release 的正文、版本、六个分发包、两个 macOS 更新包、`latest.json`、`SHA256SUMS.txt` 与 `isDraft=false`；核对下载文件 SHA-256，必要时用 `gh release edit vX.Y.Z --notes-file <file>` 补充已审核的中文说明。
+6. 发布后不要静默替换同名版本或移动标签；需要修复时递增版本并再次走 PR。已安装 v0.1.6 的用户可在“帮助 → 检查更新…”下载并安装下一版。
 
 ### 0.1. Release 工作流实际行为
 
@@ -27,33 +27,38 @@
    | `macos-15` arm64 | ad-hoc 签名 `.app` + `Lullquill_<版本>_macos-aarch64.dmg` |
    | `macos-15-intel` x64 | ad-hoc 签名 `.app` + `Lullquill_<版本>_macos-x64.dmg` |
 
-3. `publish` job 下载全部 artifact，核对恰好六个预期文件，按稳定排序生成 `SHA256SUMS.txt`。已有 Release 用 `gh release upload --clobber` 更新；不存在则由 `gh release create --title "Lullquill vX.Y.Z" --generate-notes --verify-tag` 创建，因此随后应核对并把正文更新为第 4 节人工审核的说明。
+3. macOS 另将已签名的 `Lullquill.app` 打为对应架构的 `.app.tar.gz`，保留单一应用根目录。`publish` 下载四份构建结果，由 `packaging/scripts/sign-updates.ts` 调用锁定版本的 Tauri CLI，为 Windows 安装包、便携 ZIP、两个 macOS 更新包和两种 Linux 包签名。签名绑定文件名和版本。用内置公钥和 Minisign 复核后，生成包含六个目标的 `latest.json`。
+4. 核对八个包和更新清单，稳定排序生成 `SHA256SUMS.txt`。工作流在草稿中上传完全部文件再正式发布。可以重试失败的草稿上传。已公开的版本禁止覆盖。
+
+### 更新签名密钥
+
+在 GitHub Actions 仓库 secret `TAURI_SIGNING_PRIVATE_KEY` 中保存 Tauri 更新私钥，公钥位于 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。仅发布任务的签名步骤使用私钥，构建及 PR 测试无需密钥。维护者应独立备份私钥。更换公钥时需要用现有私钥签发包含新公钥的过渡版本。丢失私钥后，仍持旧公钥的用户需要手动安装新版本。
 
 `.github/workflows/ci.yml` 在 Windows、Ubuntu 22.04、macOS arm64、macOS Intel 上运行前端构建/单测、`cargo fmt --check`、`cargo test --locked` 与 `cargo clippy --locked --all-targets -- -D warnings`；Windows job 还启动 Vite dev server 运行完整 Edge E2E（直接执行 `scripts/e2e-check.ts`）。PR 阶段即执行这些检查。
 
-自动化工作流不含代码签名/公证证书，产物均为未签名或 ad-hoc 构建；正式多平台资产以 Actions 的原生产物为准。
+Tauri 更新签名用于校验更新包。系统级代码签名与公证由各平台单独管理。
 
 ## 1. 版本语义与字段
 
-版本标签使用 `v0.1.5`，包版本使用 `0.1.5`。本版从 `0.1.4` 升级，新增图文、PDF 与 HTML 导出、专注写作、快速打开和本地版本历史。历次发布见[更新日志](../CHANGELOG.md)。用户通过 Releases 手动获取新版本。
+版本标签使用 `v0.1.6`，包版本使用 `0.1.6`。本版从 `0.1.5` 升级，新增中文自动排版、大纲排序、图文模板与应用内更新。历次发布见[更新日志](../CHANGELOG.md)。
 
-发版前同步检查（0.1.5 实际值）：
+发版前同步检查（0.1.6 实际值）：
 
 | 位置 | 当前值 |
 | --- | --- |
-| `package.json` / `package-lock.json` 根版本 | `0.1.5` |
-| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.5` |
-| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.5` / `Lullquill` / `com.lullquill.desktop` |
-| `src/ui/dialogs.tsx` 关于对话框 | `v0.1.5` |
-| `scripts/e2e/menus-dialogs.ts` 关于对话框断言 | `v0.1.5` |
+| `package.json` / `package-lock.json` 根版本 | `0.1.6` |
+| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.6` |
+| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.6` / `Lullquill` / `com.lullquill.desktop` |
+| `src/ui/dialogs.tsx` 关于对话框 | `v0.1.6` |
+| `scripts/e2e/menus-dialogs.ts` 关于对话框断言 | `v0.1.6` |
 | `CHANGELOG.md`、README、SECURITY、SUPPORT、使用/发布文档 | 对应版本与事实 |
-| `.github/workflows/release.yml` 手动默认标签 | `v0.1.5` |
+| `.github/workflows/release.yml` 手动默认标签 | `v0.1.6` |
 | `package.json` `engines.node` | `^22.18.0 \|\| >=24.0.0`（原生 TypeScript 工具脚本） |
 
 `package-lock.json` 中其他依赖自身的版本不应批量替换；只改根项目字段。`Cargo.lock` 只改 `name = "lullquill"` 对应包的版本。
 
 ```powershell
-Select-String -Path package.json,src-tauri/Cargo.toml,src-tauri/tauri.conf.json,src/ui/dialogs.tsx,scripts/e2e/menus-dialogs.ts,.github/workflows/release.yml -Pattern '0\.1\.5'
+Select-String -Path package.json,src-tauri/Cargo.toml,src-tauri/tauri.conf.json,src/ui/dialogs.tsx,scripts/e2e/menus-dialogs.ts,.github/workflows/release.yml -Pattern '0\.1\.6'
 ```
 
 ## 2. 发布前验证（本地与 PR CI）
@@ -74,7 +79,7 @@ npm run build --prefix docs
 发布前在 PowerShell 中校验期望的标签与源码版本。
 
 ```powershell
-$env:RELEASE_TAG = 'v0.1.5'
+$env:RELEASE_TAG = 'v0.1.6'
 node packaging/scripts/release-version.ts
 ```
 
@@ -82,62 +87,55 @@ node packaging/scripts/release-version.ts
 
 ## 3. 产物核对
 
-0.1.5 的预期资产名：
+0.1.6 的预期资产名：
 
-- `Lullquill_0.1.5_x64-setup.exe`、`Lullquill_0.1.5_windows-x64-portable.zip`
-- `Lullquill_0.1.5_linux-x86_64.deb`、`Lullquill_0.1.5_linux-x86_64.AppImage`
-- `Lullquill_0.1.5_macos-aarch64.dmg`、`Lullquill_0.1.5_macos-x64.dmg`
-- `SHA256SUMS.txt`（对以上六件）
+- `Lullquill_0.1.6_x64-setup.exe`、`Lullquill_0.1.6_windows-x64-portable.zip`
+- `Lullquill_0.1.6_linux-x86_64.deb`、`Lullquill_0.1.6_linux-x86_64.AppImage`
+- `Lullquill_0.1.6_macos-aarch64.dmg`、`Lullquill_0.1.6_macos-x64.dmg`
+- `Lullquill_0.1.6_macos-aarch64.app.tar.gz`、`Lullquill_0.1.6_macos-x64.app.tar.gz`
+- `latest.json`、`SHA256SUMS.txt`（对以上八个包和更新清单）
 
 ```powershell
-gh release view v0.1.5 --repo Blackn-L/Lullquill
-gh release download v0.1.5 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
+gh release view v0.1.6 --repo Blackn-L/Lullquill
+gh release download v0.1.6 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
 Get-Content .\release-check\SHA256SUMS.txt
 ```
 
-发布后下载附件重新计算 SHA-256 与清单核对；Windows 可执行文件未 Authenticode 签名，macOS ad-hoc 未公证，Linux 包未签名，没有自动更新器或 SLSA 构建证明。
+发布后下载附件重新计算 SHA-256 与清单核对；Windows 可执行文件未 Authenticode 签名，macOS ad-hoc 未公证，Linux 包未使用发行版签名。另核对 `latest.json` 每一项的 URL、签名、版本和下载内容。
 
 本地仍可用 GNU 工具链做 Windows 冒烟：`npm run tauri build -- --debug --bundles nsis`；GNU debug/release 可能打印 `.rsrc merge failure: multiple non-default manifests` 链接警告，属已知资源清单提示且退出码为 0。官方 Release 使用 MSVC 静态链接 WebView2 加载器。`dist/`、`src-tauri/target/`、`scripts/screenshots/`、`docs/node_modules/`、`docs/.vitepress/cache|dist` 与手工 `release/` 均被忽略，不提交二进制或临时验收数据。
 
-## 4. v0.1.5 Release 说明
+## 4. v0.1.6 Release 说明
 
-核对版本和附件后，用 `gh release edit v0.1.5 --notes-file <file>` 更新发布说明。
+核对版本和附件后，用 `gh release edit v0.1.6 --notes-file <file>` 更新发布说明。
 
 ```markdown
-# Lullquill v0.1.5 · 一篇 Markdown，多张图文
+# Lullquill v0.1.6 · 从写作到图文分享
 
-写完一篇 Markdown，现在可以直接预览和导出适合手机阅读的图文。所有排版和图片处理都在本机完成。
+## 写作
 
-## 把文稿变成一组图
+- **中文自动排版**会高亮中英文间距、标点和数字单位的变化。逐段勾选后应用，可以一步撤销。
+- **拖动大纲**即可调整同级章节顺序，正文和子章节一起移动。也可以折叠大纲，右击标题复制链接或整章 Markdown。
+- **打字机模式**将当前行保持在编辑区中间。支持粘贴为纯文本、原图缩放和主题跟随系统。
 
-1. 打开文稿，选择 **文件 → 导出图文…**。如果只想分享几段，先选中它们。
-2. 选择 3:4、1:1、9:16 或长图。可以按一、二级标题分页，也可以在源码中单独一行写 `<!-- page -->` 指定分页位置。
-3. 用左右方向键翻页，检查断句和配图。在“更多设置”里调整字号、行距、边距、封面和署名。
-4. 选择 PNG 或 JPEG，保存当前页或导出全部。批量导出会在选定位置新建文件夹，图片按页码排列。按 Esc 回到原来的编辑位置。
+## 图文分享
 
-只在需要时加载图文功能，可在“视图”菜单关闭入口。文稿也能导出 PDF、独立 HTML，或复制为富文本。
+- **文件 → 导出图文…** 提供经典、杂志、手记、极简四套模板。可以单独设置封面，点段落调整分页，保存自定义模板，或复制当前页的原分辨率 PNG。
+- 选中一段文字，点击 **文件 → 生成摘录卡片…**，加上出处即可分享。
 
-## 写作和阅读
+## 应用内更新
 
-- 用快速打开搜索最近文件、标签、同目录文稿和章节，重开已关闭的文件时恢复阅读位置。
-- 专注写作收起周围的控件。双击图片看原图，点击字数查看章节统计和预计阅读时间。
-- 用 `[TOC]` 生成目录，跟随篇内或跨文档链接，按 `Ctrl+[`（macOS 用 `⌘[`）返回原处。
-- 支持离线公式与 Mermaid 预览、脚注、正则查找替换预览、表格粘贴和代码块折行。
-- 可将本地图片连同文稿另存，重新定位缺失图片，或从图片回收站还原。保存冲突时可以先对比差异，再决定保留哪个版本。
+从 **v0.1.5 及更早版本** 升级，请先手动下载安装下面的 v0.1.6。以后打开 **帮助 → 检查更新…** 即可从 GitHub 下载新版。应用验证签名后，选择 **更新并重启**，按提示处理未保存的文稿。也可以稍后更新、跳过此版本或关闭每日检查。
 
 ## 下载
 
-- Windows 10/11 x64 可选 [安装版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_x64-setup.exe) 或 [便携版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_windows-x64-portable.zip)。
-- macOS 10.15+ 请按处理器选择 [Apple Silicon](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_macos-aarch64.dmg) 或 [Intel](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_macos-x64.dmg)。
-- Linux x86_64 可选 [Debian 包](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_linux-x86_64.deb) 或 [AppImage](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/Lullquill_0.1.5_linux-x86_64.AppImage)。
+- Windows 10/11 x64 可选 [安装版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_x64-setup.exe) 或 [便携版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_windows-x64-portable.zip)。
+- macOS 10.15+ 请按处理器选择 [Apple Silicon](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_macos-aarch64.dmg) 或 [Intel](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_macos-x64.dmg)。
+- Linux x86_64 可选 [Debian 包](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_linux-x86_64.deb) 或 [AppImage](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/Lullquill_0.1.6_linux-x86_64.AppImage)。
 
-手动下载升级，建议核对 [SHA-256 校验值](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.5/SHA256SUMS.txt)。Windows 和 Linux 包未签名。macOS 使用 ad-hoc 签名，未经公证，首次打开时可能需要在“隐私与安全性”中允许。
+手动下载时建议核对 [SHA-256 校验值](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.6/SHA256SUMS.txt)。Windows 和 Linux 包未签名。macOS 使用 ad-hoc 签名，未经公证，首次打开时可能需要在“隐私与安全性”中允许。
 
-## 使用说明
+Windows 便携版在应用内更新时只替换程序。macOS 请先将应用从 DMG 拖至“应用程序”。Linux AppImage 所在目录需可写，Debian 包可能要求系统授权。`latest.json` 和 `.app.tar.gz` 供更新器使用。
 
-- 图文导出使用文档目录内的相对路径图片或内嵌栅格图片。远程或无法读取的图片用文字代替。表格按行排版，公式保留 LaTeX 文本。
-- 本地版本历史保存覆盖前的纯文本，最长保留 30 天，每篇最多 20 版。可以比较内容、恢复为独立草稿或在版本历史窗口清除记录。
-- macOS 上的 PDF 和打印功能需要 macOS 11 或更高版本。Windows、Linux 的页码显示取决于系统 WebView。
-
-[使用指南](https://blackn-l.github.io/Lullquill/) · [完整变更记录](https://github.com/Blackn-L/Lullquill/blob/v0.1.5/CHANGELOG.md) · [反馈问题](https://github.com/Blackn-L/Lullquill/issues)
+[使用指南](https://blackn-l.github.io/Lullquill/) · [完整变更记录](https://github.com/Blackn-L/Lullquill/blob/v0.1.6/CHANGELOG.md) · [反馈问题](https://github.com/Blackn-L/Lullquill/issues)
 ```

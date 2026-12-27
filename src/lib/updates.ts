@@ -33,11 +33,14 @@ export class UpdateReminder {
   private pending: Promise<string | null> | null = null;
   private timer?: number;
   private started = false;
+  private requestId = 0;
+  private readyVersion: string | null = null;
 
   constructor(private readonly onChange: (version: string | null, announce: boolean) => void) {}
 
   get automatic() { return this.prefs.automatic; }
   get skipped() { return this.prefs.skipped; }
+  get downloaded() { return this.readyVersion; }
   get reminder() {
     const { automatic, available, skipped } = this.prefs;
     return automatic && available !== skipped ? available : null;
@@ -62,6 +65,30 @@ export class UpdateReminder {
   skip(version: string | null): void {
     this.prefs.skipped = version;
     this.save();
+  }
+
+  async download(version: string, signal: AbortSignal, progress: (percent: number) => void): Promise<void> {
+    if (signal.aborted || version !== this.prefs.available) throw new Error('请重新检查更新。');
+    const id = ++this.requestId;
+    this.readyVersion = null;
+    const cancel = () => { void desktop.cancelUpdate(id).catch(() => {}); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await desktop.downloadUpdate(version, id, percent => {
+        if (!signal.aborted && id === this.requestId) progress(percent);
+      });
+      if (!signal.aborted && id === this.requestId) this.readyVersion = version;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  async install(version: string): Promise<void> {
+    if (version !== this.readyVersion || version !== this.prefs.available) {
+      throw new Error('请重新检查更新。');
+    }
+    this.readyVersion = null;
+    await desktop.installUpdate(version);
   }
 
   private save(announce = false): void {
