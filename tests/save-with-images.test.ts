@@ -56,7 +56,8 @@ let host: ModalHost;
 let mounted: EditorSession | null = null;
 
 beforeAll(async () => {
-  await preloadModalRuntime();
+  // Load the lazy dialog before the first button wait so a slow import cannot leak into the next test.
+  await Promise.all([preloadModalRuntime(), import('../src/ui/save-with-images')]);
   host = new ModalHost(document.createElement('div'));
 });
 
