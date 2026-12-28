@@ -1,4 +1,4 @@
-import { check, editKeys, eq, insert, markdown, page, press, resetClean, section, state } from './harness.ts';
+import { check, editKeys, eq, insert, markdown, page, press, required, resetClean, section, sleep, state } from './harness.ts';
 
 await section('mode-switch-position', async () => {
   await resetClean();
@@ -79,4 +79,85 @@ await section('mode-switch-position', async () => {
   await press(toggle);
   const after = await pane.evaluate(el => el.scrollTop);
   check(Math.abs(after - top) < 55, 'reading position survives the round trip with the caret offscreen', JSON.stringify({ top, after }));
+});
+
+await section('mode-switch-scrolled-caret', async () => {
+  await resetClean();
+  const pane = page.locator('#editor-pane');
+  const source = page.locator('#source-editor');
+  const sections = Array.from({ length: 90 }, (_, i) => {
+    const marker = `MARKER${i + 1}END`;
+    return `## ${marker} 第 ${i + 1} 节\n\n第 ${i + 1} 段正文 ${marker}，用于验证从已滚动位置进入源码时不会跳到文末。`;
+  });
+  const article = [
+    '# 文稿标题',
+    '> [!NOTE]\n> **v0.1.7** 新增说明。详见[更新日志](CHANGELOG.md)。',
+    ...sections,
+  ].join('\n\n');
+  await page.evaluate(text => {
+    const editor = window.__lqTest.editor;
+    editor.commands.setContent(text, { contentType: 'markdown' });
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.commands.focus();
+  }, article);
+  await sleep(250);
+  const richMax = await pane.evaluate(el => {
+    el.scrollTop = 0;
+    return el.scrollHeight - el.clientHeight;
+  });
+  await sleep(100);
+  const box = required(await pane.boundingBox(), 'editor pane box');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 900);
+  await sleep(250);
+  const before = await page.evaluate(() => {
+    const el = window.__lqTest.element('#editor-pane');
+    const selection = window.__lqTest.editor.state.selection.head;
+    const caretTop = window.__lqTest.editor.view.coordsAtPos(selection).top;
+    const paneTop = el.getBoundingClientRect().top;
+    return {
+      scrollTop: el.scrollTop,
+      max: el.scrollHeight - el.clientHeight,
+      caretTop: Math.round(caretTop - paneTop),
+      clientHeight: el.clientHeight,
+    };
+  });
+  check(before.scrollTop > 200 && before.scrollTop < richMax - 200, 'rich pane scrolled away from the bottom', JSON.stringify({ ...before, richMax }));
+  check(before.caretTop > before.clientHeight, 'rich caret remains far below the visible viewport', JSON.stringify(before));
+  const richReading = await page.evaluate(() => {
+    const reading = window.__lqTest.api.getReadingPosition();
+    const doc = window.__lqTest.editor.state.doc;
+    const near = doc.textBetween(Math.max(0, reading.offset - 120), Math.min(doc.content.size, reading.offset + 180), ' ');
+    return { offset: reading.offset, near, marker: near.match(/MARKER\d+END/)?.[0] ?? '' };
+  });
+  check(Boolean(richReading.marker), 'rich reading position identifies a section marker', JSON.stringify(richReading));
+  await press('ControlOrMeta+/');
+  await sleep(250);
+  const after = await source.evaluate((el: HTMLTextAreaElement) => {
+    const max = el.scrollHeight - el.clientHeight;
+    return {
+      scrollTop: el.scrollTop,
+      max,
+      ratio: max > 0 ? Number((el.scrollTop / max).toFixed(3)) : 0,
+      selectionStart: el.selectionStart,
+      valueLength: el.value.length,
+    };
+  });
+  const sourceReading = await page.evaluate(() => {
+    const reading = window.__lqTest.api.getReadingPosition();
+    const ta = window.__lqTest.source;
+    return {
+      offset: reading.offset,
+      near: ta.value.slice(Math.max(0, reading.offset - 120), reading.offset + 180),
+    };
+  });
+  const richRatio = Number((before.scrollTop / Math.max(1, before.max)).toFixed(3));
+  check(after.ratio < 0.35, 'source mode keeps the scrolled reading position instead of jumping to the end', JSON.stringify({ richRatio, after }));
+  check(Math.abs(after.ratio - richRatio) < 0.2, 'source reading position tracks the rich viewport', JSON.stringify({ richRatio, after }));
+  check(sourceReading.near.includes(richReading.marker), 'source viewport still shows the same section after the encoded alert marker', JSON.stringify({ richReading, sourceReading }));
+  check(after.selectionStart > after.valueLength * 0.9, 'source keeps the offscreen caret at the document end while preserving the viewport', JSON.stringify(after));
+  await press('ControlOrMeta+/');
+  await sleep(180);
+  const roundTrip = await pane.evaluate(el => el.scrollTop);
+  check(Math.abs(roundTrip - before.scrollTop) < 80, 'returning to rich mode restores the scrolled reading position', JSON.stringify({ before: before.scrollTop, roundTrip }));
 });

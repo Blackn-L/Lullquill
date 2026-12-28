@@ -22,7 +22,7 @@ use serde::Serialize;
 ///
 /// 必须与前端 `src/bridge.ts` 的 `MARKDOWN_EXTENSIONS` 保持一致：
 /// `['md', 'markdown', 'mdown', 'mkd', 'txt']`。
-const MARKDOWN_EXTENSIONS: [&str; 5] = ["md", "markdown", "mdown", "mkd", "txt"];
+pub(crate) const MARKDOWN_EXTENSIONS: [&str; 5] = ["md", "markdown", "mdown", "mkd", "txt"];
 
 /// 当前文档所在文件夹里的一个 Markdown 文件。JSON 字段：`path` / `name`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,39 +63,8 @@ pub async fn list_folder_markdown_files(document_path: String) -> Result<FolderL
 /// `document_path` 指向已存在的文件夹时会被拒绝，避免误列出它的上一级目录；
 /// 文档本身不存在（例如已被外部删除）不影响列出仍存在的父目录。
 pub fn list_sibling_markdown_files(document_path: &Path) -> Result<FolderListing, String> {
-    let raw = document_path.to_string_lossy();
-    if raw.trim().is_empty() {
-        return Err("无法定位文档所在文件夹：文档路径为空。".to_string());
-    }
-    if raw.contains('\0') {
-        return Err("无法定位文档所在文件夹：文档路径包含无效字符。".to_string());
-    }
-
-    let absolute = absolutize(document_path)?;
-    let Some(directory) = absolute.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
-        return Err(format!(
-            "无法定位文档所在文件夹：“{}”没有上级文件夹。",
-            absolute.display()
-        ));
-    };
-
-    if fs::metadata(&absolute).is_ok_and(|metadata| metadata.is_dir()) {
-        return Err(format!(
-            "无法定位文档所在文件夹：“{}”是一个文件夹，不是文档文件。",
-            absolute.display()
-        ));
-    }
-
-    match fs::metadata(directory) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => {
-            return Err(format!(
-                "无法读取文件夹“{}”：该路径不是文件夹。",
-                directory.display()
-            ));
-        }
-        Err(err) => return Err(map_folder_read_error(directory, &err)),
-    }
+    let directory = resolve_document_directory(document_path)?;
+    let directory = directory.as_path();
     let entries = fs::read_dir(directory).map_err(|err| map_folder_read_error(directory, &err))?;
 
     let mut files = Vec::new();
@@ -135,6 +104,48 @@ pub fn list_sibling_markdown_files(document_path: &Path) -> Result<FolderListing
         directory_name: directory_display_name(directory),
         files,
     })
+}
+
+/// 解析文档路径并定位其所在文件夹（列目录与打开文件位置共用）。
+///
+/// 返回词法规范化的绝对父目录，并保证该目录此刻确实存在且是文件夹：
+/// - 空路径/仅空白、含 NUL、无法绝对化时返回中文错误；
+/// - 相对路径按当前工作目录补全并折叠 `.` / `..`，不解析符号链接；
+/// - 没有上级目录（如 Unix 根目录、Windows 盘符根）时拒绝；
+/// - `document_path` 本身是已存在的文件夹（跟随符号链接判断）时拒绝，避免误定位到它的上一级；
+/// - 只要求父目录存在且是文件夹，文档文件本身不存在不影响结果（与列目录口径一致）。
+pub(crate) fn resolve_document_directory(document_path: &Path) -> Result<PathBuf, String> {
+    let raw = document_path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("无法定位文档所在文件夹：文档路径为空。".to_string());
+    }
+    if raw.contains('\0') {
+        return Err("无法定位文档所在文件夹：文档路径包含无效字符。".to_string());
+    }
+
+    let absolute = absolutize(document_path)?;
+    let Some(directory) = absolute.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return Err(format!(
+            "无法定位文档所在文件夹：“{}”没有上级文件夹。",
+            absolute.display()
+        ));
+    };
+
+    if fs::metadata(&absolute).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(format!(
+            "无法定位文档所在文件夹：“{}”是一个文件夹，不是文档文件。",
+            absolute.display()
+        ));
+    }
+
+    match fs::metadata(directory) {
+        Ok(metadata) if metadata.is_dir() => Ok(directory.to_path_buf()),
+        Ok(_) => Err(format!(
+            "无法读取文件夹“{}”：该路径不是文件夹。",
+            directory.display()
+        )),
+        Err(err) => Err(map_folder_read_error(directory, &err)),
+    }
 }
 
 /// 扩展名是否属于可打开的 Markdown 文档扩展名（仅 ASCII 忽略大小写）。
@@ -182,7 +193,7 @@ fn map_folder_read_error(directory: &Path, err: &io::Error) -> String {
 }
 
 /// 词法上折叠 `.` 与 `..`（不访问文件系统、不解析符号链接），得到干净、稳定的绝对路径。
-fn normalize_lexically(path: &Path) -> PathBuf {
+pub(crate) fn normalize_lexically(path: &Path) -> PathBuf {
     let mut output = PathBuf::new();
     for component in path.components() {
         match component {
@@ -204,7 +215,7 @@ fn normalize_lexically(path: &Path) -> PathBuf {
 }
 
 /// 相对路径基于当前工作目录补全为绝对路径；已是绝对路径则原样使用，两种情况都做词法规范化。
-fn absolutize(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolutize(path: &Path) -> Result<PathBuf, String> {
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {

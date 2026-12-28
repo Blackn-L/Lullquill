@@ -37,6 +37,11 @@ await section('folder-menu', async () => {
       const titleEl = window.__lqTest.element('.folder-menu__title', menu);
       const countEl = window.__lqTest.element('.folder-menu__count', menu);
       const pathEl = window.__lqTest.element('.folder-menu__path', menu);
+      const locationEl = menu.querySelector<HTMLButtonElement>('.folder-menu__location');
+      const openIcon = menu.querySelector('.folder-menu__open-icon');
+      const hintEl = menu.querySelector<HTMLElement>('.folder-menu__hint');
+      const locationRect = locationEl?.getBoundingClientRect();
+      const countRect = countEl.getBoundingClientRect();
       const textStyle = (el: Element) => {
         const { color, fontSize, fontWeight, fontFamily } = getComputedStyle(el);
         return { color, fontSize, fontWeight, fontFamily };
@@ -100,7 +105,32 @@ await section('folder-menu', async () => {
           backgroundColor: triggerStyle.backgroundColor,
           color: triggerStyle.color,
           expanded: triggerEl.getAttribute('aria-expanded'),
+          ariaLabel: triggerEl.getAttribute('aria-label'),
+          titleAttr: triggerEl.getAttribute('title'),
         },
+        location: locationEl && locationRect ? {
+          tag: locationEl.tagName,
+          type: locationEl.getAttribute('type'),
+          className: locationEl.className,
+          ariaLabel: locationEl.getAttribute('aria-label'),
+          titleAttr: locationEl.getAttribute('title'),
+          text: locationEl.innerText,
+          containsTitle: Boolean(locationEl.contains(titleEl)),
+          containsPath: locationEl.contains(pathEl),
+          containsCount: locationEl.contains(countEl),
+          hasOpenIcon: Boolean(locationEl.contains(openIcon)),
+          openIconColor: openIcon ? getComputedStyle(openIcon).color : null,
+          rect: { left: +locationRect.left.toFixed(2), right: +locationRect.right.toFixed(2), top: +locationRect.top.toFixed(2), bottom: +locationRect.bottom.toFixed(2), height: +locationRect.height.toFixed(2) },
+          borderRadius: getComputedStyle(locationEl).borderRadius,
+          backgroundColor: getComputedStyle(locationEl).backgroundColor,
+          color: getComputedStyle(locationEl).color,
+          countOutside: !locationEl.contains(countEl),
+          countRect: { left: +countRect.left.toFixed(2), right: +countRect.right.toFixed(2), top: +countRect.top.toFixed(2), bottom: +countRect.bottom.toFixed(2) },
+        } : null,
+        hint: hintEl?.innerText ?? null,
+        hintText: hintEl?.textContent ?? null,
+        hintLines: hintEl ? Array.from(hintEl.querySelectorAll('.folder-menu__hint-line')).map(el => el.textContent ?? '') : [],
+        hintStyle: hintEl ? { ...textStyle(hintEl), borderTopWidth: getComputedStyle(hintEl).borderTopWidth, borderTopColor: getComputedStyle(hintEl).borderTopColor } : null,
         title: titleEl?.textContent ?? null,
         titleStyle: textStyle(titleEl),
         titleTitle: titleEl?.getAttribute('title') ?? null,
@@ -109,7 +139,7 @@ await section('folder-menu', async () => {
         path: pathEl?.textContent ?? null,
         pathTitle: pathEl?.getAttribute('title') ?? null,
         pathStyle: textStyle(pathEl),
-        rows: Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(rowStyle),
+        rows: Array.from(menu.querySelectorAll<HTMLElement>('.folder-menu__item[data-folder-path]')).map(rowStyle),
       };
     });
     type Menu = Awaited<ReturnType<typeof readMenu>>;
@@ -120,8 +150,9 @@ await section('folder-menu', async () => {
     // 1) Unsaved welcome placeholder: trigger is present and helpful, but never fetches.
     eq(await trigger.evaluate(el => el.tagName), 'BUTTON', 'folder trigger is a native button');
     eq(await trigger.getAttribute('type'), 'button', 'folder trigger has type=button');
-    eq(await trigger.getAttribute('aria-label'), '同目录文档', 'unsaved trigger exposes generic aria-label');
-    eq((await trigger.innerText()).trim(), '同目录', 'unsaved trigger label falls back to 同目录');
+    eq(await trigger.getAttribute('aria-label'), '当前目录：保存当前文档后，可在这里查看本目录的 Markdown 文档', 'unsaved trigger explains the current-directory list is unavailable until saving');
+    eq((await trigger.innerText()).trim(), '当前目录', 'unsaved trigger label falls back to 当前目录');
+    eq(await trigger.getAttribute('title'), '当前目录：保存当前文档后，可在这里查看本目录的 Markdown 文档', 'unsaved trigger title uses the current-directory wording');
     check((await trigger.getAttribute('title') || '').includes('保存'), 'unsaved trigger tooltip explains how saving enables the folder list');
     eq(await trigger.getAttribute('aria-expanded'), 'false', 'trigger starts collapsed');
     await trigger.click();
@@ -133,14 +164,22 @@ await section('folder-menu', async () => {
       const menu = window.__lqTest.element('.folder-menu');
       return {
         text: menu.innerText,
-        items: menu.querySelectorAll('[role="menuitem"]').length,
+        ariaLabel: menu.getAttribute('aria-label'),
+        items: menu.querySelectorAll('[data-folder-path]').length,
+        allMenuItems: menu.querySelectorAll('[role="menuitem"]').length,
         title: menu.querySelector('.folder-menu__empty-title')?.textContent ?? null,
+        body: menu.querySelector('.folder-menu__empty-text')?.textContent ?? null,
         icon: Boolean(menu.querySelector('.folder-menu__empty-icon')),
+        hint: menu.querySelector('.folder-menu__hint')?.textContent ?? null,
       };
     });
-    check(unsaved.text.includes('保存后可查看同目录文档') && unsaved.text.includes('保存之后') && unsaved.text.includes('Markdown'), 'unsaved menu explains that saving enables the same-folder list', unsaved.text);
+    eq(unsaved.ariaLabel, '当前目录文档', 'unsaved picker still uses the current-directory dialog label');
+    eq(unsaved.title, '保存后可查看当前目录', 'unsaved empty state title names the current directory');
+    check(Boolean(unsaved.body?.includes('当前目录') && unsaved.body?.includes('Markdown')), 'unsaved menu explains that saving enables the current-directory list', unsaved.body ?? '');
+    eq(unsaved.hint, null, 'unsaved empty state has no file-listing footer hint');
     check(unsaved.icon, 'unsaved empty state has a quiet folder icon');
     eq(unsaved.items, 0, 'unsaved menu renders no file rows');
+    eq(unsaved.allMenuItems, 0, 'unsaved menu renders no menu items');
     await p.keyboard.press('Escape');
     await p.waitForFunction(() => !document.querySelector('.folder-menu'));
     await mock.sleep(120);
@@ -156,7 +195,8 @@ await section('folder-menu', async () => {
     await p.locator('.tab-item', { hasText: 'alpha.md' }).click();
     await mock.sleep(240);
     eq((await trigger.innerText()).trim(), 'notes', 'trigger label derives the active folder name from documentPath');
-    eq(await trigger.getAttribute('aria-label'), '同目录文档：notes', 'saved trigger aria-label names the folder');
+    eq(await trigger.getAttribute('aria-label'), '当前目录：notes', 'saved trigger aria-label names the current directory');
+    eq(await trigger.getAttribute('title'), '当前目录：notes（点击查看本目录的 Markdown 文档）', 'saved trigger title invites opening the current-directory document list');
     const rest = await trigger.evaluate(el => {
       const cs = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
@@ -186,7 +226,7 @@ await section('folder-menu', async () => {
     // 2) Real pointer click opens the menu and lists only same-folder openable docs.
     mock.calls = [];
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(200);
     eq(folderCalls().length, 1, 'opening the menu fetches the sibling list once');
     eq(folderCalls()[0]?.args.documentPath, A, 'list_folder_markdown_files receives the camelCase documentPath argument of the active document');
@@ -199,14 +239,14 @@ await section('folder-menu', async () => {
     eq(menu.menu.maxHeight, '380px', 'menu height is capped at 380px on a tall viewport');
     eq(menu.menu.overflowY, 'auto', 'menu content scrolls vertically');
     eq(menu.menu.separator, true, 'header is separated from rows');
-    check(menu.menu.ariaLabel === '同目录文档' && menu.menu.role === 'dialog', 'picker exposes a named dialog for search and results');
-    eq(await p.getByRole('menu', { name: '同目录文件' }).count(), 1, 'file rows belong to a separate named menu');
+    check(menu.menu.ariaLabel === '当前目录文档' && menu.menu.role === 'dialog', 'picker exposes a named dialog for the current-directory documents');
+    eq(await p.getByRole('menu', { name: '当前目录文件' }).count(), 1, 'file rows belong to a separate menu named for current-directory files');
     eq(menu.menu.x, 858, 'menu aligns its trailing edge with the trigger');
     eq(menu.menu.right, menu.trigger.right, 'menu right edge matches trigger right edge');
     eq(menu.title, 'notes', 'header shows the actual folder name from the listing');
     eq(menu.titleStyle.fontWeight, '600', 'header folder name uses weight 600');
     eq(menu.titleStyle.fontSize, '13px', 'header folder name is 13px');
-    eq(menu.count, '4 篇', 'header count reports only openable Markdown siblings');
+    eq(menu.count, '共 4 篇', 'header count reports the total openable Markdown siblings without search');
     eq(menu.countStyle.fontSize, '11.5px', 'header count is 11.5px');
     eq(menu.countStyle.color, rest.color, 'header count uses muted ink');
     eq(menu.path, notesDir, 'header second line shows the full directory path');
@@ -214,6 +254,25 @@ await section('folder-menu', async () => {
     eq(menu.pathStyle.fontSize, '11.5px', 'header path is 11.5px');
     eq(menu.pathStyle.color, rest.color, 'header path uses muted ink');
     check(/mono/i.test(menu.pathStyle.fontFamily), 'header path uses the monospace font stack', menu.pathStyle.fontFamily);
+    check(Boolean(menu.location), 'header exposes a location button');
+    eq(menu.location?.tag, 'BUTTON', 'header location is a native button');
+    eq(menu.location?.type, 'button', 'header location button has type=button');
+    eq(menu.location?.ariaLabel, '在文件资源管理器中打开当前目录', 'header location button aria-label says it opens the current directory in the file manager');
+    eq(menu.location?.titleAttr, '在文件资源管理器中打开当前目录', 'header location button title repeats the file-manager action');
+    eq(menu.location?.containsTitle, true, 'directory name is inside the clickable location button');
+    eq(menu.location?.containsPath, true, 'full directory path is inside the clickable location button');
+    eq(menu.location?.hasOpenIcon, true, 'location button carries the FolderOpen icon');
+    eq(menu.location?.openIconColor, rest.color, 'location FolderOpen icon uses muted ink');
+    eq(menu.location?.containsCount, false, 'header count is outside the clickable location button');
+    check(Boolean(menu.location?.countOutside) && (menu.location?.countRect.left ?? 0) >= (menu.location?.rect.right ?? Infinity), 'header count sits to the right of the location button without covering it', JSON.stringify({ location: menu.location?.rect, count: menu.location?.countRect }));
+    eq(menu.location?.backgroundColor, 'rgba(0, 0, 0, 0)', 'location button rests transparent');
+    eq(menu.location?.color, menu.trigger.color, 'location button uses the primary ink on the raised menu surface');
+    eq(menu.location?.borderRadius, '7px', 'location button uses the shared 7px matte radius');
+    eq(menu.hint, '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', 'footer hint explains the listed extensions and non-recursive scope');
+    eq(menu.hintStyle?.fontSize, '11.5px', 'footer hint uses quiet small type');
+    eq(menu.hintStyle?.color, rest.color, 'footer hint uses muted ink');
+    eq(menu.hintStyle?.borderTopWidth, '1px', 'footer hint is separated by a soft hairline');
+    check(menu.hintLines.length === 1 && menu.hintLines[0] === '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', 'multi-file folder shows only the scope hint', JSON.stringify(menu.hintLines));
     check(menu.trigger.backgroundColor !== 'rgba(0, 0, 0, 0)' && menu.trigger.backgroundColor === alphaRow(menu).backgroundColor, 'open trigger and active row share the neutral surface-hover fill');
     eq(menu.trigger.color, alphaRow(menu).color, 'open trigger uses the ink colour');
     check(menu.rows.map(row => row.name).join(',') === 'alpha.md,Beta.MD,delta.markdown,gamma.txt', 'menu lists only same-folder md/MD/markdown/txt docs in deterministic order', JSON.stringify(menu.rows.map(row => row.name)));
@@ -248,7 +307,7 @@ await section('folder-menu', async () => {
     const wsBeforeBeta = await mock.workspace();
     const betaTabId = wsBeforeBeta.tabs.find(tab => tab.path === B)?.id;
     check(Boolean(betaTabId), 'Beta.MD is already open in a tab');
-    await p.locator('.folder-menu [role="menuitem"]', { hasText: 'Beta.MD' }).click();
+    await p.locator('.folder-menu [data-folder-path]', { hasText: 'Beta.MD' }).click();
     await p.waitForFunction(() => window.__lqTest.api.getState().title === 'Beta.MD', null, { timeout: 5000 });
     await mock.sleep(260);
     let ws = await mock.workspace();
@@ -261,7 +320,7 @@ await section('folder-menu', async () => {
     mock.calls = [];
     await trigger.focus();
     await p.keyboard.press('ArrowDown');
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(180);
     eq(folderCalls().length, 1, 'keyboard opening also fetches once');
     const readFocus = () => p.evaluate(() => {
@@ -270,6 +329,7 @@ await section('folder-menu', async () => {
       const menuEl = window.__lqTest.element('.folder-menu');
       return {
         role: el.getAttribute('role'),
+        ariaLabel: el.getAttribute('aria-label'),
         name: el.querySelector?.('.folder-menu__file-name')?.textContent ?? '',
         inMenu: Boolean(menuEl && el.closest('.folder-menu') === menuEl),
         focusVisible: el.matches(':focus-visible'),
@@ -283,6 +343,8 @@ await section('folder-menu', async () => {
     });
     const firstFocus = await readFocus();
     eq(firstFocus.role, 'menuitem', 'ArrowDown opens the menu with focus on a menuitem');
+    eq(firstFocus.name, 'alpha.md', 'ArrowDown on the trigger focuses the first file main item');
+    eq(firstFocus.ariaLabel, null, 'file main item keeps its accessible name from the file name');
     eq(firstFocus.inMenu, true, 'keyboard focus stays inside the portaled menu');
     eq(firstFocus.focusVisible, true, 'keyboard-focused row matches :focus-visible');
     eq(firstFocus.outlineStyle, 'solid', 'keyboard focus ring keeps the shared solid outline');
@@ -294,10 +356,14 @@ await section('folder-menu', async () => {
     await p.keyboard.press('ArrowDown');
     await mock.sleep(140);
     const secondFocus = await readFocus();
-    check(secondFocus.role === 'menuitem' && secondFocus.name !== firstFocus.name && secondFocus.focusVisible && secondFocus.outlineStyle === 'solid', 'ArrowDown moves the focus ring to the next row', JSON.stringify({ first: firstFocus.name, second: secondFocus.name }));
+    check(secondFocus.role === 'menuitem' && secondFocus.ariaLabel === '更多操作：alpha.md' && secondFocus.focusVisible && secondFocus.outlineStyle === 'solid', 'ArrowDown moves the focus ring onto the row more-actions trigger in Radix roving order', JSON.stringify({ first: firstFocus.name, second: secondFocus }));
     const secondBackdrop = secondFocus.backgroundColor === 'rgba(0, 0, 0, 0)' ? secondFocus.menuBackgroundColor : secondFocus.backgroundColor;
     const secondRingRatio = contrastOn(secondFocus.outlineColor, opaqueBackdrop(secondBackdrop));
-    check(secondRingRatio >= 3, `moved focus ring stays >=3:1 on the next row (${secondRingRatio.toFixed(2)}:1)`, `${secondFocus.outlineColor} on ${secondBackdrop}`);
+    check(secondRingRatio >= 3, `moved focus ring stays >=3:1 on the more-actions trigger (${secondRingRatio.toFixed(2)}:1)`, `${secondFocus.outlineColor} on ${secondBackdrop}`);
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(140);
+    const thirdFocus = await readFocus();
+    check(thirdFocus.role === 'menuitem' && thirdFocus.name === 'Beta.MD' && thirdFocus.focusVisible && thirdFocus.outlineStyle === 'solid', 'ArrowDown continues from the more-actions trigger to the next file main item', JSON.stringify(thirdFocus));
     await p.keyboard.press('Escape');
     await p.waitForFunction(() => !document.querySelector('.folder-menu'));
     await mock.sleep(140);
@@ -310,7 +376,7 @@ await section('folder-menu', async () => {
     eq((await mock.state()).isDirty, true, 'editing the active Beta tab marks it dirty');
     mock.calls = [];
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(200);
     menu = await readMenu();
     const dirtyActiveRow = betaRow(menu);
@@ -335,10 +401,10 @@ await section('folder-menu', async () => {
     // 6) Clicking a closed sibling opens it in a new clean active tab; dirty open tabs keep their dot.
     const tabsBeforeDelta = (await mock.workspace()).tabs.length;
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(160);
     eq(betaRow(await readMenu()).name, 'Beta.MD', 'menu shows Beta active before opening Delta');
-    await p.locator('.folder-menu [role="menuitem"]', { hasText: 'delta.markdown' }).click();
+    await p.locator('.folder-menu [data-folder-path]', { hasText: 'delta.markdown' }).click();
     await p.waitForFunction(() => window.__lqTest.api.getState().title === 'delta.markdown', null, { timeout: 5000 });
     await mock.sleep(280);
     ws = await mock.workspace();
@@ -347,10 +413,10 @@ await section('folder-menu', async () => {
     check(activeDelta && activeDelta.path === D && activeDelta.title === 'delta.markdown' && activeDelta.isDirty === false, 'new Delta tab is active, bound to its path, clean and titled by file name', JSON.stringify(activeDelta));
     check((await mock.markdown()).includes('Delta body.'), 'editor shows the newly opened sibling content');
     eq((await trigger.innerText()).trim(), 'notes', 'trigger still names the same folder for the newly active saved document');
-    eq(await trigger.getAttribute('aria-label'), '同目录文档：notes', 'trigger aria-label stays in sync after switching documents');
+    eq(await trigger.getAttribute('aria-label'), '当前目录：notes', 'trigger aria-label stays in sync after switching documents');
     const callsBeforeReopen = folderCalls().length;
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(200);
     eq(folderCalls().length, callsBeforeReopen + 1, 'reopening the menu refetches the folder listing');
     menu = await readMenu();
@@ -372,11 +438,11 @@ await section('folder-menu', async () => {
     eq(cleanActiveDelta.fontWeight, '500', 'clean active Delta row uses weight 500');
     eq(cleanActiveDelta.backgroundColor, menu.trigger.backgroundColor, 'clean active Delta row uses neutral surface-hover');
     eq(alphaRow(menu).hasDot || alphaRow(menu).hasCheck || typeof alphaRow(menu).ariaCurrent === 'string', false, 'clean inactive Alpha row stays plain');
-    eq(menu.count, '4 篇', 'count remains four siblings after opening Delta');
+    eq(menu.count, '共 4 篇', 'count remains four siblings after opening Delta');
 
     // 7) Clicking the already-active row is harmless and closes the menu.
     const activeBeforeSelf = required((await mock.workspace()).activeTabId, 'active tab id');
-    await p.locator('.folder-menu [role="menuitem"][data-active="true"]').click();
+    await p.locator('.folder-menu [data-folder-path][data-active="true"]').click();
     await mock.sleep(280);
     ws = await mock.workspace();
     eq(await p.locator('.folder-menu').count(), 0, 'clicking the active row closes the menu');
@@ -409,13 +475,13 @@ await section('folder-menu', async () => {
       eq(narrow.chevronDisplay, 'none', `${width}px: decorative chevron is hidden so the folder icon stays centered`);
       eq(narrow.iconVisible, true, `${width}px: folder icon remains visible`);
       check(Math.abs(narrow.trigger.width - 28) <= 0.6 && Math.abs(narrow.trigger.height - 28) <= 0.6, `${width}px: icon-only trigger is a 28x28 target`, JSON.stringify(narrow.trigger));
-      eq(narrow.ariaLabel, '同目录文档：notes', `${width}px: icon-only trigger keeps its descriptive aria-label`);
+      eq(narrow.ariaLabel, '当前目录：notes', `${width}px: icon-only trigger keeps its descriptive aria-label`);
       check(narrow.add.right <= width && narrow.trigger.right <= width && narrow.add.width >= 24 && narrow.add.right <= narrow.trigger.left + 0.5, `${width}px: + control and folder trigger both remain on screen`, JSON.stringify({ add: narrow.add, trigger: narrow.trigger }));
       check(Math.abs((width - narrow.trigger.right) - 10) <= 0.8, `${width}px: trigger stays anchored at the trailing strip gutter`, JSON.stringify(narrow.trigger));
       check(Math.abs((narrow.trigger.top + narrow.trigger.bottom) / 2 - (narrow.add.top + narrow.add.bottom) / 2) <= 0.6, `${width}px: icon-only trigger stays vertically aligned with +`, JSON.stringify(narrow));
       check(narrow.docScrollWidth <= width, `${width}px: folder trigger adds no document horizontal overflow`, `scrollWidth ${narrow.docScrollWidth}`);
       await trigger.click();
-      await p.waitForSelector('.folder-menu [role="menuitem"]');
+      await p.waitForSelector('.folder-menu [data-folder-path]');
       await mock.sleep(180);
       const box = await p.evaluate(() => { const m = window.__lqTest.element('.folder-menu').getBoundingClientRect(); return { left: +m.left.toFixed(1), right: +m.right.toFixed(1), top: +m.top.toFixed(1), bottom: +m.bottom.toFixed(1), width: +m.width.toFixed(1) }; });
       check(box.left >= 0 && box.right <= width && box.width <= 312 && box.bottom <= 700 && box.top >= 0, `${width}px: menu stays within the viewport`, JSON.stringify(box));
@@ -443,7 +509,7 @@ await section('folder-menu', async () => {
       await mock.openFileByDialog(R1);
       await p.waitForSelector('#folder-menu-trigger', { timeout: 6000 });
       const trigger = p.locator('#folder-menu-trigger');
-      const readNames = () => p.evaluate(() => Array.from(document.querySelectorAll('.folder-menu [role="menuitem"] .folder-menu__file-name')).map(el => el.textContent));
+      const readNames = () => p.evaluate(() => Array.from(document.querySelectorAll('.folder-menu [data-folder-path] .folder-menu__file-name')).map(el => el.textContent));
 
       const gate = nativeDeferred();
       const seen = nativeDeferred();
@@ -466,7 +532,7 @@ await section('folder-menu', async () => {
         return {
           text: menu.innerText,
           spinner: Boolean(menu.querySelector('.folder-menu__spinner')),
-          items: menu.querySelectorAll('[role="menuitem"]').length,
+          items: menu.querySelectorAll('[data-folder-path]').length,
           title: menu.querySelector('.folder-menu__title')?.textContent ?? null,
         };
       });
@@ -479,7 +545,7 @@ await section('folder-menu', async () => {
       await p.waitForFunction(() => !document.querySelector('.folder-menu'));
       mock.setFile(R3, '# Three\n\nThree body.\n');
       await trigger.click();
-      await p.waitForFunction(() => document.querySelectorAll('.folder-menu [role="menuitem"]').length === 3, null, { timeout: 5000 });
+      await p.waitForFunction(() => document.querySelectorAll('.folder-menu [data-folder-path]').length === 3, null, { timeout: 5000 });
       await mock.sleep(160);
       eq((await readNames()).join(','), 'one.md,three.md,two.md', 'reopening refetches the current folder contents');
       gate.resolve();
@@ -501,7 +567,7 @@ await section('folder-menu', async () => {
       const failed = await p.evaluate(() => ({
         text: document.querySelector('.folder-menu__error')?.textContent ?? '',
         role: document.querySelector('.folder-menu__error')?.getAttribute('role') ?? null,
-        items: document.querySelectorAll('.folder-menu [role="menuitem"]').length,
+        items: document.querySelectorAll('.folder-menu [data-folder-path]').length,
         spinner: Boolean(document.querySelector('.folder-menu__spinner')),
         title: document.querySelector('.folder-menu__title')?.textContent ?? null,
       }));
@@ -515,7 +581,7 @@ await section('folder-menu', async () => {
       // Reopening after the failure refetches and recovers.
       mock.beforeInvoke = null;
       await trigger.click();
-      await p.waitForFunction(() => document.querySelectorAll('.folder-menu [role="menuitem"]').length === 3, null, { timeout: 5000 });
+      await p.waitForFunction(() => document.querySelectorAll('.folder-menu [data-folder-path]').length === 3, null, { timeout: 5000 });
       eq((await readNames()).join(','), 'one.md,three.md,two.md', 'closing and reopening after an error refetches successfully');
       await p.keyboard.press('Escape');
       await p.waitForFunction(() => !document.querySelector('.folder-menu'));
@@ -535,15 +601,19 @@ await section('folder-menu', async () => {
         title: document.querySelector('.folder-menu__title')?.textContent ?? null,
         count: document.querySelector('.folder-menu__count')?.textContent ?? null,
         path: document.querySelector('.folder-menu__path')?.textContent ?? null,
-        items: document.querySelectorAll('.folder-menu [role="menuitem"]').length,
+        items: document.querySelectorAll('.folder-menu [data-folder-path]').length,
         icon: Boolean(document.querySelector('.folder-menu .folder-menu__empty--folder .folder-menu__empty-icon')),
+        hint: document.querySelector<HTMLElement>('.folder-menu__hint')?.innerText ?? null,
+        location: document.querySelector('.folder-menu__location')?.getAttribute('aria-label') ?? null,
       }));
       eq(empty.text, '这个文件夹里暂时没有 Markdown 文件。', 'empty folder shows the exact quiet empty-state message');
       check(empty.icon, 'empty folder state keeps a small muted file icon');
       eq(empty.title, 'empty', 'empty folder header still shows the actual folder name');
-      eq(empty.count, '0 篇', 'empty folder header counts zero documents');
+      eq(empty.count, '共 0 篇', 'empty folder header counts zero documents');
       eq(empty.path, emptyDir, 'empty folder header still shows the full directory path');
       eq(empty.items, 0, 'empty folder renders no file rows');
+      eq(empty.location, '在文件资源管理器中打开当前目录', 'empty folder still offers opening the directory itself');
+      eq(empty.hint, '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', 'empty folder keeps the quiet extension-scope hint');
       await p.keyboard.press('Escape');
       await p.waitForFunction(() => !document.querySelector('.folder-menu'));
     } finally {
@@ -587,20 +657,28 @@ await section('folder-menu-search', async () => {
     eq(await search.getAttribute('aria-controls'), 'folder-results', 'file name search identifies its results');
     await search.fill('');
     eq(await names.count(), 24, 'clearing the query restores all siblings');
+    eq(await p.locator('.folder-menu__count').innerText(), '共 24 篇', 'without a search the count reports only the total');
+    eq(await p.locator('.folder-menu__hint').innerText(), '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', '24-file folder shows the ordinary scope hint');
 
+    const lastMainItem = '#folder-results > .folder-menu__row:last-child > .folder-menu__item[data-folder-path]';
     await p.keyboard.press('ArrowUp');
-    await p.waitForFunction(() => document.activeElement === document.querySelector('#folder-results')?.lastElementChild);
+    await p.waitForFunction(selector => document.activeElement === document.querySelector(selector), lastMainItem);
     const narrow = await p.evaluate(() => {
       const input = window.__lqTest.rect('.folder-menu__input');
       const popup = window.__lqTest.rect('.folder-menu');
       const last = window.__lqTest.rect(window.__lqTest.active);
       const list = window.__lqTest.element('#folder-results');
-      return { input, popup, last, scroll: list.scrollTop, overflow: list.scrollWidth > list.clientWidth };
+      const hint = window.__lqTest.rect('.folder-menu__hint');
+      return {
+        input, popup, last, hint, scroll: list.scrollTop, overflow: list.scrollWidth > list.clientWidth,
+        popupOverflow: window.__lqTest.element('.folder-menu').scrollWidth > window.__lqTest.element('.folder-menu').clientWidth,
+        firstName: window.__lqTest.active.querySelector('.folder-menu__file-name')?.textContent ?? null,
+      };
     });
     check(
-      narrow.scroll > 0 && !narrow.overflow && narrow.popup.l >= 0 && narrow.popup.r <= 320 &&
-        narrow.input.t >= narrow.popup.t && narrow.input.b <= narrow.last.t && narrow.last.b <= 360,
-      '320px: the file list scrolls to the last row while search stays visible', JSON.stringify(narrow),
+      narrow.firstName === '周报 12月.MD' && narrow.scroll > 0 && !narrow.overflow && !narrow.popupOverflow && narrow.popup.l >= 0 && narrow.popup.r <= 320 &&
+        narrow.input.t >= narrow.popup.t && narrow.input.b <= narrow.last.t && narrow.last.b <= narrow.hint.t + 0.6 && narrow.hint.b <= 360,
+      '320px: the file list scrolls to the last main row while search and the footer hint stay visible without horizontal overflow', JSON.stringify(narrow),
     );
     await p.keyboard.press('Tab');
     eq(await inSearch(), true, 'Tab returns from a file to the search field');
@@ -639,7 +717,7 @@ await section('folder-menu-search', async () => {
     await search.dispatchEvent('compositionend');
     eq((await names.allTextContents()).join(','), '周报 12月.MD', 'Chinese search applies on composition end');
     await p.keyboard.press('ArrowDown');
-    eq(await p.locator('#folder-results [role="menuitem"]:focus').innerText(), '周报 12月.MD', 'ArrowDown focuses the first match');
+    eq(await p.locator('#folder-results .folder-menu__item[data-folder-path]:focus .folder-menu__file-name').innerText(), '周报 12月.MD', 'ArrowDown focuses the first matching main item');
     await p.keyboard.press('ArrowUp');
     eq(await inSearch(), true, 'ArrowUp on the first result returns to search');
     await p.keyboard.press('Tab');
@@ -655,6 +733,779 @@ await section('folder-menu-search', async () => {
     eq((await mock.workspace()).tabs.find(tab => tab.path === original)?.isDirty, false, 'search typing leaves the original document clean');
   } finally {
     listing.resolve();
+    await mock.close();
+  }
+});
+
+await section('folder-menu-single-file', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = path.join(mockRoot, 'solo-notes');
+    const only = path.join(dir, 'solo.md');
+    const second = path.join(dir, 'second.md');
+    const scopeHint = '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）';
+    const noOthersHint = '当前目录没有其他 Markdown 文档';
+    mock.setFile(only, '# Solo\n\nOnly body.\n');
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.openFileByDialog(only);
+    await p.waitForFunction(() => window.__lqTest.api.getState().title === 'solo.md');
+    const trigger = p.locator('#folder-menu-trigger');
+    const count = p.locator('.folder-menu__count');
+    const search = p.getByRole('searchbox', { name: '搜索文件名' });
+    const hintLines = () => p.locator('.folder-menu__hint-line').allInnerTexts();
+
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(160);
+    eq(await count.innerText(), '共 1 篇', 'single-file folder reports one total without a search');
+    eq((await hintLines()).join('|'), `${noOthersHint}|${scopeHint}`, 'single active document explains there are no other Markdown documents and keeps the extension scope');
+    const hintBox = await p.evaluate(() => {
+      const hint = window.__lqTest.element('.folder-menu__hint');
+      const results = window.__lqTest.element('#folder-results');
+      const menu = window.__lqTest.element('.folder-menu');
+      return {
+        afterResults: Boolean(results.nextElementSibling?.classList.contains('folder-menu__hint')),
+        text: hint.innerText,
+        color: getComputedStyle(hint).color,
+        resultsColor: getComputedStyle(window.__lqTest.element('.folder-menu__count')).color,
+        menuOverflow: menu.scrollWidth > menu.clientWidth,
+      };
+    });
+    eq(hintBox.afterResults, true, 'single-file footer sits below the results list');
+    check(hintBox.text.includes(noOthersHint) && hintBox.text.includes(scopeHint), 'footer text is clear about the lack of sibling documents', hintBox.text);
+    eq(hintBox.color, hintBox.resultsColor, 'single-file note stays a quiet muted hint');
+    eq(hintBox.menuOverflow, false, 'long extension hint wraps without horizontal overflow');
+
+    // With an active search the notice must not claim there are no other docs:
+    // it falls back to the ordinary scope reminder and match/total count.
+    await search.fill('sol');
+    await mock.sleep(80);
+    eq(await count.innerText(), '1 / 1 篇', 'search on a one-file folder reports match / total');
+    eq((await hintLines()).join('|'), scopeHint, 'search suppresses the no-other-documents notice');
+    await search.fill('missing');
+    eq(await count.innerText(), '0 / 1 篇', 'unmatched search on a one-file folder still shows 0 / 1');
+    eq((await hintLines()).join('|'), scopeHint, 'unmatched search keeps only the ordinary scope hint');
+    eq(await p.locator('#folder-results[role="status"]').innerText(), '没有匹配的文件。', 'unmatched single-file search keeps the live empty status');
+    await search.fill('');
+    eq((await hintLines()).join('|'), `${noOthersHint}|${scopeHint}`, 'clearing search restores the single-file notice');
+
+    // Hovering the trailing ellipsis must not steal the caret from search or
+    // arm Radix's hover-open timer; an actual click still opens the submenu.
+    await search.focus();
+    const more = p.getByRole('menuitem', { name: '更多操作：solo.md' });
+    await more.hover();
+    await mock.sleep(200);
+    eq(await search.evaluate(el => document.activeElement === el), true, 'hovering the more-actions trigger preserves the search caret');
+    eq(await p.locator('.folder-menu__submenu').count(), 0, 'hovering does not open the submenu while search keeps focus');
+    await more.click();
+    await p.waitForSelector('.folder-menu__submenu');
+    await mock.sleep(120);
+    eq(await more.getAttribute('aria-expanded'), 'true', 'clicking the ellipsis still opens its submenu');
+    eq(await p.locator('.folder-menu__submenu').isVisible(), true, 'submenu is visible after click despite hover focus protection');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+
+    // A second sibling removes the single-file notice.
+    mock.setFile(second, '# Second\n\nSecond body.\n');
+    await trigger.click();
+    await p.waitForFunction(() => document.querySelectorAll('.folder-menu [data-folder-path]').length === 2);
+    await mock.sleep(140);
+    eq(await count.innerText(), '共 2 篇', 'adding another Markdown doc changes the total');
+    eq((await hintLines()).join('|'), scopeHint, 'two-file folder shows only the ordinary scope hint');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+
+    // Defensive wording: a listing without a usable directoryName falls back
+    // to the generic current-directory label in the trigger and header.
+    mock.folderOverride = {
+      directory: dir,
+      directoryName: '   ',
+      files: [{ path: only, name: 'solo.md' }, { path: second, name: 'second.md' }],
+    };
+    await trigger.click();
+    await p.waitForFunction(() => document.querySelector('.folder-menu__title')?.textContent === '当前目录', null, { timeout: 5000 });
+    await mock.sleep(120);
+    eq((await trigger.innerText()).trim(), '当前目录', 'nameless saved folder falls back to the visible 当前目录 label');
+    eq(await trigger.getAttribute('aria-label'), '当前目录', 'nameless saved folder keeps a descriptive 当前目录 aria-label');
+    eq(await trigger.getAttribute('title'), '当前目录（点击查看本目录的 Markdown 文档）', 'nameless saved folder keeps the current-directory title with its action');
+    eq(await p.locator('.folder-menu__title').innerText(), '当前目录', 'header falls back to 当前目录 when the listing has no folder name');
+    eq(await p.locator('.folder-menu__location').getAttribute('aria-label'), '在文件资源管理器中打开当前目录', 'fallback header still offers the location action');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+  } finally {
+    await mock.close();
+  }
+});
+
+await section('folder-menu-file-actions', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = path.join(mockRoot, 'action-notes');
+    const A = path.join(dir, 'alpha.md');
+    const B = path.join(dir, 'Beta.MD');
+    const G = path.join(dir, 'gamma.txt');
+    mock.setFile(A, '# Alpha\n\nAlpha body stays put.\n');
+    mock.setFile(B, '# Beta\n\nBeta body stays put.\n');
+    mock.setFile(G, '# Gamma\n\nGamma body.\n');
+    await p.addInitScript(() => {
+      const probe = window as Window & { __copiedPaths?: string[] };
+      probe.__copiedPaths = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            (window as Window & { __copiedPaths?: string[] }).__copiedPaths?.push(text);
+          },
+        },
+      });
+    });
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.openFileByDialog(A);
+    await p.waitForFunction(() => window.__lqTest.api.getState().title === 'alpha.md');
+    const trigger = p.locator('#folder-menu-trigger');
+    const openCalls = () => mock.calls.filter(call => call.cmd === 'open_document_location');
+    const labels = () => p.locator('.folder-menu__submenu .folder-menu__action-label').allInnerTexts();
+    const activeProbe = () => p.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        id: el?.id ?? '',
+        tag: el?.tagName ?? '',
+        className: typeof el?.className === 'string' ? el.className : '',
+        inMenu: Boolean(el?.closest?.('.folder-menu')),
+      };
+    });
+    const waitToast = (needle: string) => p.waitForFunction(
+      text => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes(text)),
+      needle,
+      { timeout: 5000 },
+    );
+    const moreAlpha = p.getByRole('menuitem', { name: '更多操作：alpha.md' });
+    const moreBeta = p.getByRole('menuitem', { name: '更多操作：Beta.MD' });
+    const baselineWs = await mock.workspace();
+    const alphaTabId = required(baselineWs.activeTabId, 'active alpha tab');
+    const baselineTabCount = baselineWs.tabs.length;
+
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(180);
+
+    // Row anatomy: main open item + sibling ellipsis submenu trigger, no nested buttons.
+    const anatomy = await p.evaluate(() => {
+      const main = document.querySelector<HTMLElement>('.folder-menu__item[data-folder-path]');
+      const row = main?.parentElement;
+      const more = row?.querySelector<HTMLElement>(':scope > .folder-menu__more');
+      return {
+        rowClass: row?.className ?? '',
+        rowRole: row?.getAttribute('role'),
+        mainTag: main?.tagName ?? '',
+        mainRole: main?.getAttribute('role'),
+        moreTag: more?.tagName ?? '',
+        moreRole: more?.getAttribute('role'),
+        mainFollowedByMore: Boolean(main && more && main.nextElementSibling === more),
+        moreFollowedByMain: Boolean(more && main && more.previousElementSibling === main),
+        nestedInteractive: Boolean(main?.querySelector('button,[role="menuitem"]') || more?.querySelector('button,[role="menuitem"]')),
+      };
+    });
+    eq(anatomy.rowClass.includes('folder-menu__row'), true, 'every file row has a dedicated wrapper');
+    eq(anatomy.rowRole, 'none', 'row wrapper is presentational (role=none), not a nested menu item');
+    eq(anatomy.mainRole, 'menuitem', 'main open item keeps role=menuitem');
+    eq(anatomy.moreRole, 'menuitem', 'ellipsis trigger is its own sibling menuitem');
+    check(anatomy.mainFollowedByMore && anatomy.moreFollowedByMain && anatomy.mainTag === 'DIV' && anatomy.moreTag === 'DIV', 'main item and more trigger are adjacent sibling elements', JSON.stringify(anatomy));
+    eq(anatomy.nestedInteractive, false, 'main item and more trigger contain no nested buttons or menu items');
+    const moreInfo = await p.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.folder-menu__more')).map(el => {
+      const icon = el.querySelector('svg');
+      return {
+        label: el.getAttribute('aria-label'),
+        title: el.getAttribute('title'),
+        haspopup: el.getAttribute('aria-haspopup'),
+        expanded: el.getAttribute('aria-expanded'),
+        svgCount: el.querySelectorAll('svg').length,
+        iconClass: icon?.getAttribute('class') ?? '',
+        text: el.textContent?.trim() ?? '',
+        tag: el.tagName,
+      };
+    }));
+    eq(moreInfo.length, 3, 'every visible file row gets one trailing more-actions trigger');
+    eq(moreInfo.map(info => info.label).join('|'), '更多操作：alpha.md|更多操作：Beta.MD|更多操作：gamma.txt', 'each ellipsis trigger names its own file for assistive tech');
+    for (const info of moreInfo) {
+      eq(info.tag, 'DIV', `more trigger for ${info.label} is a non-button menuitem`);
+      eq(info.title, '更多操作', `more trigger for ${info.label} has the short hover title`);
+      eq(info.haspopup, 'menu', `more trigger for ${info.label} announces its submenu`);
+      eq(info.expanded, 'false', `more trigger for ${info.label} starts collapsed`);
+      eq(info.svgCount, 1, `more trigger for ${info.label} renders only the MoreHorizontal icon`);
+      check(/ellipsis/i.test(info.iconClass) && !/chevron/i.test(info.iconClass), `more trigger for ${info.label} uses the horizontal ellipsis glyph without the default right arrow`, info.iconClass);
+      eq(info.text, '', `more trigger for ${info.label} is icon-only`);
+    }
+
+    // Clicking the ellipsis opens the row action submenu inside the same root menu.
+    await moreBeta.click();
+    await p.waitForSelector('.folder-menu__submenu');
+    await mock.sleep(200);
+    eq(await moreBeta.getAttribute('aria-expanded'), 'true', 'clicking the ellipsis expands its submenu trigger');
+    eq(await p.locator('.folder-menu').count(), 1, 'opening a row submenu keeps the picker open');
+    eq(await p.getByRole('menu', { name: '当前目录文件' }).count(), 1, 'file list menu remains present behind its submenus');
+    eq(await p.getByRole('menu', { name: '更多操作：Beta.MD' }).count(), 1, 'submenu is named from its ellipsis trigger');
+    eq((await labels()).join('|'), '重命名…|复制文件路径|打开文件位置', 'row submenu lists rename, copy path and open location in order');
+    const submenu = await p.evaluate(() => {
+      const sub = window.__lqTest.element('.folder-menu__submenu');
+      const rect = sub.getBoundingClientRect();
+      const items = Array.from(sub.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+      const shortcut = sub.querySelector<HTMLElement>('[data-slot="dropdown-menu-shortcut"]');
+      const firstItem = items[0];
+      const firstLabel = firstItem?.querySelector<HTMLElement>('.folder-menu__action-label');
+      const cs = getComputedStyle(sub);
+      return {
+        role: sub.getAttribute('role'),
+        labelledBy: sub.getAttribute('aria-labelledby'),
+        triggerId: document.getElementById(sub.getAttribute('aria-labelledby') || '')?.className ?? '',
+        labels: items.map(item => item.querySelector('.folder-menu__action-label')?.textContent ?? ''),
+        shortcutText: shortcut?.textContent ?? null,
+        shortcutSlot: shortcut?.getAttribute('data-slot') ?? null,
+        shortcutOnRight: Boolean(shortcut && firstItem && firstLabel && shortcut.getBoundingClientRect().left > firstLabel.getBoundingClientRect().right - 0.5 && shortcut.getBoundingClientRect().right <= firstItem.getBoundingClientRect().right + 0.5),
+        iconClasses: items.map(item => item.querySelector('svg')?.getAttribute('class') ?? ''),
+        iconAriaHidden: items.map(item => item.querySelector('svg')?.getAttribute('aria-hidden') ?? null),
+        rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width },
+        bg: cs.backgroundColor,
+        radius: cs.borderRadius,
+        shadow: cs.boxShadow,
+        outerBg: getComputedStyle(window.__lqTest.element('.folder-menu')).backgroundColor,
+        overflowX: sub.scrollWidth > sub.clientWidth,
+      };
+    });
+    eq(submenu.role, 'menu', 'submenu exposes menu role');
+    check(submenu.triggerId.split(/\s+/).includes('folder-menu__more') && Boolean(submenu.labelledBy), 'submenu is labelled by its ellipsis trigger', JSON.stringify({ labelledBy: submenu.labelledBy, triggerId: submenu.triggerId }));
+    eq(submenu.labels.join('|'), '重命名…|复制文件路径|打开文件位置', 'submenu action labels are exact');
+    eq(submenu.shortcutSlot, 'dropdown-menu-shortcut', 'rename shortcut uses the shared DropdownMenuShortcut component');
+    eq(submenu.shortcutText, 'F2', 'rename shows F2 on its right-hand shortcut label');
+    eq(submenu.shortcutOnRight, true, 'F2 shortcut is right-aligned beside the rename label inside its row');
+    check(/pencil/i.test(submenu.iconClasses[0] ?? ''), 'rename action uses the Pencil icon', submenu.iconClasses[0]);
+    check(/copy/i.test(submenu.iconClasses[1] ?? ''), 'copy action uses the Copy icon', submenu.iconClasses[1]);
+    check(/folder-open/i.test(submenu.iconClasses[2] ?? ''), 'open-location action uses the FolderOpen icon', submenu.iconClasses[2]);
+    check(submenu.iconAriaHidden.every(value => value === 'true'), 'submenu action icons are decorative', JSON.stringify(submenu.iconAriaHidden));
+    check(submenu.rect.left >= 0 && submenu.rect.right <= 1180 && submenu.rect.top >= 0 && submenu.rect.bottom <= 800 && !submenu.overflowX, 'submenu opens fully inside the desktop viewport without horizontal overflow', JSON.stringify(submenu.rect));
+    eq(submenu.bg, submenu.outerBg, 'submenu shares the raised menu surface token');
+    eq(submenu.radius, '10px', 'submenu uses the same matte 10px radius as the picker');
+    check(submenu.shadow !== 'none', 'submenu keeps the shared menu elevation shadow');
+    eq((await mock.state()).title, 'alpha.md', 'opening an action submenu never opens the row file');
+
+    // Copy file path via the submenu: mocked clipboard receives the absolute path, toast confirms.
+    mock.calls = [];
+    await p.locator('.folder-menu__submenu .folder-menu__action', { hasText: '复制文件路径' }).click();
+    await waitToast('已复制文件路径');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await mock.sleep(220);
+    const copied = await p.evaluate(() => (window as unknown as { __copiedPaths?: string[] }).__copiedPaths ?? []);
+    eq(copied.join('|'), B, 'copy file path writes the sibling absolute path to the clipboard');
+    eq((await mock.toastTexts()).some(text => text.includes('已复制文件路径')), true, 'successful copy shows the 已复制文件路径 toast');
+    eq(mock.calls.length, 0, 'copying a path needs no native command and reads no file');
+    let focus = await activeProbe();
+    eq(focus.id, 'folder-menu-trigger', 'copy path keeps the original trigger focus restoration');
+    let ws = await mock.workspace();
+    eq(ws.activeTabId, alphaTabId, 'copy action leaves the active document unchanged');
+    eq(ws.tabs.length, baselineTabCount, 'copy action does not add a tab');
+    eq(ws.tabs.some(tab => tab.path === B), false, 'copy action does not open the sibling file');
+
+    // Right-clicking a row opens the same submenu without opening the document.
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(160);
+    const betaMain = p.locator('.folder-menu [data-folder-path]', { hasText: 'Beta.MD' });
+    await betaMain.click({ button: 'right' });
+    await p.waitForSelector('.folder-menu__submenu');
+    await mock.sleep(200);
+    eq(await moreBeta.getAttribute('aria-expanded'), 'true', 'right-clicking a row expands that row ellipsis submenu');
+    eq(await moreAlpha.getAttribute('aria-expanded'), 'false', 'other rows keep their submenu closed');
+    eq((await labels()).join('|'), '重命名…|复制文件路径|打开文件位置', 'context submenu exposes the same three actions as the ellipsis click');
+    eq(await p.locator('.folder-menu').count(), 1, 'row context menu keeps the picker open');
+    eq((await mock.state()).title, 'alpha.md', 'right-clicking a row never activates its file');
+    eq((await mock.workspace()).activeTabId, alphaTabId, 'right-clicking a row leaves the active tab untouched');
+    eq((await mock.workspace()).tabs.length, baselineTabCount, 'right-clicking a row adds no tab');
+    eq((await mock.workspace()).tabs.some(tab => tab.path === B), false, 'right-clicking a closed row opens no sibling tab');
+    check(await p.locator('.folder-menu__submenu').isVisible(), 'context-opened submenu is visible and actionable');
+
+    // Open file location from the row submenu: command targets that file, close focus is suppressed.
+    mock.calls = [];
+    await p.locator('.folder-menu__submenu .folder-menu__action', { hasText: '打开文件位置' }).click();
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await mock.sleep(220);
+    eq(openCalls().length, 1, 'row open-location invokes exactly one native command');
+    eq(openCalls()[0]?.args.documentPath, B, 'row open-location targets the chosen sibling file');
+    focus = await activeProbe();
+    check(focus.id !== 'folder-menu-trigger' && !focus.inMenu, 'successful row open-location does not pull focus back to the trigger or menu', JSON.stringify(focus));
+    eq(focus.tag, 'BODY', 'successful row open-location leaves webview focus off the trigger so the file manager can stay foreground');
+    eq(JSON.stringify(mock.calls), JSON.stringify([{ cmd: 'open_document_location', args: { documentPath: B } }]), 'row open-location sends only the expected camelCase native request');
+    eq((await mock.state()).title, 'alpha.md', 'opening a file location does not switch documents');
+
+    // Header button: native command targets the directory, menu closes, focus is not stolen back.
+    await mock.sleep(120);
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(160);
+    mock.calls = [];
+    await p.locator('.folder-menu__location').click();
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await mock.sleep(220);
+    eq(openCalls().length, 1, 'header open-location invokes one native command');
+    eq(openCalls()[0]?.args.documentPath, A, 'header open-location passes the active document path so the controller reveals its directory');
+    eq(JSON.stringify(openCalls()[0]?.args), JSON.stringify({ documentPath: A }), 'header open-location sends the documentPath camelCase argument');
+    check((await activeProbe()).id !== 'folder-menu-trigger', 'successful header open-location suppresses Radix return focus to the trigger');
+    focus = await activeProbe();
+    eq(focus.tag, 'BODY', 'successful header open-location leaves focus out of the webview controls');
+    eq(await p.locator('.folder-menu').count(), 0, 'successful header open-location closes the picker');
+    eq((await mock.state()).title, 'alpha.md', 'opening the directory does not activate another file');
+
+    // Header failure while the menu stays open: error toast, keep the user's place inside the picker.
+    mock.openLocationError = '模拟无法打开目录位置';
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(160);
+    mock.calls = [];
+    await p.locator('.folder-menu__location').click();
+    await waitToast('模拟无法打开目录位置');
+    await mock.sleep(200);
+    eq(openCalls().length, 1, 'failed header open-location still attempted the native command once');
+    eq(openCalls()[0]?.args.documentPath, A, 'failed header open-location passed the same directory document path');
+    check((await mock.toastTexts()).some(text => text.includes('无法打开文件位置') && text.includes('模拟无法打开目录位置')), 'failed header open-location reports the controller error toast');
+    eq(await p.locator('.folder-menu').count(), 1, 'failed header open-location keeps the menu open for retry');
+    focus = await activeProbe();
+    check(focus.className.includes('folder-menu__location'), 'failed header open-location leaves focus on the location button while the menu remains open', JSON.stringify(focus));
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await mock.sleep(160);
+    eq((await activeProbe()).id, 'folder-menu-trigger', 'closing after a failed header open-location restores normal trigger focus');
+    mock.openLocationError = null;
+
+    // Header request fails only after the user already dismissed the menu:
+    // the late false result must now put focus back on the trigger.
+    mock.openLocationError = '模拟目录打开超时';
+    const locationGate = nativeDeferred();
+    const locationSeen = nativeDeferred();
+    mock.beforeInvoke = async (cmd, _args, _mock) => {
+      if (cmd === 'open_document_location') {
+        locationSeen.resolve();
+        await locationGate.promise;
+      }
+    };
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(140);
+    mock.calls = [];
+    await p.locator('.folder-menu__location').click();
+    await locationSeen.promise;
+    eq(openCalls().length, 1, 'pending header open-location is already in flight');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    check((await activeProbe()).id !== 'folder-menu-trigger', 'dismissing during a pending open-location still suppresses return focus');
+    locationGate.resolve();
+    await waitToast('模拟目录打开超时');
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger', null, { timeout: 4000 });
+    check((await mock.toastTexts()).some(text => text.includes('无法打开文件位置') && text.includes('模拟目录打开超时')), 'late header failure surfaces the controller error toast');
+    eq((await activeProbe()).id, 'folder-menu-trigger', 'failed header open-location focuses the trigger once the menu is already closed');
+    mock.beforeInvoke = null;
+    mock.openLocationError = null;
+
+    // Row open-location failure: Radix already closed the menu, so the false
+    // result repairs focus to the trigger with the error toast visible.
+    mock.openLocationError = '模拟无法打开文件位置';
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(160);
+    await moreBeta.click();
+    await p.waitForSelector('.folder-menu__submenu');
+    await mock.sleep(140);
+    mock.calls = [];
+    await p.locator('.folder-menu__submenu .folder-menu__action', { hasText: '打开文件位置' }).click();
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+    await waitToast('模拟无法打开文件位置');
+    await p.waitForFunction(() => document.activeElement?.id === 'folder-menu-trigger', null, { timeout: 4000 });
+    check((await mock.toastTexts()).some(text => text.includes('无法打开文件位置') && text.includes('模拟无法打开文件位置')), 'failed row open-location reports the controller error toast');
+    eq(openCalls().length, 1, 'failed row open-location still invoked the native command once');
+    eq(openCalls()[0]?.args.documentPath, B, 'failed row open-location targeted the chosen file');
+    eq((await activeProbe()).id, 'folder-menu-trigger', 'failed row open-location repairs focus to the trigger after auto-close');
+    eq((await mock.state()).title, 'alpha.md', 'failed row open-location leaves the active document unchanged');
+    mock.openLocationError = null;
+  } finally {
+    await mock.close();
+  }
+});
+
+await section('folder-menu-rename', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = path.join(mockRoot, 'rename-notes');
+    const A = path.join(dir, 'alpha.md');
+    const B = path.join(dir, 'Beta.MD');
+    const G = path.join(dir, 'gamma.txt');
+    const NEW_NAME = 'alpha-renamed.md';
+    const NEW_PATH = path.join(dir, NEW_NAME);
+    const alphaContent = '# Alpha\n\nBody that must survive the rename byte for byte.\n';
+    const betaContent = '# Beta\n\nBeta body stays untouched.\n';
+    mock.setFile(A, alphaContent);
+    mock.setFile(B, betaContent);
+    mock.setFile(G, '# Gamma\n\nGamma body.\n');
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.openFileByDialog(A);
+    await mock.openFileByDialog(B);
+    await p.locator('.tab-item', { hasText: 'alpha.md' }).click();
+    await p.waitForFunction(() => window.__lqTest.api.getState().title === 'alpha.md', null, { timeout: 5000 });
+    await mock.sleep(240);
+    const beforeWs = await mock.workspace();
+    const alphaTab = required(beforeWs.tabs.find(tab => tab.path === A), 'alpha tab before rename');
+    const betaTab = required(beforeWs.tabs.find(tab => tab.path === B), 'Beta tab before rename');
+    const oldMtime = required(mock.mtimes.get(A), 'alpha mtime before rename');
+    const renameCalls = () => mock.calls.filter(call => call.cmd === 'rename_markdown_file');
+    const trigger = p.locator('#folder-menu-trigger');
+    const input = p.locator('#rename-file-name');
+    const waitToast = (needle: string) => p.waitForFunction(
+      text => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes(text)),
+      needle,
+      { timeout: 5000 },
+    );
+
+    await trigger.click();
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(160);
+    await p.getByRole('menuitem', { name: '更多操作：alpha.md' }).click();
+    await p.waitForSelector('.folder-menu__submenu');
+    await mock.sleep(160);
+    mock.calls = [];
+    await p.locator('.folder-menu__submenu .folder-menu__action', { hasText: '重命名…' }).click();
+    await input.waitFor({ state: 'visible', timeout: 6000 });
+    await mock.sleep(180);
+    eq(await p.locator('.modal-title').innerText(), '重命名文档', 'rename action opens the rename document dialog');
+    eq(await input.inputValue(), 'alpha.md', 'rename dialog is prefilled with the chosen row file name');
+    eq(await p.evaluate(() => document.activeElement?.id || ''), 'rename-file-name', 'rename dialog takes focus into its file-name field');
+    eq(await p.locator('.folder-menu').count(), 0, 'selecting rename closes the folder menu before the dialog is shown');
+    eq(renameCalls().length, 0, 'opening the rename dialog alone sends no native rename command');
+
+    // Duplicate target: gamma.txt exists on disk (without an open tab, so the
+    // native duplicate guard answers). The mock rejects in Chinese, the dialog
+    // stays open with an inline alert, and nothing on disk or in the workspace moves.
+    await input.fill('gamma.txt');
+    eq(await p.locator('#rename-error').isHidden(), true, 'rename dialog starts without a visible validation error');
+    await p.locator('[data-action="rename"]').click();
+    await p.waitForFunction(() => {
+      const error = document.getElementById('rename-error');
+      return Boolean(error && !error.hasAttribute('hidden') && (error.textContent ?? '').includes('已存在'));
+    }, null, { timeout: 5000 });
+    await mock.sleep(140);
+    const duplicateError = await p.locator('#rename-error').innerText();
+    check(duplicateError.includes('无法重命名文件') && duplicateError.includes('gamma.txt') && duplicateError.includes('已存在'), 'duplicate target reports the native Chinese error inline', duplicateError);
+    eq(await p.locator('#rename-error').getAttribute('role'), 'alert', 'inline rename error uses role=alert');
+    eq(await input.isVisible() && await input.isEditable(), true, 'rename dialog stays open and editable after the rejected rename');
+    eq(renameCalls().length, 1, 'duplicate submit reached the native rename command once');
+    eq(renameCalls()[0]?.args.path, A, 'duplicate rename targeted alpha.md');
+    eq(renameCalls()[0]?.args.newFileName, 'gamma.txt', 'duplicate rename sent the conflicting newFileName');
+    eq(mock.files.get(A), alphaContent, 'duplicate failure leaves the source file and its content in place');
+    eq(mock.files.get(G), '# Gamma\n\nGamma body.\n', 'duplicate failure never overwrites the existing target');
+    eq(mock.files.has(NEW_PATH), false, 'duplicate failure creates no renamed file');
+    eq(mock.mtimes.get(A), oldMtime, 'duplicate failure leaves the source mtime untouched');
+    eq((await mock.state()).title, 'alpha.md', 'duplicate failure leaves the active document title unchanged');
+    eq(await p.locator('.tab-item.is-active .tab-title').innerText(), 'alpha.md', 'duplicate failure leaves the tab title unchanged');
+
+    // Corrected name: typing clears the inline error, submit renames on the
+    // native side, and the controller rebinds title/path and refetches rows.
+    await input.fill(NEW_NAME);
+    eq(await p.locator('#rename-error').isHidden(), true, 'editing the name clears the inline error');
+    await p.locator('[data-action="rename"]').click();
+    await p.waitForFunction(() => window.__lqTest.api.getState().title === 'alpha-renamed.md', null, { timeout: 5000 });
+    await p.waitForFunction(() => !document.querySelector('#rename-file-name'));
+    await waitToast(NEW_NAME);
+    await mock.sleep(320);
+    eq(renameCalls().length, 2, 'successful rename invokes the native command after the rejected duplicate');
+    eq(renameCalls()[1]?.args.path, A, 'successful rename sends the original absolute source path');
+    eq(renameCalls()[1]?.args.newFileName, NEW_NAME, 'successful rename sends the corrected newFileName');
+    eq(JSON.stringify(renameCalls()[1]?.args), JSON.stringify({ path: A, newFileName: NEW_NAME }), 'rename request uses the expected camelCase native arguments');
+    eq(mock.files.has(A), false, 'successful rename removes the old path from the native file map');
+    eq(mock.files.get(NEW_PATH), alphaContent, 'renamed file keeps the exact original content');
+    eq(mock.mtimes.has(A), false, 'old path no longer carries a modification stamp');
+    eq(mock.mtimes.get(NEW_PATH), oldMtime, 'renamed file keeps the original modification stamp');
+    eq(mock.files.get(B), betaContent, 'renaming alpha leaves Beta content untouched');
+    eq((await mock.toastTexts()).some(text => text.includes(`已重命名为“${NEW_NAME}”`)), true, 'successful rename shows the renamed toast');
+    eq(await p.locator('#rename-file-name').count(), 0, 'successful rename closes the dialog');
+
+    let ws = await mock.workspace();
+    const renamedTab = required(ws.tabs.find(tab => tab.id === alphaTab.id), 'renamed alpha tab');
+    check(renamedTab.path === NEW_PATH && renamedTab.title === NEW_NAME, 'active tab is rebound to the returned new path and title', JSON.stringify(renamedTab));
+    eq(renamedTab.isDirty, false, 'clean active tab stays clean after rename');
+    eq(renamedTab.id, alphaTab.id, 'rename keeps the tab id stable');
+    eq(ws.activeTabId, alphaTab.id, 'renamed active tab stays active');
+    eq(ws.tabs.length, beforeWs.tabs.length, 'rename does not add or remove tabs');
+    const betaAfter = required(ws.tabs.find(tab => tab.id === betaTab.id), 'Beta tab after rename');
+    check(betaAfter.path === B && betaAfter.title === 'Beta.MD', 'other open tabs keep their original path and title', JSON.stringify(betaAfter));
+    const stateAfter = await mock.state();
+    eq(stateAfter.title, NEW_NAME, 'active document state title reports the new name');
+    eq(stateAfter.path, NEW_PATH, 'active document state path reports the new absolute path');
+    eq(stateAfter.isDirty, false, 'rename leaves the active document clean');
+    eq(await p.locator('.tab-item.is-active .tab-title').innerText(), NEW_NAME, 'active tab chip renders the new title');
+    check((await p.title()).includes(NEW_NAME), 'window document title follows the renamed active document', await p.title());
+    const editorFocus = await p.evaluate(() => {
+      const el = document.activeElement;
+      return { tag: el?.tagName ?? '', inEditor: Boolean(el && (el.closest?.('.tiptap') || el.id === 'source-editor')) };
+    });
+    check(editorFocus.inEditor, 'controller restores focus into the renamed active editor after the dialog closes', JSON.stringify(editorFocus));
+
+    // Reopen: the listing is refetched from the native map and shows only the new name, still active.
+    await trigger.click();
+    await p.waitForFunction(() => document.querySelectorAll('.folder-menu [data-folder-path]').length === 3, null, { timeout: 5000 });
+    await mock.sleep(180);
+    const rows = await p.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.folder-menu__item[data-folder-path]')).map(row => ({
+      path: row.dataset.folderPath ?? '',
+      name: row.querySelector('.folder-menu__file-name')?.textContent ?? '',
+      active: row.dataset.active ?? '',
+      ariaCurrent: row.getAttribute('aria-current'),
+    })));
+    eq(rows.map(row => row.name).join('|'), `${NEW_NAME}|Beta.MD|gamma.txt`, 'reopened folder menu lists the renamed file in native sorted order');
+    eq(rows.some(row => row.name === 'alpha.md' || row.path === A), false, 'reopened list no longer shows the old name or old path');
+    const activeRenamedRow = required(rows.find(row => row.path === NEW_PATH), 'renamed active row');
+    check(activeRenamedRow.name === NEW_NAME && activeRenamedRow.active === 'true' && activeRenamedRow.ariaCurrent === 'true', 'renamed row is still marked active and current', JSON.stringify(activeRenamedRow));
+    eq(await p.locator('.folder-menu__count').innerText(), '共 3 篇', 'renamed listing keeps the same document total');
+    eq(await trigger.getAttribute('aria-label'), '当前目录：rename-notes', 'trigger aria-label still names the unchanged directory after rename');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'));
+  } finally {
+    await mock.close();
+  }
+});
+
+await section('folder-menu-keyboard-actions', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    const dir = path.join(mockRoot, 'keyboard-actions');
+    const A = path.join(dir, 'alpha.md');
+    const B = path.join(dir, 'Beta.MD');
+    const G = path.join(dir, 'gamma.txt');
+    const alphaContent = '# Alpha\n\nKeyboard focus anchor.\n';
+    const betaContent = '# Beta\n\nBeta must stay untouched by cancelled F2.\n';
+    const gammaContent = '# Gamma\n\nGamma untouched.\n';
+    const locationLabel = '在文件资源管理器中打开当前目录';
+    mock.setFile(A, alphaContent);
+    mock.setFile(B, betaContent);
+    mock.setFile(G, gammaContent);
+    await p.addInitScript(() => {
+      const probe = window as Window & { __copiedPaths?: string[] };
+      probe.__copiedPaths = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            (window as Window & { __copiedPaths?: string[] }).__copiedPaths?.push(text);
+          },
+        },
+      });
+    });
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await mock.openFileByDialog(A);
+    await p.waitForFunction(() => window.__lqTest.api.getState().title === 'alpha.md');
+    await mock.sleep(240);
+    const baselineWs = await mock.workspace();
+    const trigger = p.locator('#folder-menu-trigger');
+    const search = p.getByRole('searchbox', { name: '搜索文件名' });
+    const input = p.locator('#rename-file-name');
+    const openCalls = () => mock.calls.filter(call => call.cmd === 'open_document_location');
+    const renameCalls = () => mock.calls.filter(call => call.cmd === 'rename_markdown_file');
+    const copiedPaths = () => p.evaluate(() => (window as unknown as { __copiedPaths?: string[] }).__copiedPaths ?? []);
+    const activeProbe = () => p.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        id: el?.id ?? '',
+        tag: el?.tagName ?? '',
+        className: typeof el?.className === 'string' ? el.className : '',
+        role: el?.getAttribute?.('role') ?? null,
+        ariaLabel: el?.getAttribute?.('aria-label') ?? null,
+        fileName: el?.querySelector?.('.folder-menu__file-name')?.textContent ?? '',
+        actionLabel: el?.querySelector?.('.folder-menu__action-label')?.textContent ?? '',
+        inMenu: Boolean(el?.closest?.('.folder-menu')),
+        inEditor: Boolean(el && (el.closest?.('.tiptap') || el.id === 'source-editor')),
+      };
+    });
+    const pressDown = async () => {
+      await p.keyboard.press('ArrowDown');
+      await mock.sleep(100);
+    };
+    const waitDialog = () => p.waitForSelector('#rename-file-name', { state: 'visible', timeout: 6000 });
+    const waitDialogGone = () => p.waitForFunction(() => !document.querySelector('#rename-file-name'), null, { timeout: 5000 });
+
+    // Pointer opening puts the caret in search. Shift+Tab reaches the directory
+    // button; Tab returns to search; ArrowDown enters the first file main item.
+    await trigger.click();
+    await search.waitFor({ state: 'visible' });
+    await mock.sleep(200);
+    let info = await activeProbe();
+    check(info.className.includes('folder-menu__input'), 'pointer opening focuses the search field before any file row', JSON.stringify(info));
+    await p.keyboard.press('Shift+Tab');
+    await mock.sleep(90);
+    info = await activeProbe();
+    check(info.tag === 'BUTTON' && info.className.includes('folder-menu__location') && info.ariaLabel === locationLabel, 'Shift+Tab from search focuses the clickable directory button', JSON.stringify(info));
+    await p.keyboard.press('Tab');
+    await mock.sleep(90);
+    info = await activeProbe();
+    check(info.className.includes('folder-menu__input'), 'Tab from the directory button returns focus to search', JSON.stringify(info));
+    await p.keyboard.press('Shift+Tab');
+    await mock.sleep(90);
+    check((await activeProbe()).className.includes('folder-menu__location'), 'Shift+Tab again lands on the directory button');
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(130);
+    info = await activeProbe();
+    check(info.role === 'menuitem' && info.fileName === 'alpha.md' && info.className.includes('folder-menu__item'), 'ArrowDown from the directory button focuses the first file main item', JSON.stringify(info));
+    await p.keyboard.press('ArrowUp');
+    await mock.sleep(110);
+    check((await activeProbe()).className.includes('folder-menu__input'), 'ArrowUp on the first file main item returns focus to search');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu') && document.activeElement?.matches('.tiptap'), null, { timeout: 5000 });
+    await mock.sleep(220);
+    info = await activeProbe();
+    check(info.inEditor && info.id !== 'folder-menu-trigger' && (await mock.state()).title === 'alpha.md', 'Enter in search opens/focuses the first file and hands focus to its editor', JSON.stringify(info));
+
+    // Directory button is a real keyboard button: both Enter and Space run the
+    // same file-manager action as a click and keep close focus off the trigger.
+    for (const key of ['Enter', 'Space'] as const) {
+      await trigger.click();
+      await search.waitFor({ state: 'visible' });
+      await mock.sleep(180);
+      await p.keyboard.press('Shift+Tab');
+      await mock.sleep(90);
+      info = await activeProbe();
+      check(info.className.includes('folder-menu__location'), `${key}: directory button is keyboard focused before activating`);
+      mock.calls = [];
+      await p.keyboard.press(key);
+      await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 5000 });
+      await mock.sleep(220);
+      eq(openCalls().length, 1, `${key} on the directory button opens the current directory once`);
+      eq(openCalls()[0]?.args.documentPath, A, `${key} on the directory button sends the active document path`);
+      info = await activeProbe();
+      check(info.id !== 'folder-menu-trigger' && info.tag === 'BODY', `${key} on the directory button suppresses return focus to the trigger`, JSON.stringify(info));
+      eq((await mock.state()).title, 'alpha.md', `${key} on the directory button does not open a file row`);
+    }
+
+    // F2 on a file main item starts rename for that row; Escape cancels with
+    // no native rename and restores the folder trigger as the dialog's origin.
+    await trigger.click();
+    await search.waitFor({ state: 'visible' });
+    await mock.sleep(180);
+    await pressDown(); // first main: alpha.md
+    await pressDown(); // alpha ellipsis
+    await pressDown(); // Beta.MD main
+    info = await activeProbe();
+    check(info.role === 'menuitem' && info.fileName === 'Beta.MD' && info.className.includes('folder-menu__item'), 'keyboard roving reaches the Beta.MD main item', JSON.stringify(info));
+    mock.calls = [];
+    await p.keyboard.press('F2');
+    await waitDialog();
+    await mock.sleep(200);
+    eq(await input.inputValue(), 'Beta.MD', 'F2 on the main item opens rename prefilled for that file');
+    eq(await p.locator('.folder-menu').count(), 0, 'F2 on the main item closes the folder menu');
+    eq(renameCalls().length, 0, 'F2 only opens the dialog; no native rename happens before submit');
+    await p.keyboard.press('Escape');
+    await waitDialogGone();
+    await mock.sleep(280);
+    info = await activeProbe();
+    check(info.id === 'folder-menu-trigger', 'cancelling an F2 rename restores focus to the folder trigger', JSON.stringify(info));
+    eq(renameCalls().length, 0, 'cancelling F2 sends no native rename command');
+    eq(mock.files.get(B), betaContent, 'cancelling F2 leaves the focused file content unchanged');
+    eq((await mock.state()).title, 'alpha.md', 'cancelling F2 keeps the original active document');
+    eq((await mock.workspace()).tabs.some(tab => tab.path === B), false, 'cancelling F2 opens no tab for the targeted file');
+
+    // F2 on an ellipsis trigger targets the same row. Reach Beta's trigger by
+    // keyboard only: alpha main -> alpha more -> Beta main -> Beta more.
+    await trigger.focus();
+    await p.keyboard.press('ArrowDown');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(180);
+    eq((await activeProbe()).fileName, 'alpha.md', 'ArrowDown on the focused trigger opens with the first main item focused');
+    await pressDown(); // alpha more
+    await pressDown(); // Beta main
+    await pressDown(); // Beta more
+    info = await activeProbe();
+    check(info.role === 'menuitem' && info.className.includes('folder-menu__more') && info.ariaLabel === '更多操作：Beta.MD', 'keyboard roving reaches the Beta.MD ellipsis trigger', JSON.stringify(info));
+    mock.calls = [];
+    await p.keyboard.press('F2');
+    await waitDialog();
+    await mock.sleep(200);
+    eq(await input.inputValue(), 'Beta.MD', 'F2 on an ellipsis trigger opens rename for its own row file');
+    eq(await p.locator('.folder-menu').count(), 0, 'F2 on the ellipsis trigger closes the folder menu');
+    eq(renameCalls().length, 0, 'F2 on the ellipsis trigger sends no native rename before submit');
+    await p.keyboard.press('Escape');
+    await waitDialogGone();
+    await mock.sleep(280);
+    info = await activeProbe();
+    check(info.id === 'folder-menu-trigger', 'cancelling an ellipsis-trigger F2 rename restores focus to the folder trigger', JSON.stringify(info));
+    eq(mock.files.get(B), betaContent, 'cancelling ellipsis-trigger F2 leaves the file untouched');
+    eq(renameCalls().length, 0, 'cancelling ellipsis-trigger F2 sends no native rename command');
+
+    // Native Radix submenu keyboard model: Enter on the focused ellipsis opens
+    // it and enters the first action; Up/Down cycle actions; Enter selects.
+    await p.keyboard.press('ArrowDown');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(180);
+    info = await activeProbe();
+    check(info.fileName === 'alpha.md' && info.role === 'menuitem', 'ArrowDown on the trigger after cancel focuses the first main item again', JSON.stringify(info));
+    await pressDown(); // alpha ellipsis
+    info = await activeProbe();
+    eq(info.ariaLabel, '更多操作：alpha.md', 'ArrowDown moves from the main item to its ellipsis trigger');
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('.folder-menu__submenu', { state: 'visible', timeout: 4000 });
+    await mock.sleep(260);
+    info = await activeProbe();
+    check(info.className.includes('folder-menu__action') && info.actionLabel === '重命名…', 'Enter on the ellipsis opens its submenu and focuses the first action', JSON.stringify(info));
+    eq(await p.locator('.folder-menu').count(), 1, 'keyboard-opened submenu keeps the root menu present');
+    eq(await p.locator('.folder-menu__submenu').isVisible(), true, 'keyboard-opened submenu is visible');
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(110);
+    eq((await activeProbe()).actionLabel, '复制文件路径', 'ArrowDown moves native submenu focus to the second action');
+    await p.keyboard.press('ArrowDown');
+    await mock.sleep(110);
+    eq((await activeProbe()).actionLabel, '打开文件位置', 'ArrowDown moves native submenu focus to the third action');
+    await p.keyboard.press('ArrowUp');
+    await mock.sleep(110);
+    eq((await activeProbe()).actionLabel, '复制文件路径', 'ArrowUp moves native submenu focus back up');
+    await mock.sleep(110);
+    mock.calls = [];
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => Array.from(document.querySelectorAll('.toast')).some(el => el.textContent?.includes('已复制文件路径')), null, { timeout: 5000 });
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 5000 });
+    await mock.sleep(240);
+    eq((await copiedPaths()).join('|'), A, 'Enter on the focused copy action copies the targeted row path');
+    eq(openCalls().length + renameCalls().length, 0, 'keyboard copy invokes neither open-location nor rename native commands');
+    eq(mock.calls.length, 0, 'keyboard copy from the submenu needs no native command');
+    eq((await activeProbe()).id, 'folder-menu-trigger', 'copy selected by keyboard returns focus to the trigger');
+    eq((await mock.state()).title, 'alpha.md', 'copy from keyboard leaves the active document unchanged');
+
+    // Escape inside the native submenu closes the picker without running an action.
+    await p.keyboard.press('ArrowDown');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
+    await mock.sleep(180);
+    await pressDown(); // alpha ellipsis
+    eq((await activeProbe()).ariaLabel, '更多操作：alpha.md', 'ellipsis trigger is focused again for the Escape check');
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('.folder-menu__submenu', { state: 'visible', timeout: 4000 });
+    await mock.sleep(260);
+    eq((await activeProbe()).actionLabel, '重命名…', 'submenu first action is focused before Escape');
+    mock.calls = [];
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 5000 });
+    await mock.sleep(260);
+    info = await activeProbe();
+    eq(info.id, 'folder-menu-trigger', 'Escape inside the submenu closes the picker and returns focus to the trigger');
+    eq(await p.locator('#rename-file-name').count(), 0, 'Escape inside the submenu runs no rename action');
+    eq((await copiedPaths()).join('|'), A, 'Escape inside the submenu copies nothing further');
+    const escapeCalls = mock.calls.map(call => call.cmd);
+    check(
+      openCalls().length === 0 && renameCalls().length === 0 &&
+        escapeCalls.every(cmd => cmd !== 'read_markdown_file' && cmd !== 'write_markdown_file_checked' && cmd !== 'list_folder_markdown_files'),
+      'Escape inside the submenu triggers no file action or folder reload',
+      JSON.stringify(escapeCalls),
+    );
+    eq(mock.files.get(A), alphaContent, 'Escape inside the submenu leaves source files untouched');
+    eq((await mock.workspace()).tabs.length, baselineWs.tabs.length, 'keyboard action checks add no workspace tabs');
+  } finally {
     await mock.close();
   }
 });

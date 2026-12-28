@@ -462,3 +462,81 @@ await section('desktop-modal-cancel-settle', async () => {
     }
   }
 });
+
+await section('desktop-save-heading-filename', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    await p.keyboard.press('ControlOrMeta+n');
+    await mock.sleep(180);
+    await p.evaluate(() => {
+      window.__lqTest.editor.commands.setContent('# **项目** 计划\n\n正文', { contentType: 'markdown' });
+    });
+    await mock.sleep(180);
+
+    const first = 'C:\\mock\\项目 计划.md';
+    mock.nextSave = first;
+    mock.calls = [];
+    await p.keyboard.press('ControlOrMeta+s');
+    await p.waitForFunction(path => {
+      const s = window.__lqTest.api.getState();
+      return s.isDirty === false && s.path === path;
+    }, first, { timeout: 5000 });
+    await mock.sleep(140);
+    const pick = mock.calls.find(call => call.cmd === 'plugin:dialog|save');
+    eq(
+      pick?.cmd === 'plugin:dialog|save' ? pick.args.options.defaultPath : undefined,
+      '项目 计划.md',
+      'new document Save pre-fills the first H1 as the filename',
+    );
+    check(mock.files.get(first)?.includes('# **项目** 计划') === true, 'saving with the H1 filename writes the live document');
+
+    // Save As keeps the current filename after the document is no longer new.
+    await p.evaluate(() => {
+      window.__lqTest.editor.commands.setContent('# 新标题\n\n正文', { contentType: 'markdown' });
+    });
+    await mock.sleep(160);
+    const second = 'C:\\mock\\项目 计划 副本.md';
+    mock.nextSave = second;
+    mock.calls = [];
+    await p.keyboard.press('ControlOrMeta+Shift+s');
+    await p.waitForFunction(path => {
+      const s = window.__lqTest.api.getState();
+      return s.isDirty === false && s.path === path;
+    }, second, { timeout: 5000 });
+    await mock.sleep(140);
+    const saveAsPick = mock.calls.find(call => call.cmd === 'plugin:dialog|save');
+    eq(
+      saveAsPick?.cmd === 'plugin:dialog|save' ? saveAsPick.args.options.defaultPath : undefined,
+      '项目 计划.md',
+      'Save As on an existing file keeps the current filename even if the H1 changed',
+    );
+
+    // Without an H1, a new document falls back to 未命名.md.
+    await p.keyboard.press('ControlOrMeta+n');
+    await mock.sleep(180);
+    await p.evaluate(() => {
+      window.__lqTest.editor.commands.setContent('没有一级标题\n\n## 二级标题', { contentType: 'markdown' });
+    });
+    await mock.sleep(160);
+    const fallback = 'C:\\mock\\未命名.md';
+    mock.nextSave = fallback;
+    mock.calls = [];
+    await p.keyboard.press('ControlOrMeta+s');
+    await p.waitForFunction(path => {
+      const s = window.__lqTest.api.getState();
+      return s.isDirty === false && s.path === path;
+    }, fallback, { timeout: 5000 });
+    await mock.sleep(140);
+    const fallbackPick = mock.calls.find(call => call.cmd === 'plugin:dialog|save');
+    eq(
+      fallbackPick?.cmd === 'plugin:dialog|save' ? fallbackPick.args.options.defaultPath : undefined,
+      '未命名.md',
+      'new document without an H1 still proposes 未命名.md',
+    );
+  } finally {
+    await mock.close();
+  }
+});

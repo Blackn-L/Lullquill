@@ -446,7 +446,9 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 860px;
+  /* Keep the laptop-width reading measure, then grow on 2K and ultrawide
+     displays instead of leaving a fixed 860px column stranded in the centre. */
+  max-width: clamp(860px, 48vw, 1120px);
   min-height: 100%;
   margin: 0 auto;
   padding: 48px var(--lq-column-pad) 35vh;

@@ -366,18 +366,59 @@
   display: flex;
   flex: none;
   align-items: flex-start;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
-  padding: 6px 8px 7px;
+  padding: 2px 2px 3px;
 }
 
-.folder-menu__header-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+/* Directory name + path are one explicit button; the count stays a sibling
+   outside it so truncation can never cover the live total. */
+.folder-menu__location {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--lq-radius-md);
+  background: transparent;
+  color: var(--lq-text);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.folder-menu__location:hover {
+  background: var(--lq-surface-hover-subtle);
+}
+
+.folder-menu__location:active {
+  background: var(--lq-surface-active);
+}
+
+.folder-menu__location:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: -2px;
+}
+
+.folder-menu__open-icon {
   flex: 0 0 auto;
-  height: 20px;
+  /* Center the 15px glyph on the title's 20px line-box. */
+  margin-top: 2.5px;
   color: var(--lq-text-muted);
+  transition: color 0.12s ease;
+}
+
+.folder-menu__location:hover .folder-menu__open-icon,
+.folder-menu__location:focus-visible .folder-menu__open-icon {
+  color: var(--lq-text);
 }
 
 .folder-menu__header-text {
@@ -388,15 +429,10 @@
   min-width: 0;
 }
 
-.folder-menu__title-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-
 .folder-menu__title {
+  display: block;
   flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   overflow: hidden;
   color: var(--lq-text);
@@ -411,6 +447,7 @@
 
 .folder-menu__count {
   flex: 0 0 auto;
+  margin: 4px 6px 0 0;
   color: var(--lq-text-muted);
   font-family: var(--lq-font-sans);
   font-size: 11.5px;
@@ -421,6 +458,9 @@
 }
 
 .folder-menu__path {
+  display: block;
+  width: 100%;
+  min-width: 0;
   overflow: hidden;
   color: var(--lq-text-muted);
   font-family: var(--lq-font-mono);
@@ -428,6 +468,91 @@
   line-height: 1.5;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* One row is [file main item][ellipsis submenu trigger]. The wrapper owns the
+   context-menu hit area; both children are sibling menu items, never nested
+   buttons. */
+.folder-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--lq-radius-md);
+}
+
+.folder-menu__item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.folder-menu__item:focus-visible,
+.folder-menu__more:focus-visible {
+  outline: 2px solid var(--lq-focus-ring);
+  outline-offset: -2px;
+}
+
+.folder-menu__more {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lq-radius-md);
+  background: transparent;
+  color: var(--lq-text-muted);
+  cursor: default;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.folder-menu__more:hover,
+.folder-menu__more[data-highlighted] {
+  background: var(--lq-surface-hover);
+  color: var(--lq-text);
+}
+
+.folder-menu__row.is-active > .folder-menu__more {
+  background: var(--lq-surface-hover);
+}
+
+.folder-menu__more-icon {
+  color: inherit;
+  pointer-events: none;
+}
+
+.folder-menu__submenu {
+  max-width: calc(100vw - 16px);
+  overscroll-behavior: contain;
+}
+
+.folder-menu__action-icon {
+  color: var(--lq-text-muted);
+  transition: color 0.12s ease;
+}
+
+.folder-menu__action:hover .folder-menu__action-icon,
+.folder-menu__action:focus .folder-menu__action-icon {
+  color: var(--lq-text);
+}
+
+.folder-menu__action-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.folder-menu__shortcut {
+  font-variant-numeric: tabular-nums;
 }
 
 .folder-menu__search {
@@ -574,6 +699,29 @@
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* Quiet footer under the list: scope reminder, plus a single-file note when
+   the only document in this directory is already the active one. */
+.folder-menu__hint {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px -5px -5px;
+  padding: 7px 11px 8px;
+  border-top: 1px solid var(--lq-border-soft);
+  color: var(--lq-text-muted);
+  font-family: var(--lq-font-sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.folder-menu__hint-line {
+  display: block;
+  min-width: 0;
 }
 
 /* Narrow strips keep the folder icon-only trigger so tabs and "+" retain room. */
@@ -832,6 +980,11 @@
 
   .folder-menu__input {
     height: 36px;
+  }
+
+  .folder-menu__more {
+    width: 36px;
+    height: 40px;
   }
 
   .recent-item {

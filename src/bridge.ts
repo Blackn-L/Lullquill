@@ -1,6 +1,11 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { MARKDOWN_EXTENSIONS } from './lib/file-name';
+
+// Re-exported for existing `@/bridge` consumers; the list lives with the
+// file-name validation helpers so the picker and rename dialog cannot drift.
+export { MARKDOWN_EXTENSIONS };
 
 export interface MarkdownFile {
   path: string;
@@ -89,8 +94,6 @@ export interface CheckedWriteArgs {
   expectedFingerprint?: string | null;
   overwrite: boolean;
 }
-
-export const MARKDOWN_EXTENSIONS = ['md', 'markdown', 'mdown', 'mkd', 'txt'];
 
 /** Turn an unknown rejection from invoke/dialog into readable Chinese-friendly text. */
 export function toErrorMessage(error: unknown): string {
@@ -181,6 +184,32 @@ export const desktop = {
    */
   async listFolderMarkdownFiles(documentPath: string): Promise<FolderListing> {
     return invoke<FolderListing>('list_folder_markdown_files', { documentPath });
+  },
+
+  /**
+   * Reveal the document's containing folder in the system file manager.
+   * Rejects with a Chinese message when the location cannot be opened.
+   */
+  async openDocumentLocation(documentPath: string): Promise<void> {
+    await invoke<void>('open_document_location', { documentPath });
+  },
+
+  /**
+   * Rename a Markdown file within its own folder. The native side validates
+   * the new name, refuses to overwrite an existing entry, and returns the
+   * normalized final `{ path, name }`.
+   */
+  async renameMarkdownFile(path: string, newFileName: string): Promise<FolderMarkdownFile> {
+    const result = await invoke<FolderMarkdownFile>('rename_markdown_file', { path, newFileName });
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      typeof result.path !== 'string' ||
+      typeof result.name !== 'string'
+    ) {
+      throw new Error('重命名失败：后台返回的文件信息无效');
+    }
+    return result;
   },
 
   // ---------------------------------------------------------------------------

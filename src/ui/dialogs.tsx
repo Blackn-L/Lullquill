@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { validateMarkdownFileName } from '@/lib/file-name';
 import { PLATFORM, formatShortcut } from '@/lib/platform';
 import { formatRecoveryPreview } from '@/lib/recovery-preview';
 import type { UpdateReminder } from '@/lib/updates';
@@ -437,6 +438,189 @@ export function openImageDialog(host: ModalHost): Promise<ImageDialogValues | nu
 
     host.present(api => <ImageDialog api={api} onFinish={finish} />, {
       onDismiss: () => finish(null),
+    });
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rename document                                                            */
+/* -------------------------------------------------------------------------- */
+
+export interface RenameDialogOptions {
+  currentName: string;
+  /** Resolve `null` once the rename succeeded, or return an inline error message. */
+  onSubmit(newName: string): Promise<string | null>;
+}
+
+function RenameDialog({
+  options,
+  api,
+  finish,
+}: {
+  options: RenameDialogOptions;
+  api: ModalApi;
+  finish: (renamed: boolean) => void;
+}) {
+  const [name, setName] = useState(options.currentName);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Refs close the synchronous double-submit window before React re-renders.
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busyRef.current) {
+      return;
+    }
+    const checked = validateMarkdownFileName(name);
+    if (!checked.ok) {
+      setError(checked.error);
+      focusAddress(inputRef.current);
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    let failure: string | null;
+    try {
+      failure = await options.onSubmit(checked.value);
+    } catch (reason) {
+      failure = toErrorMessage(reason);
+    }
+    busyRef.current = false;
+    if (!mountedRef.current) {
+      return;
+    }
+    setBusy(false);
+    if (failure === null) {
+      finish(true);
+      return;
+    }
+    setError(failure || '重命名失败');
+    focusAddress(inputRef.current);
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={open => {
+        if (!open && !busyRef.current) {
+          api.dismiss();
+        }
+      }}
+    >
+      <DialogContent
+        className="modal-card modal--form"
+        style={modalStyle(460)}
+        closeLabel="关闭对话框"
+        showCloseButton={!busy}
+        onCloseAutoFocus={api.handleCloseAutoFocus}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          const input = inputRef.current;
+          if (!input) return;
+          input.focus({ preventScroll: true });
+          // Preselect the stem so typing replaces the name but keeps the extension.
+          const lastDot = input.value.lastIndexOf('.');
+          const stemEnd = lastDot > 0 ? lastDot : input.value.length;
+          input.setSelectionRange(0, stemEnd);
+        }}
+        onEscapeKeyDown={event => {
+          if (busyRef.current) event.preventDefault();
+        }}
+        onInteractOutside={event => {
+          if (busyRef.current) event.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>重命名文档</DialogTitle>
+        </DialogHeader>
+        <div className="modal-body">
+          <form id="rename-form" className="form-stack" noValidate aria-busy={busy || undefined} onSubmit={handleSubmit}>
+            <div className="field">
+              <Label htmlFor="rename-file-name">新文件名</Label>
+              <Input
+                ref={inputRef}
+                id="rename-file-name"
+                name="newFileName"
+                type="text"
+                required
+                autoComplete="off"
+                spellCheck={false}
+                readOnly={busy}
+                aria-describedby="rename-error rename-hint"
+                aria-invalid={error ? true : undefined}
+                value={name}
+                onChange={event => {
+                  setName(event.target.value);
+                  setError(null);
+                }}
+              />
+              <p id="rename-error" className="field-error" role="alert" hidden={error === null}>
+                {error ?? ''}
+              </p>
+              <p id="rename-hint" className="field-hint">
+                {'保留受支持的 Markdown 扩展名（.md / .markdown / .mdown / .mkd / .txt）；文件名不能包含 / \\ : * ? " < > | 等字符，也不能使用 Windows 保留设备名。'}
+              </p>
+            </div>
+          </form>
+        </div>
+        <DialogFooter>
+          <span className="modal-footer__spacer" aria-hidden="true" />
+          <Button
+            type="button"
+            variant="outline"
+            className="btn"
+            data-action="cancel"
+            disabled={busy}
+            onClick={() => finish(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            form="rename-form"
+            variant="default"
+            className="btn btn--primary"
+            data-action="rename"
+            disabled={busy}
+          >
+            重命名
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Ask for a new Markdown file name. Resolves `true` only after `onSubmit`
+ * reports success; cancelling, Escape, the backdrop or a forced modal
+ * cancellation resolve `false` without calling `onSubmit`.
+ */
+export function openRenameDialog(host: ModalHost, options: RenameDialogOptions): Promise<boolean> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (renamed: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      host.close();
+      resolve(renamed);
+    };
+
+    host.present(api => <RenameDialog options={options} api={api} finish={finish} />, {
+      onDismiss: () => finish(false),
     });
   });
 }
