@@ -1,7 +1,7 @@
 {
   "name": "lullquill",
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Lullquill — a quiet, lightweight WYSIWYG Markdown editor",
   "license": "MIT",
   "engines": {

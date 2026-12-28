@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import {
   desktop,
   toErrorMessage,
+  type FolderMarkdownFile,
   type RecoverySnapshot,
 } from './bridge';
 import { EditorSession, type DocumentState } from './editor/editor-session';
@@ -19,6 +20,7 @@ import {
 } from './images/image-assets';
 import { CloseController } from './lib/close-controller';
 import { icon, logoSvg } from './lib/icons';
+import { replaceFileNameInPath, validateMarkdownFileName } from './lib/file-name';
 import { FileSessionController } from './lib/file-session-controller';
 import { LinkNavigation } from './lib/link-navigation';
 import { SaveController } from './lib/save-controller';
@@ -115,6 +117,7 @@ interface DevApi {
   getMarkdown(): string;
   getState(): DocumentState & { sourceText: string; headings: Array<{ level: number; text: string; pos: number }> };
   getWorkspaceState(): WorkspaceStateSnapshot;
+  getReadingPosition(): { offset: number; top: number };
 }
 
 declare global {
@@ -553,7 +556,7 @@ export class LullquillApp {
         })
         .catch(error => {
           console.error('[Lullquill] Unable to load folder menu', error);
-          this.toast('同目录文档菜单加载失败，请重新打开应用。', 'error');
+          this.toast('当前目录文档菜单加载失败，请重新打开应用。', 'error');
         });
     };
     if (typeof window.queueMicrotask === 'function') {
@@ -565,6 +568,154 @@ export class LullquillApp {
 
   /** Stable props handed to the lazy island; its fetch effect keys on the document path only. */
   private readonly requestFolderListing = (documentPath: string) => desktop.listFolderMarkdownFiles(documentPath);
+
+  /** Reveal a same-folder document's location in the OS file manager. */
+  private readonly openFolderFileLocation = async (path: string): Promise<boolean> => {
+    if (!desktop.isTauri) {
+      this.toast('浏览器预览模式不支持打开文件位置，请在 Lullquill 桌面应用中使用。', 'info');
+      return false;
+    }
+    try {
+      await desktop.openDocumentLocation(path);
+      return true;
+    } catch (error) {
+      this.toast(`无法打开文件位置：${toErrorMessage(error)}`, 'error');
+      return false;
+    }
+  };
+
+  /** Copy a same-folder document's absolute path, with a synchronous copy-event fallback. */
+  private readonly copyFolderFilePath = async (path: string): Promise<boolean> => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(path);
+      copied = true;
+    } catch {
+      // Some desktop webviews only support the synchronous copy event.
+      let written = false;
+      const copy = (event: ClipboardEvent) => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.clipboardData) return;
+        event.clipboardData.setData('text/plain', path);
+        written = true;
+      };
+      document.addEventListener('copy', copy, true);
+      try {
+        if (!document.execCommand?.('copy') || !written) throw new Error();
+        copied = true;
+      } catch {
+        copied = false;
+      } finally {
+        document.removeEventListener('copy', copy, true);
+      }
+    }
+    if (copied) {
+      this.toast('已复制文件路径', 'success');
+      return true;
+    }
+    this.toast('复制文件路径失败，请检查剪贴板权限。', 'error');
+    return false;
+  };
+
+  /**
+   * Rename a document in its own folder through the rename dialog. The native
+   * command owns the filesystem move; this controller owns waiting for any
+   * in-flight save, applying the returned path to workspace metadata, and
+   * rebinding the recovery snapshot so a dirty draft follows the new path.
+   */
+  private readonly renameFolderFile = async (path: string, currentName: string): Promise<boolean> => {
+    const dialogs = await this.dialogsOrNotify();
+    if (!dialogs || this.modalHost.isOpen || this.close.active) {
+      return false;
+    }
+    let cancelled = false;
+    const outcome: { activeTab: WorkspaceTab | null } = { activeTab: null };
+    const completion = dialogs.openRenameDialog(this.modalHost, {
+      currentName,
+      onSubmit: async newName => {
+        const checked = validateMarkdownFileName(newName);
+        if (!checked.ok) {
+          return checked.error;
+        }
+        let tab = this.workspace.findByPath(path);
+        if (tab) {
+          outcome.activeTab = tab;
+          const pending = this.saves.pending.get(tab);
+          if (pending) {
+            let saved = false;
+            try {
+              saved = await pending.done;
+            } catch {
+              saved = false;
+            }
+            if (cancelled) {
+              return '已取消重命名。';
+            }
+            if (!saved) {
+              return '当前文档尚未保存成功，无法重命名。请先处理保存问题后再试。';
+            }
+            // A queued Save As may have moved this tab while the write settled.
+            tab = this.workspace.findByPath(path);
+            outcome.activeTab = tab;
+          }
+        }
+        const newPath = replaceFileNameInPath(path, checked.value);
+        if (newPath === path) {
+          return null;
+        }
+        if (this.workspace.pathTaken(newPath, tab)) {
+          return '另一个标签已打开同名文件，无法重命名。';
+        }
+        let result: FolderMarkdownFile;
+        try {
+          result = await desktop.renameMarkdownFile(path, checked.value);
+        } catch (error) {
+          return toErrorMessage(error);
+        }
+        // The disk rename has happened and cannot be rolled back by a dismissed
+        // modal, so its result is always applied to keep tabs and recovery honest.
+        const updated = this.workspace.renameFile(path, result.path, result.name);
+        const active = this.workspace.active;
+        if (active && updated.includes(active)) {
+          this.state.path = result.path;
+          this.state.title = result.name;
+        }
+        outcome.activeTab = active && updated.includes(active) ? active : null;
+        this.renderTabs();
+        this.renderTitle();
+        this.renderStatus();
+        this.pushFolderMenu();
+        this.workspace.persist();
+        for (const renamed of updated) {
+          const dirty = renamed.isDirty || renamed.forceDirty ||
+            (renamed === this.workspace.active && this.state.isDirty);
+          if (dirty) {
+            // Recovery snapshots store the draft text: take the live editor
+            // content before saving so a crash restores the newest body under
+            // the new path instead of a stale draft from the old path.
+            if (renamed === this.workspace.active) {
+              renamed.draftMarkdown = this.session.getDraftMarkdown();
+            }
+            this.cancelPendingAutosave(renamed.id);
+            void this.enqueueRecoverySnapshot(renamed);
+          } else {
+            void this.deleteRecoverySnapshot(renamed.id);
+          }
+        }
+        this.toast(`已重命名为“${result.name}”`, 'success');
+        return null;
+      },
+    });
+    void completion.then(renamed => {
+      if (!renamed) cancelled = true;
+    });
+    const renamed = await completion;
+    if (renamed && outcome.activeTab && this.workspace.active === outcome.activeTab) {
+      this.focusEditor();
+    }
+    return renamed;
+  };
 
   /** A slower drop must yield to a newer selection, edit, or folder pick. */
   private async openDroppedDocuments(paths: string[]): Promise<void> {
@@ -648,6 +799,9 @@ export class LullquillApp {
       listFolder: this.requestFolderListing,
       onOpenFile: this.openFolderEntry,
       onFocusEditor: () => this.focusEditor(),
+      onOpenFileLocation: this.openFolderFileLocation,
+      onCopyFilePath: this.copyFolderFilePath,
+      onRenameFile: this.renameFolderFile,
     });
   }
 
@@ -1349,6 +1503,11 @@ export class LullquillApp {
         })),
       }),
       getWorkspaceState: () => app.workspaceStateSnapshot(),
+      getReadingPosition: () => app.mode === 'source'
+        ? sourceReadingPosition(app.sourceEditor)
+        : app.editor
+          ? richReadingPosition(app.editor, app.editorPane)
+          : { offset: 0, top: 0 },
     };
   }
 

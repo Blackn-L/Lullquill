@@ -39,12 +39,20 @@ await section('folder-menu-editor-focus', async () => {
     });
     const menuOpen = () => p.locator('.folder-menu').count();
     const focusedRowName = () => p.evaluate(() => document.activeElement?.querySelector?.('.folder-menu__file-name')?.textContent ?? '');
+    const focusedControl = () => p.evaluate(() => {
+      const el = document.activeElement;
+      return el?.querySelector?.('.folder-menu__file-name')?.textContent || el?.getAttribute?.('aria-label') || '';
+    });
+    const pressDown = async () => {
+      await p.keyboard.press('ArrowDown');
+      await mock.sleep(90);
+    };
 
     // 1) Mouse click on an already-open sibling.
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(160);
-    await p.locator('.folder-menu [role="menuitem"]', { hasText: 'Beta.MD' }).click();
+    await p.locator('.folder-menu [data-folder-path]', { hasText: 'Beta.MD' }).click();
     await p.waitForFunction(() => window.__lqTest.api.getState().title === 'Beta.MD', null, { timeout: 5000 });
     await mock.sleep(300);
     let active = await activeInfo();
@@ -60,7 +68,7 @@ await section('folder-menu-editor-focus', async () => {
     // 2) Keyboard Enter on an already-open sibling (first row after ArrowDown open).
     await trigger.focus();
     await p.keyboard.press('ArrowDown');
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(200);
     eq(await focusedRowName(), 'alpha.md', 'D3 keyboard open: ArrowDown focuses the first row');
     await p.keyboard.press('Enter');
@@ -78,13 +86,17 @@ await section('folder-menu-editor-focus', async () => {
     // 3) Keyboard Space on a closed sibling opens it in a new tab and focuses it.
     await trigger.focus();
     await p.keyboard.press('ArrowDown');
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(180);
-    await p.keyboard.press('ArrowDown');
-    await mock.sleep(90);
-    await p.keyboard.press('ArrowDown');
-    await mock.sleep(160);
-    eq(await focusedRowName(), 'delta.md', 'D3 keyboard navigation reaches the closed delta.md row');
+    // Radix roving focus visits each file main item and its sibling ellipsis
+    // trigger in DOM order: alpha main -> alpha more -> Beta main -> ...
+    const trail: string[] = [];
+    for (let step = 0; step < 4; step++) {
+      await pressDown();
+      trail.push(await focusedControl());
+    }
+    eq(trail.join('|'), '更多操作：alpha.md|Beta.MD|更多操作：Beta.MD|delta.md', 'D3 keyboard navigation passes through each row ellipsis trigger before the next file');
+    eq(await focusedRowName(), 'delta.md', 'D3 keyboard navigation reaches the closed delta.md main row');
     await p.keyboard.press('Space');
     await p.waitForFunction(() => window.__lqTest.api.getState().title === 'delta.md', null, { timeout: 5000 });
     await mock.sleep(340);
@@ -102,15 +114,11 @@ await section('folder-menu-editor-focus', async () => {
     // 4) Keyboard Enter on another closed sibling (last row).
     await trigger.focus();
     await p.keyboard.press('ArrowDown');
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(180);
-    await p.keyboard.press('ArrowDown');
-    await mock.sleep(90);
-    await p.keyboard.press('ArrowDown');
-    await mock.sleep(90);
-    await p.keyboard.press('ArrowDown');
-    await mock.sleep(160);
-    eq(await focusedRowName(), 'gamma.md', 'D3 keyboard navigation reaches the closed gamma.md row');
+    for (let step = 0; step < 6; step++) await pressDown();
+    await mock.sleep(70);
+    eq(await focusedRowName(), 'gamma.md', 'D3 keyboard navigation reaches the closed gamma.md main row');
     await p.keyboard.press('Enter');
     await p.waitForFunction(() => window.__lqTest.api.getState().title === 'gamma.md', null, { timeout: 5000 });
     await mock.sleep(340);
@@ -126,9 +134,9 @@ await section('folder-menu-editor-focus', async () => {
     // 5) Selecting the already-active row is harmless and still leaves focus in the editor.
     const beforeSelf = await mock.workspace();
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(180);
-    await p.locator('.folder-menu [role="menuitem"][data-active="true"]').click();
+    await p.locator('.folder-menu [data-folder-path][data-active="true"]').click();
     await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 5000 });
     await mock.sleep(300);
     active = await activeInfo();
@@ -143,7 +151,7 @@ await section('folder-menu-editor-focus', async () => {
 
     // 6) Escape and outside dismissal still return focus to the trigger.
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(160);
     await p.keyboard.press('Escape');
     await p.waitForFunction(() => !document.querySelector('.folder-menu'));
@@ -151,7 +159,7 @@ await section('folder-menu-editor-focus', async () => {
     active = await activeInfo();
     eq(active.id, 'folder-menu-trigger', 'D3 Escape: focus returns to the folder trigger');
     await trigger.click();
-    await p.waitForSelector('.folder-menu [role="menuitem"]');
+    await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(160);
     // Radix's modal menu makes the rest of the page inert, so use a raw
     // pointer press outside the portaled menu to exercise outside dismissal.
@@ -198,9 +206,9 @@ await section('folder-menu-async-focus', async () => {
     });
     const openRow = async (name: string | RegExp) => {
       await trigger.click();
-      await p.waitForSelector('.folder-menu [role="menuitem"]');
+      await p.waitForSelector('.folder-menu [data-folder-path]');
       await mock.sleep(140);
-      await p.locator('.folder-menu [role="menuitem"]', { hasText: name }).click();
+      await p.locator('.folder-menu [data-folder-path]', { hasText: name }).click();
       await p.waitForFunction(() => !document.querySelector('.folder-menu'), null, { timeout: 3000 });
     };
 

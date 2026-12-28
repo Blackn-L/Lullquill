@@ -257,6 +257,39 @@ export class WorkspaceController {
     writeRecentFiles(this.recentFiles);
   }
 
+  /**
+   * Apply a completed on-disk rename to workspace metadata without touching
+   * which tab is active. Every tab opened on the old path is rebound to the
+   * returned path/title; remembered closed records follow the file; the
+   * recent entry is moved to the top under its new path while keeping any
+   * remembered view for the renamed file. The recent list is written once.
+   */
+  renameFile(oldPath: string, newPath: string, newTitle: string): WorkspaceTab[] {
+    const updated: WorkspaceTab[] = [];
+    for (const tab of this.tabs) {
+      if (pathsEqual(tab.path, oldPath)) {
+        tab.path = newPath;
+        tab.title = newTitle;
+        updated.push(tab);
+      }
+    }
+    for (const file of this.closed) {
+      if (pathsEqual(file.path, oldPath)) {
+        file.path = newPath;
+      }
+    }
+    const previous = this.recentFiles.find(file => pathsEqual(file.path, oldPath));
+    const view: FileView | undefined = previous?.view;
+    const remaining = removeRecentFile(this.recentFiles, oldPath);
+    this.recentFiles = addRecentFile(
+      remaining,
+      { path: newPath, title: newTitle, ...(view ? { view } : {}) },
+      Date.now(),
+    );
+    writeRecentFiles(this.recentFiles);
+    return updated;
+  }
+
   forgetRecentFile(path: string): void {
     this.forgetClosed(path);
     this.recentFiles = removeRecentFile(this.recentFiles, path);

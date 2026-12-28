@@ -8,6 +8,7 @@ import {
 import type { ConflictChoice, FileConflictDialogOptions } from '../ui/dialogs';
 import type { ModalHost } from '../ui/modal';
 import { conflictKey, expectedFingerprintForChosenTarget } from './file-conflict';
+import { suggestedMarkdownFileName } from './file-name';
 import type { FileSessionController } from './file-session-controller';
 import { defaultSaveFileName, fileNameFromPath } from './url';
 import { draftForSave, pathsEqual, type WorkspaceTab } from './workspace';
@@ -124,7 +125,8 @@ export class SaveController {
 
   private async chooseTarget(request: SaveRequest): Promise<SaveTarget | null> {
     const { tab } = request;
-    const chosen = await desktop.pickSaveFile(defaultSaveFileName(tab.title));
+    const suggested = tab.path ? defaultSaveFileName(tab.title) : suggestedMarkdownFileName(request.markdown, tab.title);
+    const chosen = await desktop.pickSaveFile(suggested);
     if (!chosen) return null;
     const stamp = await desktop.fileStamp(chosen);
     const path = stamp.path || chosen;

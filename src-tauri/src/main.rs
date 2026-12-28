@@ -9,6 +9,7 @@ mod assets;
 mod card_export;
 mod close_state;
 mod commands;
+mod document_actions;
 mod engine;
 mod events;
 mod file_stamp;
@@ -44,6 +45,9 @@ fn main() {
             commands::write_markdown_file,
             // 同文件夹 Markdown 快速选择（只读列目录）
             folder::list_folder_markdown_files,
+            // 同文件夹 Markdown 快速菜单：打开文件位置、重命名
+            document_actions::open_document_location,
+            document_actions::rename_markdown_file,
             commands::open_external,
             updates::check_for_updates,
             updates::download_update,

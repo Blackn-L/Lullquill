@@ -1,14 +1,33 @@
+import { decodeHtmlEntities } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { markdownImageEnd, markdownLinkTargetEnd } from '../images/image-assets';
 
 // Bound the search for the next visible character when syntax changes a run.
 const TEXT_LOOKAHEAD = 128;
 const RAW_NODES = new Set(['preservedBlock', 'preservedInline', 'mathBlock', 'mathInline']);
+// Only Markdown delimiters may sit between a rich text character and its
+// source representation. Looking past ordinary prose made an encoded alert
+// marker ("[!NOTE]") jump to a later link and drift every following position.
+const SYNTAX_GAP_CHARS = new Set(['*', '_', '~', '`', '[', ']', '(', ')', '!', '<', '>', '|', '#', '+', '-', ' ', '\t', '\n', '\r']);
+const ENTITY_RE = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|lt|gt|quot|amp);/;
+const BLOCKQUOTE_LINE_PREFIX_RE = /(?: {0,3}>[ \t]?)+/y;
 
 interface TextRun {
   rich: number;
   source: number;
+  /** Rich-text length in UTF-16 code units. */
   length: number;
+  /** Source span length in UTF-16 code units (escapes and entities are wider). */
+  sourceLength: number;
+}
+
+function isAsciiPunctuation(value: string): boolean {
+  if (value.length !== 1) return false;
+  const code = value.charCodeAt(0);
+  return (code >= 0x21 && code <= 0x2f)
+    || (code >= 0x3a && code <= 0x40)
+    || (code >= 0x5b && code <= 0x60)
+    || (code >= 0x7b && code <= 0x7e);
 }
 
 /**
@@ -20,9 +39,10 @@ interface TextRun {
 export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
   const runs: TextRun[] = [];
   let cursor = 0;
-  function record(rich: number, source: number, length = 0) {
-    runs.push({ rich, source, length });
-    cursor = source + length;
+
+  function record(rich: number, source: number, length = 0, sourceLength = length) {
+    runs.push({ rich, source, length, sourceLength });
+    cursor = source + sourceLength;
   }
 
   function skip(pattern: RegExp) {
@@ -32,13 +52,70 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
     return true;
   }
 
-  function matchText(text: string, start: number) {
+  function isQuoted(pos: number): boolean {
+    const $pos = doc.resolve(pos);
+    for (let depth = $pos.depth; depth > 0; depth--) {
+      if ($pos.node(depth).type.name === 'blockquote') return true;
+    }
+    return false;
+  }
+
+  function skipQuotedLinePrefix(): void {
+    if (cursor === 0 || markdown[cursor - 1] !== '\n') return;
+    BLOCKQUOTE_LINE_PREFIX_RE.lastIndex = cursor;
+    if (BLOCKQUOTE_LINE_PREFIX_RE.test(markdown)) {
+      cursor = BLOCKQUOTE_LINE_PREFIX_RE.lastIndex;
+    }
+  }
+
+  function syntaxGapTo(expected: string): number | null {
+    let candidate = cursor;
+    while (candidate < markdown.length && candidate - cursor < TEXT_LOOKAHEAD) {
+      if (markdown[candidate] === expected) return candidate;
+      if (!SYNTAX_GAP_CHARS.has(markdown[candidate]!)) return null;
+      candidate++;
+    }
+    return null;
+  }
+
+  function encodingAt(sourcePos: number, text: string, index: number): { richLength: number; sourceLength: number } | null {
+    if (markdown[sourcePos] === '\\' && sourcePos + 1 < markdown.length) {
+      const escaped = markdown[sourcePos + 1]!;
+      if (isAsciiPunctuation(escaped) && text.startsWith(escaped, index)) {
+        return { richLength: 1, sourceLength: 2 };
+      }
+    }
+    if (markdown[sourcePos] === '&') {
+      const entity = ENTITY_RE.exec(markdown.slice(sourcePos, sourcePos + 16));
+      if (entity) {
+        const decoded = decodeHtmlEntities(entity[0]);
+        if (decoded && text.startsWith(decoded, index)) {
+          return { richLength: decoded.length, sourceLength: entity[0].length };
+        }
+      }
+    }
+    return null;
+  }
+
+  function matchText(text: string, start: number, quoted = false, verbatim = false) {
     // A single text node may cover escaped punctuation, entities and soft
-    // breaks inside a quote. Keep exact runs either side of those gaps.
+    // breaks inside a quote. Keep exact runs across those encoded spans.
     let index = 0;
     while (index < text.length && cursor < markdown.length) {
+      if (quoted) skipQuotedLinePrefix();
+
+      const encoding = verbatim ? null : encodingAt(cursor, text, index);
+      if (encoding) {
+        record(start + index, cursor, encoding.richLength, encoding.sourceLength);
+        index += encoding.richLength;
+        continue;
+      }
+
       let length = 0;
       while (index + length < text.length && markdown[cursor + length] === text[index + length]) {
+        // Stop before an encoded character so the next pass can consume its
+        // full source span instead of matching only the entity's first char.
+        if (!verbatim && encodingAt(cursor + length, text, index + length)) break;
         length++;
       }
       if (length) {
@@ -46,9 +123,13 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
         index += length;
         continue;
       }
-      const next = markdown.slice(cursor, cursor + TEXT_LOOKAHEAD).indexOf(text[index]);
-      if (next >= 0) cursor += next;
-      else index++;
+
+      const candidate = syntaxGapTo(text[index]!);
+      if (candidate !== null) {
+        cursor = candidate;
+        continue;
+      }
+      index++;
     }
   }
 
@@ -75,15 +156,18 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
         skip(/[ \t]*(?:[-+*]|[\da-zA-Z]+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/y);
       }
       if (node.type.name === 'codeBlock') {
+        const inQuote = quoted || isQuoted(pos);
         skip(/ {0,3}(?:`{3,}|~{3,})[^\n]*\n/y);
-        matchText(node.textContent, pos + 1);
+        matchText(node.textContent, pos + 1, inQuote, true);
         if (!node.content.size) record(pos + 1, cursor);
-        skip(/\n? {0,3}(?:`{3,}|~{3,})[ \t]*(?=\n|$)/y);
+        skip(inQuote
+          ? /(?:\n? {0,3}>[ \t]?)*\n? {0,3}(?:`{3,}|~{3,})[ \t]*(?=\n|$)/y
+          : /\n? {0,3}(?:`{3,}|~{3,})[ \t]*(?=\n|$)/y);
         return false;
       }
       if (!node.content.size) record(pos + 1, cursor);
     } else if (node.isText) {
-      matchText(node.text!, pos);
+      matchText(node.text!, pos, isQuoted(pos), node.marks.some(mark => mark.type.name === 'code'));
       if (node.marks.some(mark => mark.type.name === 'link') && skip(/[*_~`]*\]/y)) {
         cursor = markdownLinkTargetEnd(markdown, cursor);
       }
@@ -112,7 +196,11 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
       return false;
     } else if (node.type.name === 'image') {
       record(pos, cursor);
-      record(pos + 1, markdownImageEnd(markdown, cursor));
+      const end = markdownImageEnd(markdown, cursor);
+      record(pos + 1, end);
+      if (node.marks.some(mark => mark.type.name === 'link') && skip(/[*_~`]*\]/y)) {
+        cursor = markdownLinkTargetEnd(markdown, cursor);
+      }
     } else if (node.type.name === 'hardBreak') {
       skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
     } else if (node.type.name === 'horizontalRule') {
@@ -123,20 +211,34 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
   // In a syntax gap use the nearest editable boundary. For selections that
   // start or end at a mark, keep the surrounding delimiters outside the range.
   function map(position: number, from: 'source' | 'rich', to: 'source' | 'rich', end = false) {
+    const fromLength = (run: TextRun) => (from === 'source' ? run.sourceLength : run.length);
+    const toLength = (run: TextRun) => (to === 'source' ? run.sourceLength : run.length);
     let previous: TextRun | undefined;
     for (const run of runs) {
-      if (position < run[from]) {
-        if (previous && position - previous[from] - previous.length <= run[from] - position) {
-          return previous[to] + previous.length;
+      const runFrom = run[from];
+      const runFromEnd = runFrom + fromLength(run);
+      if (position < runFrom) {
+        if (previous && position - (previous[from] + fromLength(previous)) <= runFrom - position) {
+          return previous[to] + toLength(previous);
         }
         return run[to];
       }
-      if (position < run[from] + run.length || (end && position === run[from] + run.length)) {
-        return run[to] + position - run[from];
+      if (position < runFromEnd || (end && position === runFromEnd)) {
+        if (from === 'rich' && to === 'source') {
+          if (run.sourceLength === run.length) return run.source + (position - run.rich);
+          if (end && position === runFromEnd) return run.source + run.sourceLength;
+          return run.source;
+        }
+        if (from === 'source' && to === 'rich') {
+          if (run.sourceLength === run.length) return run.rich + (position - run.source);
+          if (end && position === runFromEnd) return run.rich + run.length;
+          return run.rich;
+        }
+        return run[to] + (position - runFrom);
       }
       previous = run;
     }
-    return previous ? previous[to] + previous.length : 0;
+    return previous ? previous[to] + toLength(previous) : 0;
   }
   return {
     toSource: (pos: number, end = false) => map(pos, 'rich', 'source', end),

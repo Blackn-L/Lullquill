@@ -94,6 +94,58 @@ await section('outline', async () => {
   eq(await page.evaluate(() => localStorage.getItem('lullquill.outline.open')), '0', 'outline closed preference stored');
 });
 
+await section('responsive-column', async () => {
+  const measure = () => page.evaluate(() => {
+    const pane = window.__lqTest.element('#editor-pane');
+    const column = window.__lqTest.element('.editor-column');
+    const tiptap = window.__lqTest.element('.tiptap');
+    const paneRect = pane.getBoundingClientRect();
+    const columnRect = column.getBoundingClientRect();
+    const paneContentRight = paneRect.left + pane.clientWidth;
+    return {
+      columnWidth: columnRect.width,
+      contentWidth: tiptap.getBoundingClientRect().width,
+      centerDelta: Math.abs((columnRect.left - paneRect.left) - (paneContentRight - columnRect.right)),
+      overflow: document.documentElement.scrollWidth > innerWidth || pane.scrollWidth > pane.clientWidth + 1,
+      viewportWidth: innerWidth,
+    };
+  });
+
+  try {
+    for (const viewport of [
+      { width: 1180, height: 800, expected: 860 },
+      { width: 1920, height: 1080, expected: 921.6 },
+      { width: 2560, height: 1440, expected: 1120 },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await sleep(80);
+      const layout = await measure();
+      check(Math.abs(layout.columnWidth - viewport.expected) < 1, `${viewport.width}px viewport gives the editor a ${viewport.expected}px column`, JSON.stringify(layout));
+      check(Math.abs(layout.contentWidth - (viewport.expected - 80)) < 1, `${viewport.width}px viewport keeps ${viewport.expected - 80}px of text measure`, JSON.stringify(layout));
+      check(layout.centerDelta < 2, `${viewport.width}px viewport centres the editor column in the pane`, JSON.stringify(layout));
+      eq(layout.overflow, false, `${viewport.width}px viewport has no horizontal overflow`);
+    }
+
+    const wide = await measure();
+    check(wide.contentWidth / wide.viewportWidth > 0.4, '2560px full-screen text occupies more than 40% of the viewport', JSON.stringify(wide));
+    await page.screenshot({ path: path.join(shots, '17-editor-column-2560.png') });
+
+    await page.locator('#outline-toggle').click();
+    await sleep(320);
+    const outlined = await measure();
+    check(Math.abs(outlined.columnWidth - 1120) < 1, '2560px outline-open keeps the 1120px column', JSON.stringify(outlined));
+    check(outlined.centerDelta < 2, '2560px outline-open recentres the wider column in the remaining pane', JSON.stringify(outlined));
+    eq(outlined.overflow, false, '2560px outline-open has no horizontal overflow');
+    await page.screenshot({ path: path.join(shots, '18-editor-column-2560-outline.png') });
+    await page.locator('#outline-close').click();
+    await sleep(260);
+    eq(await page.locator('#outline-toggle').getAttribute('aria-pressed'), 'false', 'responsive-column check leaves the outline closed');
+  } finally {
+    await page.setViewportSize({ width: 1180, height: 800 });
+    await sleep(120);
+  }
+});
+
 await section('source-mode', async () => {
   await resetClean();
   check(await page.locator('.tiptap p.is-editor-empty').count() >= 1 || (await page.locator('.tiptap').getAttribute('class'))?.includes('ProseMirror'), 'empty doc rendered');

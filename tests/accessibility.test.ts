@@ -396,6 +396,12 @@ describe('target size and responsive CSS contracts (#4 #7 #11 #12 #13)', () => {
     expect(narrow).toMatch(/\.menubar__button \{[^}]*font-size: 12px;/);
   });
 
+  it('scales the editor measure from laptop to 2K while keeping the 860px floor', () => {
+    const columnRule = shellCss.match(/\n\.editor-column \{([^}]*)\}/)?.[1] ?? '';
+    expect(columnRule).toMatch(/max-width:\s*clamp\(860px,\s*48vw,\s*1120px\);/);
+    expect(columnRule).not.toContain('max-width: 860px;');
+  });
+
   it('animates the outline with transform only and keeps the collapsing box class', () => {
     const outlineRule = shellCss.match(/\n\.outline \{([^}]*)\}/)?.[1] ?? '';
     expect(outlineRule).not.toContain('transition');

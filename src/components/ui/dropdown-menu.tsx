@@ -234,10 +234,13 @@ function DropdownMenuSub({
 function DropdownMenuSubTrigger({
   className,
   inset,
+  hideChevron = false,
   children,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger> & {
   inset?: boolean
+  /** Compact icon-only triggers (for example a per-row "more" button) omit the submenu arrow. */
+  hideChevron?: boolean
 }) {
   return (
     <DropdownMenuPrimitive.SubTrigger
@@ -251,7 +254,7 @@ function DropdownMenuSubTrigger({
       {...props}
     >
       {children}
-      <ChevronRightIcon className="ml-auto size-3.5" />
+      {!hideChevron && <ChevronRightIcon className="ml-auto size-3.5" />}
     </DropdownMenuPrimitive.SubTrigger>
   )
 }

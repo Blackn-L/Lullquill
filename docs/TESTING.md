@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- |
 | 静态检查与生产构建 | `tsc --noEmit` + `tsc -p tsconfig.tools.json`（TypeScript 7.1.2）、Vite 8.4.5 | 应用严格类型与工具脚本独立类型检查、React/Tailwind/Rust 桥类型、theme-init 编译、可打包性 | Node ≥22.18 | 是 |
 | 前端单元测试 | Vitest、happy-dom，`tests/*.test.ts` | 编辑器往返与输入、工作区与恢复、查找替换、图片、主题、无障碍、包体预算和打包契约 | Node.js，版本见第 2 节 | 是（四平台） |
-| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **235 项**（新增只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
+| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **307 项**（当前目录文件操作 `document_actions` 42 项；只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
 | 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.18 | `Documentation` 工作流 |
 | 浏览器端到端 E2E | `scripts/e2e-check.ts` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
@@ -59,6 +59,10 @@ Rust 测试使用临时目录并在 `Drop` 时清理。`LULLQUILL_URL` 和 `EDGE
 
 真实 TipTap `Editor`（happy-dom）经 `createEditorExtensions()` 与 `contentType:'markdown'` 验证标题、标记、嵌套/任务列表、引用、围栏空白、GFM 表格对齐、分隔线、安全链接/图片目标、等价往返、空文档。
 
+### `tests/source-positions.test.ts`
+
+真实 TipTap 文档与 Markdown 源文本的双向位置映射：重复文本、围栏代码块空行、表格重复单元格、内嵌/链接图片、链接目标与嵌套标题重复词、转义标点与 HTML 实体、`[!NOTE]` 编码提示块后的后续段落、代码内实体/转义保持字面量，以及原始 YAML/注释/脚注/公式等受保护原子的边界与往返。
+
 ### `tests/text.test.ts`
 
 CJK 逐字、Latin/数字连续串、标点与空白、日文/韩文、补充平面、混合脚本、`formatStats` 输出。
@@ -88,12 +92,15 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `tests/workspace.test.ts`：标签创建/路径身份/恢复选择与滚动元数据、会话清单校验与损坏回退、最近文件更新/去重/上限/清空、未命名空文档判定、标签列表边界。
 - `tests/recovery.test.ts`：浏览器与内存恢复存储、串行队列保证 save→delete 顺序与 stale 不复活、损坏条目隔离、UI 恢复/丢弃/稍后流程、保存成功清理与恢复后保持脏状态。
 - `tests/file-conflict.test.ts`：指纹相等/不等/缺失/未知分类、冲突键去重、新目标预期、overwrite/reload 结果契约及类型守卫。
-- `tests/bridge-contract.test.ts`：invoke 参数/返回值形状与 camelCase 命令名、recovery/list/delete、fileStamp、checked write、资源命令透传与错误归一。
+- `tests/bridge-contract.test.ts`：invoke 参数/返回值形状与 camelCase 命令名、recovery/list/delete、fileStamp、checked write、资源命令、`open_document_location` / `rename_markdown_file` 透传与错误归一。
 - `tests/find-replace.test.ts`：字面量转义（含 `$&`/`$1`/`$$`、Unicode、emoji、重叠与全词边界）、富文本跨 marks/不跨 block、源码偏移、真实 TipTap decorations 不修改文档、替换单个/全部及撤销、查找栏选项、输入法/快捷键隔离、源码镜像/选区、切标签与恢复恢复后的状态。
 - `tests/images.test.ts`：MIME/扩展与 base64、文件名清理/保留 Unicode/Windows 保留名、相对路径规范化与引用提取/重写（内联、引用式、HTML、代码忽略）、引用/未引用/缺失分类、真实 TipTap 改名、控制器粘贴/拖放/原生路径/≤20 MiB/身份守卫/fake gateway、资源管理 UI 列表/重命名/仅未引用清理/错误恢复。
 - `tests/folder.test.ts`：`buildFolderView` 的活动/已打开/未保存（含 forceDirty）状态与标题优先级、`activeTabId` 精确匹配、未命名空路径不匹配、保持后端顺序与 openCount 去重、Windows 忽略大小写/双分隔符与 POSIX 精确路径语义、`folderLabel` 防御、`folderNameFromPath` 根目录/相对名/反斜杠字面量。
+- `tests/file-name.test.ts`：Markdown 文件名校验矩阵（扩展名、大小写、隐藏名、空白、末尾点、路径分隔符、C0/C1 控制字符、Windows 保留字符与设备名、UTF-16 255 长度边界）、`replaceFileNameInPath` 的 Windows/POSIX/根目录/中文空格路径语义，以及 `suggestedMarkdownFileName` 的首个 H1 提取（跳过 YAML、围栏代码与 HTML 注释）、Setext H1、Markdown/实体清理、非法字符替换、Windows 保留设备名回退与 255 UTF-16 截断。
+- `tests/file-rename.test.ts`：`WorkspaceController.renameFile` 更新标签、最近文件（保留阅读位置）与关闭记录；`openRenameDialog` 预填/选区/内联校验/busy/错误与取消；真实 `LullquillApp` 的脏/干净恢复快照、等待保存、同名占用、打开位置与剪贴板 fallback。
 - `tests/about-github.test.ts`：关于页 GitHub 仓库链接常量与 `package.json` homepage 一致、安全 `rel`/可访问名称/Star 文案、仅桌面经 `openExternal` 且无 `window.open`/新窗口回退、≥40px 语义令牌目标与 `focus-visible` 轮廓。
 - `tests/theme.test.ts`、`tests/accessibility.test.ts`、`tests/bundle-budget.test.ts`、`tests/bridge-contract.test.ts` 的 v0.1.3 扩展：三主题 `--lq-shadow-tab` 令牌值；静止活动标签只带外阴影无 accent 内阴影、焦点为画布隔层 + 实色焦点环、视口 3px 出血与 38px 栏高；`folder-menu.tsx` 保持在懒加载模块清单；`list_folder_markdown_files` 参数/结果与拒绝错误透传。
+- `tests/accessibility.test.ts` 的宽屏契约：编辑列 `max-width: clamp(860px, 48vw, 1120px)` 保留 860px 下限并在 2K 视口扩展至 1120px。
 
 ### 导出与写作交互
 
@@ -139,6 +146,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 | `file_stamp.rs` | 24 | FNV-1a64 标准向量与任意字节敏感、原始字节不随 mtime 变；缺文件/目录/空路径；新建与覆盖写、预期冲突、缺失与意外存在冲突、显式强制、只读失败保留原文件；并发 checked write 仅一个成功；camelCase tagged 结果形状 |
 | `assets.rs` | 41 | 五种魔数与大小/空/伪装拒绝、base64/Data URL、安全命名与不覆盖重发、列表过滤/排序/MIME、导入/重命名/扩展兼容、仅大小写改名的受保护 `.preserved`、严格写临时清理候选与受保护数据不删、并发改名仅一个赢、批量回收站原子校验与回滚、符号链接/目录逃逸拒绝（无建链权限 Windows 自动跳过真实建链断言）、已存在大小写变体目录真实路径复用、并发 source 重现不覆盖 |
 | `folder.rs` | 20（Windows） | 只读同目录 Markdown 列举：`md/markdown/mdown/mkd/txt` ASCII 忽略大小写过滤并排除其他扩展名/无扩展名；允许带合法扩展名的隐藏文件但排除 `.md`/`.gitignore`；仅当前层普通文件、名为 `*.md` 的文件夹与子目录不递归；跳过文件/目录/悬空符号链接与其他非普通项（真实建链需权限：Unix CI 实际执行，无权限的 Windows 普通账户跳过建链断言）；Unicode 小写升序、原名打破并列；Unicode/空格/相对路径/`.`/`..` 词法折叠；根目录显示名；空目录与非 Markdown 目录返回空；列目录前后目录快照不变且不解码非法 UTF-8/NUL 正文；缺失父目录/父路径为文件/输入是目录/空白或 NUL/根路径无父级/Windows 盘符相对路径的中文错误；camelCase 序列化契约。Linux 另有 1 项非 UTF-8 名称有损替换用例（macOS APFS 在系统调用层以 EILSEQ 拒绝非法 UTF-8 文件名，故该夹具仅在 Linux runner 执行） |
+| `document_actions.rs` | 42（Windows） | 打开文件位置：可注入 opener 的父目录解析与中文错误、缺失文档仍可打开父目录、空/NUL/目录/根路径拒绝、opener 失败映射；Markdown 重命名：正常改名与返回契约、同目录与相对路径折叠、允许的扩展名/大小写/隐藏名、255 长度边界、Windows 保留设备名与非法字符、目标冲突不覆盖、精确同名 no-op、普通无覆盖改名、大小写不敏感卷上的受保护 `.preserved` 两步改名与回滚、符号链接/目录/缺失源拒绝（无建链权限 Windows 跳过真实建链断言） |
 | `path_lock.rs` | 3 | 同键串行、不同键互不阻塞、引用计数回收 |
 | `noreplace.rs` | 4 | 目标缺失原子改名、目标存在拒绝且保留双方、不可覆盖已赢名字、缺失源无副作用 |
 
@@ -158,6 +166,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked fs_ops::tests::
 node scripts/e2e-check.ts session-race-
 node scripts/e2e-check.ts desktop-close
 node scripts/e2e-check.ts folder-menu
+node scripts/e2e-check.ts mode-switch
+node scripts/e2e-check.ts responsive-column
+node scripts/e2e-check.ts desktop-save-heading-filename
 node scripts/e2e-check.ts focus-mode
 node scripts/e2e-check.ts document-drop
 node scripts/e2e-check.ts document-output
@@ -168,10 +179,11 @@ node scripts/e2e-check.ts document-output
 | `browser.ts`、`harness.ts` | 浏览器配置、页面辅助函数、平台快捷键、场景过滤、断言和报告 |
 | `native-desktop.ts` | 模拟 Tauri 命令、文件系统、时间戳、恢复队列和窗口事件。通过挂起指定命令控制异步返回顺序 |
 | `session-races.ts` | 启动与延后恢复、路径占用、正文与指纹一致性、重载期间编辑、覆盖与重建时的二次变更、连续保存与另存为、退出期间输入、源码草稿和选区、同目录慢读时的查找框焦点 |
-| `desktop-startup.ts`、`desktop-save.ts`、`desktop-tabs.ts` | 启动合并、空会话、另存为冲突、覆盖与重建、取消模态、标签切换和溢出 |
+| `desktop-startup.ts`、`desktop-save.ts`、`desktop-tabs.ts` | 启动合并、空会话、另存为冲突、覆盖与重建、取消模态、标签切换和溢出；新文档保存默认取首个 H1 文件名、无可用 H1 回退“未命名.md”、已有文档另存保留当前文件名 |
 | `desktop-close*.ts` | 后台脏标签、保存失败、取消与原生拒绝关闭，核对磁盘、快照、活动标签、源码选区和滚动位置 |
 | `desktop-editor.ts`、`welcome-recovery.ts`、`tab-mouse.ts` | 尾随段落基线、任务转换、冷启动与欢迎占位、内嵌图片预览、中键和滚轮 |
-| `folder-*.ts`、`workspace.ts` | 同目录文件名搜索、组合输入、键盘焦点、过期读取、最近文件、自动恢复和连续输入的最大保存间隔 |
+| `folder-*.ts`、`workspace.ts` | 当前目录文案/计数/单文件提示、文件名搜索、组合输入、键盘与子菜单焦点、过期读取、打开文件位置、复制文件路径、重命名对话框与重名错误、右键/`F2`、最近文件、自动恢复和连续输入的最大保存间隔 |
+| `layout.ts`、`mode-switch.ts` | 1180/1920/2560 编辑列宽度与大纲居中、无横向溢出；排版与源码切换保留光标、选区和当前可见段落，包括开头含 `[!NOTE]` 实体转义提示块的文档 |
 | `focus-mode.ts` | 两种模式下的切换、选区和滚动、大纲偏好、查找栏的 Esc 优先级与窄屏退出 |
 | `document-drop.ts` | 模拟原生多文件和混合拖放，检查标签复用、未保存草稿与慢读期间的输入 |
 | `document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 选项与取消、打印媒体、浏览器 PDF 生成和草稿保护 |

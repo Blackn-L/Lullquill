@@ -36,6 +36,8 @@ export interface CommandArgs {
   write_markdown_file_checked: CheckedWriteArgs;
   count_text_stats: { text: string };
   list_folder_markdown_files: { documentPath: string };
+  open_document_location: { documentPath: string };
+  rename_markdown_file: { path: string; newFileName: string };
   analyze_source: { source: string };
   'plugin:dialog|open': { options: OpenDialogOptions };
   'plugin:dialog|save': { options: SaveDialogOptions };
@@ -53,7 +55,8 @@ type Command = keyof CommandArgs;
 export type NativeRequest = { [K in Command]: [cmd: K, args: CommandArgs[K]] }[Command];
 type NativeCall = { [K in Command]: { cmd: K; args: CommandArgs[K] } }[Command];
 export type NativeResponse = string | number | boolean | null | MarkdownFile | FileStamp | CheckedWriteResult
-  | RecoverySnapshot[] | VersionEntry[] | FolderListing | NativeSourceAnalysis | NativeTextStats;
+  | RecoverySnapshot[] | VersionEntry[] | FolderListing | { path: string; name: string }
+  | NativeSourceAnalysis | NativeTextStats;
 
 export function nativeDeferred<T = void>() {
   return { ...Promise.withResolvers<T>(), claimed: false };
@@ -114,6 +117,8 @@ export class NativeDesktop {
   beforeInvoke: ((...args: [...NativeRequest, mock: NativeDesktop]) => void | Promise<void>) | null = null;
   listOverride: RecoverySnapshot[] | null = null;
   folderOverride: FolderListing | null = null;
+  openLocationError: string | Error | null = null;
+  renameFileError: string | Error | null = null;
 
   constructor(page: Page) {
     this.page = page;
@@ -200,6 +205,41 @@ export class NativeDesktop {
     return { directory: dir, directoryName: dirName, files: rows };
   }
 
+  /** In-memory rename: keep the bytes and modification stamp, reject an occupied target. */
+  private renameMarkdownFile(sourcePath: string, newFileName: string): { path: string; name: string } {
+    const content = this.files.get(sourcePath);
+    if (content === undefined) {
+      throw `无法重命名文件：找不到“${sourcePath}”。`;
+    }
+    if (typeof newFileName !== 'string' || newFileName.trim().length === 0 || /[\\/]/.test(newFileName)) {
+      throw '无法重命名文件：文件名无效。';
+    }
+    const dir = parentDir(sourcePath);
+    const separator = sourcePath.includes('\\') ? '\\' : '/';
+    const needsSeparator = dir.length > 0 && !/[\\/]$/.test(dir);
+    const targetPath = `${dir}${needsSeparator ? separator : ''}${newFileName}`;
+    const windows = process.platform === 'win32';
+    const normalize = (value: string) => {
+      const slashed = windows ? value.replace(/\\/g, '/') : value;
+      return windows ? slashed.toLowerCase() : slashed;
+    };
+    const sourceKey = normalize(sourcePath);
+    const targetKey = normalize(targetPath);
+    for (const existing of this.files.keys()) {
+      const key = normalize(existing);
+      if (key === targetKey && key !== sourceKey) {
+        throw `无法重命名文件：目标位置已存在名为“${newFileName}”的文件。`;
+      }
+    }
+    const modifiedMs = this.mtimes.get(sourcePath) ?? this.clock;
+    this.files.delete(sourcePath);
+    this.mtimes.delete(sourcePath);
+    this.files.set(targetPath, content);
+    // The stamp belongs to the document's on-disk identity, not to the path.
+    this.mtimes.set(targetPath, modifiedMs);
+    return { path: targetPath, name: newFileName };
+  }
+
   async nativeInvoke(...request: NativeRequest): Promise<NativeResponse> {
     const [cmd, args] = request;
     // Project the paired tuple to the object shape used by the call log.
@@ -269,6 +309,12 @@ export class NativeDesktop {
       }
       case 'list_folder_markdown_files':
         return this.listFolder(args.documentPath);
+      case 'open_document_location':
+        if (this.openLocationError) throw this.openLocationError;
+        return null;
+      case 'rename_markdown_file':
+        if (this.renameFileError) throw this.renameFileError;
+        return this.renameMarkdownFile(args.path, args.newFileName);
       case 'analyze_source':
         return { stats: { words: 0, chars: 0 }, headings: [], normalized: args.source };
       case 'plugin:dialog|open':

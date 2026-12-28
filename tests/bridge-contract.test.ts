@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   desktop,
+  MARKDOWN_EXTENSIONS,
   type CheckedWriteResult,
   type FileStamp,
   type FolderListing,
+  type FolderMarkdownFile,
   type RecoverySnapshot,
   type WrittenFileResult,
 } from '../src/bridge';
@@ -148,5 +150,71 @@ describe('desktop bridge contract', () => {
       throw message;
     });
     await expect(desktop.listFolderMarkdownFiles('C:\\Gone\\A.md')).rejects.toBe(message);
+  });
+
+  it('keeps the Markdown extension list available from the bridge façade', () => {
+    expect(MARKDOWN_EXTENSIONS).toEqual(['md', 'markdown', 'mdown', 'mkd', 'txt']);
+  });
+
+  it('opens a document location through open_document_location with documentPath intact', async () => {
+    const calls = installInvoke(() => undefined);
+    await expect(desktop.openDocumentLocation('C:\\Notes\\Sub\\周报 2026.md')).resolves.toBeUndefined();
+    expect(calls).toEqual([
+      { cmd: 'open_document_location', args: { documentPath: 'C:\\Notes\\Sub\\周报 2026.md' } },
+    ]);
+  });
+
+  it('propagates the native rejection when the document location cannot be opened', async () => {
+    const message = '无法打开文件夹“C:\\Gone”：文件夹不存在，可能已被移动或删除。';
+    installInvoke(() => {
+      throw message;
+    });
+    await expect(desktop.openDocumentLocation('C:\\Gone\\A.md')).rejects.toBe(message);
+  });
+
+  it('renames through rename_markdown_file with exact camelCase arguments and returns the native result', async () => {
+    const renamed: FolderMarkdownFile = { path: 'C:\\Notes\\Sub\\年度总结.md', name: '年度总结.md' };
+    const calls = installInvoke(call => (call.cmd === 'rename_markdown_file' ? renamed : null));
+    const result = await desktop.renameMarkdownFile('C:\\Notes\\Sub\\周报.md', '年度总结.md');
+    expect(result).toBe(renamed);
+    expect(result).toEqual({ path: 'C:\\Notes\\Sub\\年度总结.md', name: '年度总结.md' });
+    expect(calls).toEqual([
+      {
+        cmd: 'rename_markdown_file',
+        args: { path: 'C:\\Notes\\Sub\\周报.md', newFileName: '年度总结.md' },
+      },
+    ]);
+    // The Rust command receives `new_file_name`; Tauri maps the camelCase key.
+    expect(calls[0].args).not.toHaveProperty('new_file_name');
+    expect(calls[0].args).not.toHaveProperty('newName');
+  });
+
+  it('propagates the native rename rejection message for inline display', async () => {
+    const message = '无法重命名：目标文件名“已存在.md”已存在。';
+    installInvoke(() => {
+      throw message;
+    });
+    await expect(desktop.renameMarkdownFile('C:\\Notes\\A.md', '已存在.md')).rejects.toBe(message);
+  });
+
+  it('rejects malformed rename results instead of handing callers an invalid path or name', async () => {
+    const malformed: unknown[] = [
+      null,
+      undefined,
+      'C:\\Notes\\B.md',
+      42,
+      [],
+      {},
+      { path: 'C:\\Notes\\B.md' },
+      { name: 'B.md' },
+      { path: 7, name: 'B.md' },
+      { path: 'C:\\Notes\\B.md', name: null },
+      { path: 'C:\\Notes\\B.md', name: 123 },
+      { path: null, name: 'B.md' },
+    ];
+    for (const response of malformed) {
+      installInvoke(() => response);
+      await expect(desktop.renameMarkdownFile('C:\\Notes\\A.md', 'B.md')).rejects.toThrow(/[\u3400-\u9fff]/);
+    }
   });
 });
