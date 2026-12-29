@@ -1,6 +1,11 @@
 import path from 'node:path';
-import { check, createNativeDesktop, eq, mockRoot, nativeDeferred, required, section, url } from './harness.ts';
+import { check, createNativeDesktop, eq, isMac, isWindows, mockRoot, nativeDeferred, required, section, url } from './harness.ts';
 import { contrastOn, opaqueBackdrop, parseCssColor } from './colors.ts';
+
+const scopeHint = '仅显示本层文档';
+const locationLabel = isWindows
+  ? '在文件资源管理器中打开当前目录'
+  : isMac ? '在访达中打开当前目录' : '打开当前目录';
 
 // Same-folder Markdown quick picker: the chip at the trailing end of the tab
 // strip opens a read-only sibling listing; selecting opens or focuses tabs.
@@ -128,8 +133,6 @@ await section('folder-menu', async () => {
           countRect: { left: +countRect.left.toFixed(2), right: +countRect.right.toFixed(2), top: +countRect.top.toFixed(2), bottom: +countRect.bottom.toFixed(2) },
         } : null,
         hint: hintEl?.innerText ?? null,
-        hintText: hintEl?.textContent ?? null,
-        hintLines: hintEl ? Array.from(hintEl.querySelectorAll('.folder-menu__hint-line')).map(el => el.textContent ?? '') : [],
         hintStyle: hintEl ? { ...textStyle(hintEl), borderTopWidth: getComputedStyle(hintEl).borderTopWidth, borderTopColor: getComputedStyle(hintEl).borderTopColor } : null,
         title: titleEl?.textContent ?? null,
         titleStyle: textStyle(titleEl),
@@ -257,8 +260,8 @@ await section('folder-menu', async () => {
     check(Boolean(menu.location), 'header exposes a location button');
     eq(menu.location?.tag, 'BUTTON', 'header location is a native button');
     eq(menu.location?.type, 'button', 'header location button has type=button');
-    eq(menu.location?.ariaLabel, '在文件资源管理器中打开当前目录', 'header location button aria-label says it opens the current directory in the file manager');
-    eq(menu.location?.titleAttr, '在文件资源管理器中打开当前目录', 'header location button title repeats the file-manager action');
+    eq(menu.location?.ariaLabel, locationLabel, 'header location button aria-label names the platform file-manager action');
+    eq(menu.location?.titleAttr, locationLabel, 'header location button title repeats the file-manager action');
     eq(menu.location?.containsTitle, true, 'directory name is inside the clickable location button');
     eq(menu.location?.containsPath, true, 'full directory path is inside the clickable location button');
     eq(menu.location?.hasOpenIcon, true, 'location button carries the FolderOpen icon');
@@ -268,11 +271,10 @@ await section('folder-menu', async () => {
     eq(menu.location?.backgroundColor, 'rgba(0, 0, 0, 0)', 'location button rests transparent');
     eq(menu.location?.color, menu.trigger.color, 'location button uses the primary ink on the raised menu surface');
     eq(menu.location?.borderRadius, '7px', 'location button uses the shared 7px matte radius');
-    eq(menu.hint, '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', 'footer hint explains the listed extensions and non-recursive scope');
+    eq(menu.hint, scopeHint, 'multi-file folder shows only the scope hint');
     eq(menu.hintStyle?.fontSize, '11.5px', 'footer hint uses quiet small type');
     eq(menu.hintStyle?.color, rest.color, 'footer hint uses muted ink');
     eq(menu.hintStyle?.borderTopWidth, '1px', 'footer hint is separated by a soft hairline');
-    check(menu.hintLines.length === 1 && menu.hintLines[0] === '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', 'multi-file folder shows only the scope hint', JSON.stringify(menu.hintLines));
     check(menu.trigger.backgroundColor !== 'rgba(0, 0, 0, 0)' && menu.trigger.backgroundColor === alphaRow(menu).backgroundColor, 'open trigger and active row share the neutral surface-hover fill');
     eq(menu.trigger.color, alphaRow(menu).color, 'open trigger uses the ink colour');
     check(menu.rows.map(row => row.name).join(',') === 'alpha.md,Beta.MD,delta.markdown,gamma.txt', 'menu lists only same-folder md/MD/markdown/txt docs in deterministic order', JSON.stringify(menu.rows.map(row => row.name)));
@@ -612,8 +614,8 @@ await section('folder-menu', async () => {
       eq(empty.count, '共 0 篇', 'empty folder header counts zero documents');
       eq(empty.path, emptyDir, 'empty folder header still shows the full directory path');
       eq(empty.items, 0, 'empty folder renders no file rows');
-      eq(empty.location, '在文件资源管理器中打开当前目录', 'empty folder still offers opening the directory itself');
-      eq(empty.hint, '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', 'empty folder keeps the quiet extension-scope hint');
+      eq(empty.location, locationLabel, 'empty folder still offers opening the directory itself');
+      eq(empty.hint, scopeHint, 'empty folder keeps the scope hint');
       await p.keyboard.press('Escape');
       await p.waitForFunction(() => !document.querySelector('.folder-menu'));
     } finally {
@@ -658,7 +660,7 @@ await section('folder-menu-search', async () => {
     await search.fill('');
     eq(await names.count(), 24, 'clearing the query restores all siblings');
     eq(await p.locator('.folder-menu__count').innerText(), '共 24 篇', 'without a search the count reports only the total');
-    eq(await p.locator('.folder-menu__hint').innerText(), '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）', '24-file folder shows the ordinary scope hint');
+    eq(await p.locator('.folder-menu__hint').innerText(), scopeHint, '24-file folder shows the ordinary scope hint');
 
     const lastMainItem = '#folder-results > .folder-menu__row:last-child > .folder-menu__item[data-folder-path]';
     await p.keyboard.press('ArrowUp');
@@ -668,13 +670,17 @@ await section('folder-menu-search', async () => {
       const popup = window.__lqTest.rect('.folder-menu');
       const last = window.__lqTest.rect(window.__lqTest.active);
       const list = window.__lqTest.element('#folder-results');
-      const hint = window.__lqTest.rect('.folder-menu__hint');
+      const footer = window.__lqTest.element('.folder-menu__hint');
+      const style = getComputedStyle(footer);
+      const textHeight = footer.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
       return {
-        input, popup, last, hint, scroll: list.scrollTop, overflow: list.scrollWidth > list.clientWidth,
+        input, popup, last, hint: window.__lqTest.rect(footer), scroll: list.scrollTop, overflow: list.scrollWidth > list.clientWidth,
+        singleLine: textHeight <= Math.ceil(parseFloat(style.lineHeight)),
         popupOverflow: window.__lqTest.element('.folder-menu').scrollWidth > window.__lqTest.element('.folder-menu').clientWidth,
         firstName: window.__lqTest.active.querySelector('.folder-menu__file-name')?.textContent ?? null,
       };
     });
+    check(narrow.singleLine, '320px: the scope hint fits on one line');
     check(
       narrow.firstName === '周报 12月.MD' && narrow.scroll > 0 && !narrow.overflow && !narrow.popupOverflow && narrow.popup.l >= 0 && narrow.popup.r <= 320 &&
         narrow.input.t >= narrow.popup.t && narrow.input.b <= narrow.last.t && narrow.last.b <= narrow.hint.t + 0.6 && narrow.hint.b <= 360,
@@ -744,7 +750,6 @@ await section('folder-menu-single-file', async () => {
     const dir = path.join(mockRoot, 'solo-notes');
     const only = path.join(dir, 'solo.md');
     const second = path.join(dir, 'second.md');
-    const scopeHint = '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）';
     const noOthersHint = '当前目录没有其他 Markdown 文档';
     mock.setFile(only, '# Solo\n\nOnly body.\n');
     await p.goto(url, { waitUntil: 'networkidle' });
@@ -754,42 +759,40 @@ await section('folder-menu-single-file', async () => {
     const trigger = p.locator('#folder-menu-trigger');
     const count = p.locator('.folder-menu__count');
     const search = p.getByRole('searchbox', { name: '搜索文件名' });
-    const hintLines = () => p.locator('.folder-menu__hint-line').allInnerTexts();
+    const footer = p.locator('.folder-menu__hint');
 
     await trigger.click();
     await p.waitForSelector('.folder-menu [data-folder-path]');
     await mock.sleep(160);
     eq(await count.innerText(), '共 1 篇', 'single-file folder reports one total without a search');
-    eq((await hintLines()).join('|'), `${noOthersHint}|${scopeHint}`, 'single active document explains there are no other Markdown documents and keeps the extension scope');
+    eq(await footer.innerText(), noOthersHint, 'single active document shows only the no-other-documents notice');
     const hintBox = await p.evaluate(() => {
       const hint = window.__lqTest.element('.folder-menu__hint');
       const results = window.__lqTest.element('#folder-results');
       const menu = window.__lqTest.element('.folder-menu');
       return {
         afterResults: Boolean(results.nextElementSibling?.classList.contains('folder-menu__hint')),
-        text: hint.innerText,
         color: getComputedStyle(hint).color,
         resultsColor: getComputedStyle(window.__lqTest.element('.folder-menu__count')).color,
         menuOverflow: menu.scrollWidth > menu.clientWidth,
       };
     });
     eq(hintBox.afterResults, true, 'single-file footer sits below the results list');
-    check(hintBox.text.includes(noOthersHint) && hintBox.text.includes(scopeHint), 'footer text is clear about the lack of sibling documents', hintBox.text);
     eq(hintBox.color, hintBox.resultsColor, 'single-file note stays a quiet muted hint');
-    eq(hintBox.menuOverflow, false, 'long extension hint wraps without horizontal overflow');
+    eq(hintBox.menuOverflow, false, 'single-file notice fits without horizontal overflow');
 
     // With an active search the notice must not claim there are no other docs:
     // it falls back to the ordinary scope reminder and match/total count.
     await search.fill('sol');
     await mock.sleep(80);
     eq(await count.innerText(), '1 / 1 篇', 'search on a one-file folder reports match / total');
-    eq((await hintLines()).join('|'), scopeHint, 'search suppresses the no-other-documents notice');
+    eq(await footer.innerText(), scopeHint, 'search suppresses the no-other-documents notice');
     await search.fill('missing');
     eq(await count.innerText(), '0 / 1 篇', 'unmatched search on a one-file folder still shows 0 / 1');
-    eq((await hintLines()).join('|'), scopeHint, 'unmatched search keeps only the ordinary scope hint');
+    eq(await footer.innerText(), scopeHint, 'unmatched search keeps only the ordinary scope hint');
     eq(await p.locator('#folder-results[role="status"]').innerText(), '没有匹配的文件。', 'unmatched single-file search keeps the live empty status');
     await search.fill('');
-    eq((await hintLines()).join('|'), `${noOthersHint}|${scopeHint}`, 'clearing search restores the single-file notice');
+    eq(await footer.innerText(), noOthersHint, 'clearing search restores the single-file notice');
 
     // Hovering the trailing ellipsis must not steal the caret from search or
     // arm Radix's hover-open timer; an actual click still opens the submenu.
@@ -813,7 +816,7 @@ await section('folder-menu-single-file', async () => {
     await p.waitForFunction(() => document.querySelectorAll('.folder-menu [data-folder-path]').length === 2);
     await mock.sleep(140);
     eq(await count.innerText(), '共 2 篇', 'adding another Markdown doc changes the total');
-    eq((await hintLines()).join('|'), scopeHint, 'two-file folder shows only the ordinary scope hint');
+    eq(await footer.innerText(), scopeHint, 'two-file folder shows only the ordinary scope hint');
     await p.keyboard.press('Escape');
     await p.waitForFunction(() => !document.querySelector('.folder-menu'));
 
@@ -831,7 +834,7 @@ await section('folder-menu-single-file', async () => {
     eq(await trigger.getAttribute('aria-label'), '当前目录', 'nameless saved folder keeps a descriptive 当前目录 aria-label');
     eq(await trigger.getAttribute('title'), '当前目录（点击查看本目录的 Markdown 文档）', 'nameless saved folder keeps the current-directory title with its action');
     eq(await p.locator('.folder-menu__title').innerText(), '当前目录', 'header falls back to 当前目录 when the listing has no folder name');
-    eq(await p.locator('.folder-menu__location').getAttribute('aria-label'), '在文件资源管理器中打开当前目录', 'fallback header still offers the location action');
+    eq(await p.locator('.folder-menu__location').getAttribute('aria-label'), locationLabel, 'fallback header still offers the location action');
     await p.keyboard.press('Escape');
     await p.waitForFunction(() => !document.querySelector('.folder-menu'));
   } finally {
@@ -1285,7 +1288,6 @@ await section('folder-menu-keyboard-actions', async () => {
     const alphaContent = '# Alpha\n\nKeyboard focus anchor.\n';
     const betaContent = '# Beta\n\nBeta must stay untouched by cancelled F2.\n';
     const gammaContent = '# Gamma\n\nGamma untouched.\n';
-    const locationLabel = '在文件资源管理器中打开当前目录';
     mock.setFile(A, alphaContent);
     mock.setFile(B, betaContent);
     mock.setFile(G, gammaContent);

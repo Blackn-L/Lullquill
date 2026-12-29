@@ -70,7 +70,7 @@ export class FileSessionController {
   }
 
   async open(path: string, options: OpenOptions = {}): Promise<boolean> {
-    if (!desktop.isTauri || this.actions.closing()) return false;
+    if (!desktop.isTauri || this.actions.closing() || this.workspace.isRenaming(path)) return false;
     const existing = this.workspace.findByPath(path);
     if (existing) {
       this.workspace.recordRecentFile(existing.path || path, existing.title);
@@ -78,17 +78,18 @@ export class FileSessionController {
     }
 
     const current = () => !this.actions.closing() && (options.shouldCommit?.() ?? true);
+    const finishRead = this.workspace.trackOpen(path);
     let file;
     try {
       file = await this.read(path);
     } catch (error) {
-      if (current()) {
+      if (finishRead() && current()) {
         this.workspace.forgetRecentFile(path);
         this.actions.toast(`打开失败：${toErrorMessage(error)}`, 'error');
       }
       return false;
     }
-    if (!current()) return false;
+    if (!finishRead() || !current()) return false;
 
     // No await between checking ownership and publishing the new tab.
     const focus = options.focus?.() ?? 'editor';

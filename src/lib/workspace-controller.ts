@@ -47,6 +47,8 @@ export class WorkspaceController {
   private persistTimer: number | null = null;
   private readonly undecided = new Set<string>();
   private readonly writing = new Map<string, WorkspaceTab>();
+  private readonly opening = new Set<{ path: string }>();
+  private rename: { from: string; to: string; done: Promise<void> } | null = null;
   private closed: ClosedFile[] = [];
   private replacementId: string | null = null;
 
@@ -68,8 +70,32 @@ export class WorkspaceController {
     return this.tabs.find(tab => tab.path !== null && pathsEqual(tab.path, path)) ?? null;
   }
 
+  /** A late read of a renamed file must neither open nor forget its old path. */
+  trackOpen(path: string): () => boolean {
+    const request = { path };
+    this.opening.add(request);
+    return () => this.opening.delete(request) && !this.isRenaming(path);
+  }
+
+  get pendingRename(): Promise<void> | undefined {
+    return this.rename?.done;
+  }
+
+  isRenaming(path: string | null): boolean {
+    return !!this.rename && (pathsEqual(path, this.rename.from) || pathsEqual(path, this.rename.to));
+  }
+
+  /** The native operation outlives the modal when the window is closing. */
+  async runRename(from: string, to: string, apply: () => Promise<void>): Promise<void> {
+    if (this.rename) throw new Error('正在重命名，请稍后重试。');
+    const done = Promise.resolve().then(apply).finally(() => { this.rename = null; });
+    this.rename = { from, to, done };
+    await done;
+  }
+
   /** A Save As also owns its destination until the result has been applied. */
   pathTaken(path: string, by?: WorkspaceTab | null): boolean {
+    if (this.isRenaming(path)) return true;
     const owner = this.findByPath(path) ?? this.writing.get(normalizePathKey(path));
     return Boolean(owner && owner !== by);
   }
@@ -265,6 +291,9 @@ export class WorkspaceController {
    * remembered view for the renamed file. The recent list is written once.
    */
   renameFile(oldPath: string, newPath: string, newTitle: string): WorkspaceTab[] {
+    for (const request of this.opening) {
+      if (pathsEqual(request.path, oldPath) || pathsEqual(request.path, newPath)) this.opening.delete(request);
+    }
     const updated: WorkspaceTab[] = [];
     for (const tab of this.tabs) {
       if (pathsEqual(tab.path, oldPath)) {

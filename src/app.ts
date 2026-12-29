@@ -618,6 +618,31 @@ export class LullquillApp {
     return false;
   };
 
+  private async applyFolderRename(path: string, result: FolderMarkdownFile): Promise<WorkspaceTab | null> {
+    const updated = this.workspace.renameFile(path, result.path, result.name);
+    const active = this.workspace.active;
+    const renamedActive = active && updated.includes(active) ? active : null;
+    if (renamedActive) {
+      this.state.path = result.path;
+      this.state.title = result.name;
+    }
+    this.renderTabs();
+    this.renderTitle();
+    this.renderStatus();
+    this.pushFolderMenu();
+    this.workspace.persist();
+    await Promise.all(updated.map(tab => {
+      const dirty = tab.isDirty || tab.forceDirty || (tab === active && this.state.isDirty);
+      if (!dirty) return this.deleteRecoverySnapshot(tab.id);
+      // The live editor may have newer edits than the draft on the tab.
+      if (tab === active) tab.draftMarkdown = this.session.getDraftMarkdown();
+      this.cancelPendingAutosave(tab.id);
+      return this.enqueueRecoverySnapshot(tab);
+    }));
+    this.toast(`已重命名为“${result.name}”`, 'success');
+    return renamedActive;
+  }
+
   /**
    * Rename a document in its own folder through the rename dialog. The native
    * command owns the filesystem move; this controller owns waiting for any
@@ -639,72 +664,32 @@ export class LullquillApp {
           return checked.error;
         }
         let tab = this.workspace.findByPath(path);
-        if (tab) {
-          outcome.activeTab = tab;
-          const pending = this.saves.pending.get(tab);
-          if (pending) {
-            let saved = false;
-            try {
-              saved = await pending.done;
-            } catch {
-              saved = false;
-            }
-            if (cancelled) {
-              return '已取消重命名。';
-            }
-            if (!saved) {
-              return '当前文档尚未保存成功，无法重命名。请先处理保存问题后再试。';
-            }
-            // A queued Save As may have moved this tab while the write settled.
-            tab = this.workspace.findByPath(path);
-            outcome.activeTab = tab;
-          }
+        const pending = tab && this.saves.pending.get(tab);
+        if (pending) {
+          const saved = await pending.done.catch(() => false);
+          if (cancelled || this.close.active) return '已取消重命名。';
+          if (!saved) return '当前文档尚未保存成功，无法重命名。请先处理保存问题后再试。';
+          // A queued Save As may have rebound the tab to a different file.
+          tab = this.workspace.findByPath(path);
         }
+        outcome.activeTab = tab;
         const newPath = replaceFileNameInPath(path, checked.value);
-        if (newPath === path) {
-          return null;
+        if (newPath === path) return null;
+        if (this.workspace.pathTaken(path, tab) || (tab && this.saves.pending.has(tab))) {
+          return '文件正在保存，请稍后再重命名。';
         }
         if (this.workspace.pathTaken(newPath, tab)) {
           return '另一个标签已打开同名文件，无法重命名。';
         }
-        let result: FolderMarkdownFile;
         try {
-          result = await desktop.renameMarkdownFile(path, checked.value);
+          await this.workspace.runRename(path, newPath, async () => {
+            const result = await desktop.renameMarkdownFile(path, checked.value);
+            outcome.activeTab = await this.applyFolderRename(path, result);
+          });
+          return null;
         } catch (error) {
           return toErrorMessage(error);
         }
-        // The disk rename has happened and cannot be rolled back by a dismissed
-        // modal, so its result is always applied to keep tabs and recovery honest.
-        const updated = this.workspace.renameFile(path, result.path, result.name);
-        const active = this.workspace.active;
-        if (active && updated.includes(active)) {
-          this.state.path = result.path;
-          this.state.title = result.name;
-        }
-        outcome.activeTab = active && updated.includes(active) ? active : null;
-        this.renderTabs();
-        this.renderTitle();
-        this.renderStatus();
-        this.pushFolderMenu();
-        this.workspace.persist();
-        for (const renamed of updated) {
-          const dirty = renamed.isDirty || renamed.forceDirty ||
-            (renamed === this.workspace.active && this.state.isDirty);
-          if (dirty) {
-            // Recovery snapshots store the draft text: take the live editor
-            // content before saving so a crash restores the newest body under
-            // the new path instead of a stale draft from the old path.
-            if (renamed === this.workspace.active) {
-              renamed.draftMarkdown = this.session.getDraftMarkdown();
-            }
-            this.cancelPendingAutosave(renamed.id);
-            void this.enqueueRecoverySnapshot(renamed);
-          } else {
-            void this.deleteRecoverySnapshot(renamed.id);
-          }
-        }
-        this.toast(`已重命名为“${result.name}”`, 'success');
-        return null;
       },
     });
     void completion.then(renamed => {

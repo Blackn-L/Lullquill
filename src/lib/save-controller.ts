@@ -65,7 +65,7 @@ export class SaveController {
   }
 
   blocksMonitor(tab: WorkspaceTab): boolean {
-    return this.prompting || this.queues.has(tab);
+    return this.prompting || this.queues.has(tab) || this.workspace.isRenaming(tab.path);
   }
 
   saveActive(saveAs = false): Promise<boolean> {
@@ -103,6 +103,10 @@ export class SaveController {
       // A dependent Save must never fall back to the old path after a failed
       // or cancelled Save As. A new Save As chooses its own destination.
       if (previous && !(await previous.done) && !saveAs) return false;
+      if (this.workspace.isRenaming(tab.path)) {
+        if (confirmed) return false;
+        await this.workspace.pendingRename?.catch(() => {});
+      }
       if (!this.current(request)) return false;
       try {
         return await this.write(request, confirmed);

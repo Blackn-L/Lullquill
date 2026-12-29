@@ -701,13 +701,8 @@
   -webkit-user-select: text;
 }
 
-/* Quiet footer under the list: scope reminder, plus a single-file note when
-   the only document in this directory is already the active one. */
 .folder-menu__hint {
-  display: flex;
   flex: none;
-  flex-direction: column;
-  gap: 2px;
   margin: 4px -5px -5px;
   padding: 7px 11px 8px;
   border-top: 1px solid var(--lq-border-soft);
@@ -717,11 +712,6 @@
   font-weight: 400;
   line-height: 1.55;
   overflow-wrap: anywhere;
-}
-
-.folder-menu__hint-line {
-  display: block;
-  min-width: 0;
 }
 
 /* Narrow strips keep the folder icon-only trigger so tabs and "+" retain room. */
