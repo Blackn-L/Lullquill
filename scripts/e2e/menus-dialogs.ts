@@ -148,7 +148,8 @@ await section('menus-and-dialogs', async () => {
   check((await page.locator('.toast').innerText()).includes('无法关闭窗口'), 'close in browser preview shows friendly toast');
   eq((await state()).isDirty, false, 'browser preview close leaves doc intact');
   await page.screenshot({ path: path.join(shots, '25-toast-browser-fallback-1180.png') });
-  await sleep(2500);
+  // Sonner starts its exit animation after the 2.4 s notice timer expires.
+  await page.locator('.toast').waitFor({ state: 'detached', timeout: 3500 });
   eq(await page.locator('.toast').count(), 0, 'toast auto-dismisses');
 });
 
