@@ -76,6 +76,41 @@ describe('explicit plain text paste', () => {
   });
 });
 
+describe('Markdown clipboard', () => {
+  it.each([
+    '| 需求|人|\n|---|---|\n|A|B|<Static>|',
+    '- 普通\n- [ ] <T>\n      |A|B|\n      |---|---|\n      |1|2|丢失|',
+    '**正文** [](notes.md)',
+    '[![许可](badge.png)](LICENSE)',
+  ])('keeps all text if converting %s would lose content', raw => {
+    const editor = makeEditor();
+    const before = editor.state.doc;
+    expect(insertMarkdownFromClipboard(editor, raw)).toBe(true);
+    const reopened = makeEditor(editor.getMarkdown());
+    expect(reopened.state.doc.children.map(node => node.textContent).join('\n')).toBe(raw);
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.eq(before)).toBe(true);
+  });
+
+  it('still converts tables with a code pipe and an identifier', () => {
+    const editor = makeEditor();
+    expect(insertMarkdownFromClipboard(editor, '| 需求|人|\n|---|---|\n|`a|b`|<Static>|')).toBe(true);
+    expect(cells(editor)).toEqual([['需求', '人'], ['a|b', '<Static>']]);
+    expect(editor.getMarkdown()).toContain('<Static>');
+  });
+
+  it('retains the distinct spellings of copied placeholders and escaped text', () => {
+    const raw = 'List<T> 和 &lt;T&gt;';
+    const editor = makeEditor(raw);
+    const end = editor.state.doc.firstChild!.content.size + 1;
+    editor.commands.setTextSelection({ from: 1, to: end });
+    const clip = editor.view.serializeForClipboard(editor.state.selection.content());
+    editor.commands.setTextSelection(end);
+    expect(editor.view.pasteHTML(clip.dom.innerHTML)).toBe(true);
+    expect(editor.getMarkdown().trim()).toBe(raw + raw);
+  });
+});
+
 describe('TSV clipboard', () => {
   it('pastes a rectangular range as literal text, keeps empty cells and undoes only the paste', () => {
     const editor = makeEditor();

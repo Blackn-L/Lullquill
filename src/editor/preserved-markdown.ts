@@ -1,17 +1,88 @@
-import { Extension, Node, type Extensions, type MarkdownToken } from '@tiptap/core';
+import { decodeHtmlEntities, Extension, Node, type MarkdownToken } from '@tiptap/core';
 import { MarkdownManager } from '@tiptap/markdown';
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
-import { normalizeMarkdown, preservedBlockAt } from '../lib/markdown';
-import { isSafeEditorHref, normalizeImageSrc } from '../lib/url';
+import { HTML_BREAK_RE, normalizeMarkdown, preservedBlockAt } from '../lib/markdown';
+import { formatMarkdownDestination, isSafeEditorHref, normalizeImageSrc } from '../lib/url';
+import { AngleText, checkedIdentifiers, htmlBlockAt, inlineHtmlToken, matchingOpener } from './markdown-html';
+import { hasSurplusCells, MarkdownTable } from './markdown-table';
 import { createMathExtensions } from './math';
 import '../styles/preserved-markdown.css';
 
+function containsImage(token: MarkdownToken): boolean {
+  return token.type === 'image' || !!token.tokens?.some(containsImage);
+}
+
+function protectedSyntax(token: MarkdownToken): boolean {
+  switch (token.type) {
+    case 'preservedBlock':
+    case 'preservedInline':
+    case 'unresolvedReference':
+    case 'mathInline':
+    case 'mathBlock':
+    case 'html':
+    case 'def':
+      return true;
+    case 'link':
+      return !token.text?.trim() || containsImage(token);
+    case 'table':
+      return hasSurplusCells(token);
+    default:
+      return false;
+  }
+}
+
+// Escaping a literal underscore splits one text run into three tokens.
+// Decode only text leaves, keeping code, formulas and raw markup opaque.
+function textRuns(tokens: MarkdownToken[]): MarkdownToken[] {
+  const result: MarkdownToken[] = [];
+  for (const token of tokens) {
+    const last = result.at(-1);
+    if (token.type === 'br' || (token.type === 'html' && HTML_BREAK_RE.test(token.raw ?? ''))) {
+      // Marked includes the spaces before a hard break in the break itself.
+      if (last?.type === 'plain') {
+        last.raw = last.raw?.replace(/[ \t]+$/, '');
+        if (!last.raw) result.pop();
+      }
+      result.push({ type: 'br', raw: '  \n' });
+      continue;
+    }
+    if (token.tokens?.length || (token.type !== 'text' && token.type !== 'escape' && token.type !== AngleText.name)) {
+      result.push(token);
+      continue;
+    }
+    const value = token.text ?? token.raw ?? '';
+    const text = token.type === 'text' ? decodeHtmlEntities(value) : value;
+    if (last?.type === 'plain') last.raw = (last.raw ?? '') + text;
+    else result.push({ type: 'plain', raw: text });
+  }
+  return result;
+}
+
+// Marked sometimes appends a separator to the preceding block's raw
+// spelling and sometimes emits a separate space token.
+function contentBlocks<T extends MarkdownToken>(tokens: T[]): T[] {
+  const blocks = tokens.filter(token => token.type !== 'space');
+  for (const block of blocks) block.raw = block.raw?.replace(/\n{1,2}$/, '');
+  return blocks;
+}
+
+// A blank before a nested fence or quote makes Marked wrap every item's
+// inline tokens in a paragraph instead of a text block. Keep the actual
+// paragraph boundaries and compare blank lines between siblings separately.
+function itemBlocks(item: MarkdownToken): MarkdownToken[] {
+  return contentBlocks(item.tokens ?? []).map(block =>
+    block.type === 'text' && block.tokens ? { ...block, type: 'paragraph' } : block);
+}
+
 // Compare source tokens before conversion to editor nodes. Two lossy parses
 // can yield identical editor trees, e.g. when a linked image loses its link.
-function sameTokens(left?: MarkdownToken[], right?: MarkdownToken[]): boolean {
-  if (!left?.length || left.length !== right?.length) return false;
+function sameTokens(before?: MarkdownToken[], after?: MarkdownToken[]): boolean {
+  if (!before?.length || !after?.length) return false;
+  const left = textRuns(before);
+  const right = textRuns(after);
+  if (left.length !== right.length) return false;
   return left.every((token, index) => {
     const other = right[index];
     if (token.type !== other.type || !token.raw || !other.raw) return false;
@@ -19,56 +90,89 @@ function sameTokens(left?: MarkdownToken[], right?: MarkdownToken[]): boolean {
     switch (token.type) {
       case 'list':
         return token.ordered === other.ordered && token.start === other.start &&
-          token.loose === other.loose && sameTokens(token.items, other.items);
+          sameTokens(token.items, other.items);
       case 'list_item':
         return token.task === other.task && token.checked === other.checked &&
-          sameTokens(token.tokens, other.tokens);
-      case 'paragraph':
-        return sameTokens(token.tokens, other.tokens);
+          /\n[ \t]*\n$/.test(token.raw) === /\n[ \t]*\n$/.test(other.raw) &&
+          sameTokens(itemBlocks(token), itemBlocks(other));
       case 'heading':
-        return token.depth === other.depth && token.text === other.text;
+        return token.depth === other.depth && sameTokens(token.tokens, other.tokens);
+      case 'link':
+      case 'image':
+        return formatMarkdownDestination(token.href) === formatMarkdownDestination(other.href) &&
+          (token.title ?? null) === (other.title ?? null) &&
+          (token.type === 'image' ? token.text === other.text : sameTokens(token.tokens, other.tokens));
+      case 'code':
+      case 'codespan':
+        return token.text === other.text && (token.lang ?? '') === (other.lang ?? '');
+      case 'hr':
+        return true;
+      case 'blockquote':
+        return sameTokens(contentBlocks(token.tokens ?? []), contentBlocks(other.tokens ?? []));
+      case 'paragraph':
+      case 'text':
       case 'strong':
       case 'em':
-        return token.text === other.text;
+      case 'del':
+        return sameTokens(token.tokens, other.tokens);
       case 'table':
-        return tableContents(token.raw) === tableContents(other.raw);
+        return sameTable(token, other);
       default:
         return false;
     }
   });
 }
 
-// Keep the raw cell count (GFM drops surplus cells) and the alignment colons.
-// Escaped pipes may be part of a formula, code span or other literal content.
-function tableContents(raw: string): string {
-  if (raw.includes('\\|')) return raw;
-  return raw.split('\n').map((row, index) => {
-    const cells = row.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
-    if (index === 1) return cells.map(cell => cell.replace(/-+/g, '-')).join('|');
-    return cells.join('|');
-  }).join('\n');
+function sameTable(left: MarkdownToken, right: MarkdownToken): boolean {
+  if (left.header.length !== right.header.length || left.rows.length !== right.rows.length) return false;
+  if (hasSurplusCells(left) || hasSurplusCells(right)) return false;
+  function sameRow(row: MarkdownToken[], other: MarkdownToken[]) {
+    return row.every((cell, index) => cell.align === other[index].align &&
+      (cell.text === other[index].text || sameTokens(cell.tokens, other[index].tokens)));
+  }
+  return sameRow(left.header, right.header) &&
+    left.rows.every((row: MarkdownToken[], index: number) => sameRow(row, right.rows[index]));
 }
 
-function comparisonBlocks(markdown: MarkdownManager, text: string): MarkdownToken[] | undefined {
+function comparisonBlocks(markdown: MarkdownManager, text: string) {
   const tokens = markdown.instance.lexer(text);
   let offset = 0;
   for (const token of tokens) {
     if (!text.startsWith(token.raw, offset)) return;
     offset += token.raw.length;
-    // Marked can absorb the separator after a block into its raw text.
-    token.raw = token.raw.replace(/\n{1,2}$/, '');
   }
-  if (offset === text.length) return tokens.filter(token => token.type !== 'space');
+  if (offset !== text.length) return;
+  const blocks = contentBlocks(tokens);
+  const code: MarkdownToken[] = [];
+  const identifiers: string[] = [];
+  let protectedContent = false;
+  markdown.instance.walkTokens(blocks, token => {
+    protectedContent ||= protectedSyntax(token);
+    if (token.type === 'code' || token.type === 'codespan') code.push(token);
+    if (token.type === AngleText.name) identifiers.push(token.raw);
+  });
+  return { blocks, code, identifiers: identifiers.join(''), protectedContent };
 }
 
-function onlyFormattingChanged(source: string, output: string): boolean {
+function safeRoundTrip(source: string, output: string): boolean {
   // Use GFM with the literal syntax extensions, so a list-looking line inside
   // front matter, math, a comment or a footnote is compared byte for byte.
   try {
+    const { marked, extensions } = createPreservedMarkdown({ compare: true });
     const markdown = new MarkdownManager({
-      extensions: [...createPreservedMarkdownExtensions(), ...createMathExtensions()],
+      marked, extensions: [MarkdownTable, ...extensions, ...createMathExtensions()],
     });
-    return sameTokens(comparisonBlocks(markdown, source), comparisonBlocks(markdown, output));
+    const before = comparisonBlocks(markdown, source);
+    const after = comparisonBlocks(markdown, output);
+    if (!before || !after) return false;
+    // Check both sides: escaping text can introduce a formula. If a bare
+    // identifier disappeared, accept only an equivalent spelling of the text.
+    if (before.protectedContent || after.protectedContent || before.identifiers !== after.identifiers) {
+      return sameTokens(before.blocks, after.blocks);
+    }
+    // List indentation and loose spacing can change around a fence. Compare
+    // the code itself even when nothing else needs lossless preservation.
+    return (!before.code.length && !after.code.length) || sameTokens(before.code, after.code);
   } catch {
     return false;
   }
@@ -77,15 +181,18 @@ function onlyFormattingChanged(source: string, output: string): boolean {
 /** A failed round trip matters even if the parsed document happens to be empty. */
 export function preservedMarkdownFallback(raw: string, rich: string): string | null {
   if (raw === rich) return null;
-  const source = normalizeMarkdown(raw);
+  // Deeply nested fences may look like ordinary indented prose to the line
+  // normalizer. Let the lexer see all their original blank lines.
+  const hasFence = /`{3}|~{3}/.test(raw);
+  const source = hasFence ? raw.replace(/\r\n?/g, '\n') : normalizeMarkdown(raw);
   const output = normalizeMarkdown(rich);
   if (source === output) return null;
   if (!rich.trim() && raw.trim()) return '排版视图无法还原正文，已保留源码';
-  if (/^\uFEFF?---[ \t]*\r?\n[^\n]+:|\[\^|\]\[|\[!\[|^ {0,3}\[[^\n]+\]:|<!--|<\/?[a-z][\w:-]*(?:\s|\/?>)|\$[^\n$]+\$|\$\$/im.test(raw)) {
-    if (onlyFormattingChanged(source, output)) return null;
-    return '排版视图会改写部分 Markdown，已保留源码';
-  }
-  return null;
+  // Fast path only. The lexer decides whether a candidate is real syntax,
+  // ordinary prose, an escape, a link destination or an example inside code.
+  if (!hasFence && !/^\uFEFF?---[ \t]*\n|[<$|`]|\[\^|\]\[|\]:|\[\s*\]\(|!\[|\\[([]/.test(source) &&
+      !/\\[([]|\$/.test(output)) return null;
+  return safeRoundTrip(source, output) ? null : '排版视图会改写部分 Markdown，已保留源码';
 }
 
 const SOURCE_HINT = '切换到源码模式编辑';
@@ -235,12 +342,15 @@ export function preparePreservedMarkdownExport(article: HTMLElement): void {
   }
 }
 
+function joinsPrevious(previous?: MarkdownToken) {
+  return Boolean(previous && previous.type !== 'space' && !/\n[ \t]*\n$/.test(previous.raw ?? ''));
+}
+
 // Marked adds a single line break to the preceding token.raw. Keep a separate
 // copy in attrs, so that a later lexer step cannot change what gets saved.
-function blockToken(source: string, tokens: MarkdownToken[], attrs: { kind: string; raw: string; label?: string }): MarkdownToken {
+function blockToken(source: string, tokens: MarkdownToken[], attrs: { kind: string; raw: string; label?: string }) {
   const end = attrs.raw.length;
-  const previous = tokens.at(-1);
-  const joinBefore = Boolean(previous && previous.type !== 'space' && !/\n[ \t]*\n$/.test(previous.raw ?? ''));
+  const joinBefore = joinsPrevious(tokens.at(-1));
   const joinAfter = source[end] === '\n' && end + 1 < source.length && source[end + 1] !== '\n';
   return { type: 'preservedBlock', raw: attrs.raw, attrs: { ...attrs, joinBefore, joinAfter } };
 }
@@ -252,7 +362,7 @@ const PreservedSpacing = Extension.create({
   markdownTokenName: 'doc',
   parseMarkdown: (token, helpers) => helpers.createNode('doc', {}, helpers.parseChildren(token.tokens ?? [])),
   renderMarkdown(node, helpers) {
-    const children = node.content ?? [];
+    const children = node.content?.map(checkedIdentifiers) ?? [];
     const render = helpers.renderChild;
     if (!render || !children.some(child => child.type === 'preservedBlock')) {
       return helpers.renderChildren(children, '\n\n');
@@ -261,6 +371,8 @@ const PreservedSpacing = Extension.create({
       const text = render(child, index);
       if (!index) return text;
       const joined = child.attrs?.joinBefore || children[index - 1].attrs?.joinAfter;
+      // The table renderer already supplies a leading line break.
+      if (joined && text.startsWith('\n')) return text;
       return (joined ? '\n' : '\n\n') + text;
     }).join('');
   },
@@ -281,11 +393,43 @@ const atom = {
   renderText: ({ node }: { node: PMNode }) => String(node.attrs.raw),
 };
 
-export function createPreservedMarkdownExtensions(): Extensions {
+export function createPreservedMarkdown({ compare = false } = {}) {
   // Reuse the GFM grammar bundled with TipTap. This private lexer has no
   // extensions and never parses HTML into live DOM.
-  const { Lexer } = new MarkdownManager().instance;
-  const gfm = new Lexer({ gfm: true }).options.tokenizer!;
+  const marked = new MarkdownManager().instance;
+  const gfm = new marked.Lexer({ gfm: true }).options.tokenizer!;
+  // Give bare identifiers back to the paragraph/table parser. A second
+  // pass by the built-in HTML tokenizer would consume the entire block.
+  marked.use({
+    tokenizer: { html: () => undefined },
+    extensions: [{
+      name: 'preservedHtml',
+      level: 'block',
+      tokenizer(source, tokens) {
+        const html = htmlBlockAt(source);
+        if (!html) return;
+        const raw = html.raw.replace(/\n+$/, '');
+        if (/^ {0,3}<!--/.test(raw) && raw.includes('-->')) {
+          // A comment followed by prose belongs to a paragraph. Keep a
+          // multiline comment together, but queue inline parsing like Marked
+          // so continuations and later reference definitions are available.
+          if (!raw.includes('\n')) return;
+          return { type: 'paragraph', raw, text: raw, tokens: this.lexer.inline(raw) };
+        }
+        const index = matchingOpener(tokens, raw.trim(), 'block');
+        if (index !== undefined) {
+          const open = tokens[index].raw;
+          const joinBefore = joinsPrevious(tokens[index - 1]);
+          const joinAfter = tokens[index + 1]?.type !== 'space';
+          tokens[index] = {
+            type: 'preservedBlock', raw: open,
+            attrs: { kind: 'html', raw: open.replace(/\n+$/, ''), joinBefore, joinAfter },
+          };
+        }
+        return blockToken(source, tokens, { kind: 'html', raw });
+      },
+    }],
+  });
   let links: Parameters<typeof gfm.reflink>[1] = Object.create(null);
   const block = Node.create({
     ...atom,
@@ -310,7 +454,7 @@ export function createPreservedMarkdownExtensions(): Extensions {
         const boundary = /\n(?: {0,3}\[[^\n\]]+\]:|[ \t]*(?=\n|$))/.exec(source);
         return boundary?.[0].includes('[') ? boundary.index + 1 : -1;
       },
-      tokenize(source, tokens, lexer) {
+      tokenize(source, tokens) {
         // Only the outer TokensList has links. Quoted/list fragments must not
         // register front matter or reset references in the enclosing parse.
         const documentStart = !tokens.length && 'links' in tokens;
@@ -323,14 +467,6 @@ export function createPreservedMarkdownExtensions(): Extensions {
           links[def.tag] ??= { href: def.href, title: def.title };
           return blockToken(source, tokens, { kind: 'definition', raw: def.raw.replace(/\n+$/, ''), label: def.tag });
         }
-        if (!/^ {0,3}</.test(source)) return;
-        const html = gfm.html(source);
-        if (!html) return;
-        const raw = html.raw.replace(/\n+$/, '');
-        if (/^ {0,3}<!--/.test(raw) && raw.includes('-->')) {
-          return { type: 'paragraph', raw, tokens: lexer.inlineTokens(raw) };
-        }
-        return blockToken(source, tokens, { kind: 'html', raw });
       },
     },
   });
@@ -345,17 +481,20 @@ export function createPreservedMarkdownExtensions(): Extensions {
       name: 'preservedInline',
       level: 'inline',
       start: () => -1,
-      tokenize(source) {
+      tokenize(source, tokens) {
         const type = 'preservedInline';
-        if (source[0] === '<') {
-          const raw = gfm.rules.inline.tag.exec(source)?.[0];
-          if (!raw || /^<br\s*\/?>$/i.test(raw)) return;
-          return { type, raw, attrs: { kind: raw.startsWith('<!--') ? 'comment' : 'html', raw } };
-        }
+        if (source[0] === '<') return inlineHtmlToken(source, tokens);
         if (!/^!?\[/.test(source)) return;
         const ref = /^\[\^([^\s[\]]+)\](?!\()/.exec(source);
         if (ref) return { type, raw: ref[0], attrs: { kind: 'footnote-ref', raw: ref[0], label: ref[1] } };
         const link = gfm.reflink(source, links);
+        // Marked falls back to text for missing definitions. During comparison
+        // retain the full reference so escaping its brackets counts as a loss.
+        if (compare && link?.type === 'text') {
+          const rule = gfm.rules.inline;
+          const raw = rule.reflink.exec(source)?.[0] ?? rule.nolink.exec(source)?.[0];
+          if (raw?.includes('][') && source[raw.length] !== '(') return { type: 'unresolvedReference', raw };
+        }
         if (!link || link.type === 'text' || source[link.raw.length] === '(') return;
         const { raw, href, title, text } = link;
         const kind = link.type === 'image' ? 'reference-image' : 'reference';
@@ -363,5 +502,5 @@ export function createPreservedMarkdownExtensions(): Extensions {
       },
     },
   });
-  return [block, inline, PreservedSpacing];
+  return { marked, extensions: [block, inline, AngleText, PreservedSpacing] };
 }

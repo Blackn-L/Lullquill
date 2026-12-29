@@ -1,3 +1,4 @@
+import { isBareIdentifier, preservedBlockAt } from './markdown';
 import { PLATFORM, type DesktopPlatform } from './platform';
 import { defaultSaveFileName } from './url';
 
@@ -155,16 +156,39 @@ function decodeBasicEntities(value: string): string {
   });
 }
 
+// Match each closing tag to one opener. An earlier literal with the same
+// spelling, or an example inside a code span, still contributes to the name.
+function stripHeadingTags(text: string): string {
+  const parts = text.split(/(`[^`]*`|<\/?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>)/i);
+  const open = new Map<string, number[]>();
+  for (let index = 1; index < parts.length; index += 2) {
+    const tag = parts[index];
+    const match = /^<(\/?)([a-z][\w-]*)(?=[\s/>])/i.exec(tag);
+    if (!match) continue;
+    const name = match[2].toLowerCase();
+    if (match[1]) {
+      const start = open.get(name)?.pop();
+      if (start !== undefined) parts[start] = '';
+    } else if (!tag.endsWith('/>')) {
+      const stack = open.get(name) ?? [];
+      stack.push(index);
+      open.set(name, stack);
+      if (isBareIdentifier(tag)) continue;
+    }
+    parts[index] = '';
+  }
+  return parts.join('');
+}
+
 /** Reduce inline Markdown heading text to a readable filename stem. */
 function cleanHeadingForFileStem(raw: string, platform: DesktopPlatform): string | null {
-  let text = raw
+  const heading = raw
     .replace(/<!--.*?-->/g, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/<((?:https?:\/\/|mailto:)[^>\s]+)>/gi, '$1')
-    .replace(/<\/?[A-Za-z][^>]*>/g, '')
+    .replace(/<((?:https?:\/\/|mailto:)[^>\s]+)>/gi, '$1');
+  let text = stripHeadingTags(heading)
     .replace(/__([^_]+?)__/g, '$1')
     .replace(/\*\*/g, '')
     .replace(/~~/g, '')
@@ -189,27 +213,13 @@ function cleanHeadingForFileStem(raw: string, platform: DesktopPlatform): string
 
 /** First level-1 heading outside YAML front matter, fenced code and HTML comments. */
 function firstMarkdownH1(markdown: string): string | null {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
-  let start = 0;
-  if (/^\uFEFF?---[ \t]*$/.test(lines[0] ?? '')) {
-    let close = -1;
-    for (let i = 1; i < lines.length; i++) {
-      if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i]!)) {
-        close = i;
-        break;
-      }
-    }
-    if (close > 0) {
-      const first = lines.slice(1, close).find(line => line.trim() && !line.trimStart().startsWith('#'));
-      if (first && /^(?:[^\s#][^\n]*?:(?:[ \t]|$)|- |%YAML |\{.*\}$|\[.*\]$)/.test(first.trim())) {
-        start = close + 1;
-      }
-    }
-  }
+  const source = markdown.replace(/\r\n?/g, '\n');
+  const block = preservedBlockAt(source, true);
+  const lines = (block?.kind === 'yaml' ? source.slice(block.raw.length) : source).split('\n');
 
   let fence: { char: '`' | '~'; length: number } | null = null;
   let inComment = false;
-  for (let i = start; i < lines.length; i++) {
+  for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (fence) {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);

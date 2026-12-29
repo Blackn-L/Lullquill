@@ -120,6 +120,13 @@ describe('Chinese typography rules', () => {
 });
 
 describe('raw Markdown', () => {
+  it('formats lines after a bare identifier and skips genuine HTML blocks', () => {
+    const raw = '<Static>\n标题A\n\n<Panel>\n保留B\n</Panel>';
+    const { source, plan } = sourceEditor(raw);
+    expect(plan().apply()).toBe(true);
+    expect(source.value).toBe(raw.replace('标题A', '标题 A'));
+  });
+
   it('leaves protected blocks, code, math, references and destinations byte-for-byte intact', () => {
     const body = '使用**Rust**开发,大小**100**MB。见[API说明](<图/路径 A2.md> "标题1,3kg")和尾B。';
     const literals = [

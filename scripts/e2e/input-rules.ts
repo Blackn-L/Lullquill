@@ -256,6 +256,13 @@ await section('paste-markdown', async () => {
   await page.locator('.tiptap').click();
   await pasteText('今天天气很好，适合写一点东西。');
   eq((await page.locator('.tiptap').textContent())?.trim(), '今天天气很好，适合写一点东西。', 'plain prose pastes normally');
+
+  await clearDoc();
+  await page.locator('.tiptap').click();
+  const uneven = '| 需求|人|\n|---|---|\n|A|B|<Static>|';
+  await pasteText(uneven);
+  eq((await page.locator('.tiptap > p').allTextContents()).join('\n'), uneven,
+    'a paste that would drop the last cell retains all three fields as text');
 });
 
 await section('task-marker-in-existing-task', async () => {

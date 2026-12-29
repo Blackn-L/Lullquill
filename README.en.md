@@ -19,7 +19,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.8** adds PDF preview, opens files in tabs in the existing desktop window, and fixes truncated printouts on Windows. See the [changelog](CHANGELOG.md).
+> **v0.1.9** lets you edit text such as `<Static>` and `List<T>` directly, reduces unnecessary switches to source mode, and fixes lost code blocks and content after tables. [Changelog](CHANGELOG.md)
 
 ## Why Lullquill
 
@@ -30,6 +30,12 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 - **Extension seams built in.** Themes follow one complete contract, generic controls come from shadcn/ui, native work is isolated behind a typed bridge, and the desktop chrome is independent from the document controller.
 
 ## Features
+
+### Editing and saving fixes in v0.1.9
+
+- **Text in angle brackets.** Edit names such as `<Data>` and `<字段名>` directly. The brackets survive a save, and a table can start on the very next line.
+- **Source protection.** Code samples, prices, and URLs after thematic breaks trigger fewer warnings. If conversion would drop a table cell or a link around an image, Lullquill opens the source or pastes the original text.
+- **Reopening documents.** Saved documents retain indented code fences, backticks inside code samples, line breaks inside headings, and headings or lists immediately after a table.
 
 ### New in v0.1.8
 

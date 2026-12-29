@@ -12,11 +12,12 @@ interface MarkdownRenderHelpers {
 }
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight';
+import { HardBreak } from '@tiptap/extension-hard-break';
 import { Image } from '@tiptap/extension-image';
 import { Link } from '@tiptap/extension-link';
 import { Paragraph } from '@tiptap/extension-paragraph';
 import { Placeholder } from '@tiptap/extension-placeholder';
-import { Table, TableKit } from '@tiptap/extension-table';
+import { TableKit } from '@tiptap/extension-table';
 import { ORDERED_LIST_MARKER_PATTERN, TaskItem, TaskList } from '@tiptap/extension-list';
 import { Markdown } from '@tiptap/markdown';
 import { TextSelection } from '@tiptap/pm/state';
@@ -30,9 +31,10 @@ import {
   isSafeEditorHref,
 } from '../lib/url';
 import { CodeWrapping } from './code-block-actions';
+import { MarkdownTable } from './markdown-table';
 import { createMathExtensions } from './math';
 import { LullquillOrderedListMarkdown, resolveNestedTaskTail } from './ordered-list-markdown';
-import { createPreservedMarkdownExtensions } from './preserved-markdown';
+import { createPreservedMarkdown } from './preserved-markdown';
 import { SearchHighlight } from './search';
 import { convertListItemToTask } from './task-marker';
 import { createTocExtensions } from './toc';
@@ -89,6 +91,16 @@ const MarkdownLink = Link.extend({
 // pasted into a paragraph must stay text when the saved file is reopened.
 const orderedPrefix = new RegExp('^( {0,3}(?:' + ORDERED_LIST_MARKER_PATTERN + '))([.)])(?=[ \\t]|$)');
 const MarkdownParagraph = Paragraph.extend({
+  parseMarkdown(token, helpers) {
+    // TipTap builds ordered-list paragraphs during block tokenization,
+    // before definitions later in the file are known. Marked paragraphs
+    // have a text field and already use its deferred inline queue.
+    if (token.text === undefined && token.raw?.includes('[') && helpers.tokenizeInline) {
+      token = { ...token, tokens: helpers.tokenizeInline(token.raw) };
+    }
+    return this.parent!(token, helpers);
+  },
+
   renderMarkdown(node, helpers, context) {
     let text = this.parent!(node, helpers, context);
     // Only escape automatic links and math in plain text. Real links, code
@@ -104,12 +116,39 @@ const MarkdownParagraph = Paragraph.extend({
     // A leading \[ is a TeX display delimiter. A tab or four spaces start
     // indented code. Encode the first ambiguous character as literal text.
     return text
-      .replace(/^( {0,3})\\\[/, '$1&#91;')
+      .replace(/^( {0,3})\\\[/gm, '$1&#91;')
       .replace(/^( {0,3})\t/, '$1&#9;')
       .replace(/^ {4}/, '&#32;   ')
       .replace(/^( {0,3})(#{1,6}|[+-])(?=[ \t]|$)/, '$1\\$2')
       .replace(/^( {0,3})(-{3,})(?=[ \t]*$)/, '$1\\$2')
       .replace(orderedPrefix, '$1\\$2');
+  },
+});
+
+const MarkdownHardBreak = HardBreak.extend({
+  renderMarkdown(node, helpers, context) {
+    // A physical newline would end the ATX heading.
+    return context.parentType === 'heading' ? '<br>' : this.parent!(node, helpers, context);
+  },
+});
+
+const MarkdownCodeBlock = CodeBlockLowlight.extend({
+  parseMarkdown(token, helpers) {
+    // Marked has already identified the fence and dedented the body. TipTap
+    // tests the opening marker at offset zero, even inside a list or quote.
+    return this.parent!({ ...token, raw: token.raw?.trimStart() }, helpers);
+  },
+
+  renderMarkdown(node, helpers) {
+    const body = helpers.renderChildren(node.content ?? []);
+    const language = node.attrs?.language ?? '';
+    const marker = language.includes('`') ? '~' : '`';
+    let width = 3;
+    for (const match of body.matchAll(/^ {0,3}(`{3,}|~{3,})[ \t]*$/gm)) {
+      if (match[1][0] === marker) width = Math.max(width, match[1].length + 1);
+    }
+    const fence = marker.repeat(width);
+    return fence + language + '\n' + body + '\n' + fence;
   },
 });
 
@@ -147,32 +186,15 @@ const MarkdownTaskList = TaskList.extend({
   },
 });
 
-// TipTap only needs two lines for its start probe. The delimiter must contain
-// a pipe, but a single-column table can have a header without one.
-const TABLE_HEAD_RE = /^[^\n]*\n[ \t:-]*\|[ \t|:-]*(?=\n|$)/;
-const tableTokenizer = Table.config.markdownTokenizer!;
-const MarkdownTable = Table.extend({
-  markdownTokenizer: {
-    ...tableTokenizer,
-    start(src) {
-      const head = TABLE_HEAD_RE.exec(src);
-      return head && typeof tableTokenizer.start === 'function' ? tableTokenizer.start(head[0]) : -1;
-    },
-    tokenize(src, tokens, lexer) {
-      if (!TABLE_HEAD_RE.test(src)) return undefined;
-      // Match TipTap's candidate boundary so restoring raw after escaping code
-      // pipes only splits the candidate, even when more blocks follow.
-      const end = src.indexOf('\n\n');
-      return tableTokenizer.tokenize(end < 0 ? src : src.slice(0, end), tokens, lexer);
-    },
-  },
-});
-
 // Task items ship an input rule that assumes an enclosing list already exists.
 // Lullquill replaces it with the list-aware rule below so `[ ] `, `- [ ] ` and
 // `1. [x] ` all work at the beginning of a line.
 const TaskItemWithoutBuiltInRule = TaskItem.extend({
   parseMarkdown(token, helpers) {
+    // Task items tokenize their main text as early as ordered-list items.
+    if (token.text?.includes('[') && helpers.tokenizeInline) {
+      token = { ...token, tokens: helpers.tokenizeInline(token.text) };
+    }
     return this.parent!(resolveNestedTaskTail(token), helpers);
   },
 
@@ -362,15 +384,18 @@ export interface EditorExtensionOptions {
 
 export function createEditorExtensions(options: EditorExtensionOptions = {}): Extensions {
   setAssetBaseDir(options.baseDir ?? null);
+  const preserved = createPreservedMarkdown();
   return [
     StarterKit.configure({
       paragraph: false,
       codeBlock: false,
+      hardBreak: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: false,
     }),
     MarkdownParagraph,
+    MarkdownHardBreak,
     MarkdownLink.configure({
       openOnClick: false,
       enableClickSelection: false,
@@ -383,7 +408,7 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       },
       isAllowedUri: (url, ctx) => isSafeEditorHref(url) || ctx.defaultValidate(url),
     }),
-    CodeBlockLowlight.configure({
+    MarkdownCodeBlock.configure({
       lowlight,
       defaultLanguage: null,
       enableTabIndentation: true,
@@ -411,10 +436,11 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
     Placeholder.configure({
       placeholder: '开始写作，或直接粘贴 Markdown…',
     }),
-    ...createPreservedMarkdownExtensions(),
+    ...preserved.extensions,
     ...createTocExtensions(),
     ...createMathExtensions(),
     Markdown.configure({
+      marked: preserved.marked,
       indentation: { style: 'space', size: 2 },
     }),
     LullquillOrderedListMarkdown,
