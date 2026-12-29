@@ -1,11 +1,18 @@
 import path from 'node:path';
-import { check, createNativeDesktop, eq, isMac, isWindows, mockRoot, nativeDeferred, required, section, url } from './harness.ts';
+import { check, createNativeDesktop, eq, isMac, isWindows, mockRoot, nativeDeferred, type NativeDesktop, required, section, url } from './harness.ts';
 import { contrastOn, opaqueBackdrop, parseCssColor } from './colors.ts';
 
 const scopeHint = '仅显示本层文档';
 const locationLabel = isWindows
   ? '在文件资源管理器中打开当前目录'
   : isMac ? '在访达中打开当前目录' : '打开当前目录';
+
+// The update timer and active-file monitor can fire while a menu closes.
+// Keep checks of other paths and all file reads, writes and menu commands.
+function folderActionCalls(mock: NativeDesktop, activePath: string) {
+  return mock.calls.filter(call => call.cmd !== 'check_for_updates' &&
+    !(call.cmd === 'file_stamp' && call.args.path === activePath));
+}
 
 // Same-folder Markdown quick picker: the chip at the trailing end of the tab
 // strip opens a read-only sibling listing; selecting opens or focuses tabs.
@@ -1004,7 +1011,7 @@ await section('folder-menu-file-actions', async () => {
     const copied = await p.evaluate(() => (window as unknown as { __copiedPaths?: string[] }).__copiedPaths ?? []);
     eq(copied.join('|'), B, 'copy file path writes the sibling absolute path to the clipboard');
     eq((await mock.toastTexts()).some(text => text.includes('已复制文件路径')), true, 'successful copy shows the 已复制文件路径 toast');
-    eq(mock.calls.length, 0, 'copying a path needs no native command and reads no file');
+    eq(folderActionCalls(mock, A).length, 0, 'copying a path needs no native command and reads no file');
     let focus = await activeProbe();
     eq(focus.id, 'folder-menu-trigger', 'copy path keeps the original trigger focus restoration');
     let ws = await mock.workspace();
@@ -1040,7 +1047,7 @@ await section('folder-menu-file-actions', async () => {
     focus = await activeProbe();
     check(focus.id !== 'folder-menu-trigger' && !focus.inMenu, 'successful row open-location does not pull focus back to the trigger or menu', JSON.stringify(focus));
     eq(focus.tag, 'BODY', 'successful row open-location leaves webview focus off the trigger so the file manager can stay foreground');
-    eq(JSON.stringify(mock.calls), JSON.stringify([{ cmd: 'open_document_location', args: { documentPath: B } }]), 'row open-location sends only the expected camelCase native request');
+    eq(JSON.stringify(folderActionCalls(mock, A)), JSON.stringify([{ cmd: 'open_document_location', args: { documentPath: B } }]), 'row open-location sends only the expected camelCase native request');
     eq((await mock.state()).title, 'alpha.md', 'opening a file location does not switch documents');
 
     // Header button: native command targets the directory, menu closes, focus is not stolen back.
@@ -1476,7 +1483,7 @@ await section('folder-menu-keyboard-actions', async () => {
     await mock.sleep(240);
     eq((await copiedPaths()).join('|'), A, 'Enter on the focused copy action copies the targeted row path');
     eq(openCalls().length + renameCalls().length, 0, 'keyboard copy invokes neither open-location nor rename native commands');
-    eq(mock.calls.length, 0, 'keyboard copy from the submenu needs no native command');
+    eq(folderActionCalls(mock, A).length, 0, 'keyboard copy from the submenu needs no native command');
     eq((await activeProbe()).id, 'folder-menu-trigger', 'copy selected by keyboard returns focus to the trigger');
     eq((await mock.state()).title, 'alpha.md', 'copy from keyboard leaves the active document unchanged');
 
