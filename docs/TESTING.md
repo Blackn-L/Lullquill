@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- |
 | 静态检查与生产构建 | `tsc --noEmit` + `tsc -p tsconfig.tools.json`（TypeScript 7.1.2）、Vite 8.4.5 | 应用严格类型与工具脚本独立类型检查、React/Tailwind/Rust 桥类型、theme-init 编译、可打包性 | Node ≥22.18 | 是 |
 | 前端单元测试 | Vitest、happy-dom，`tests/*.test.ts` | 编辑器往返与输入、工作区与恢复、查找替换、图片、主题、无障碍、包体预算和打包契约 | Node.js，版本见第 2 节 | 是（四平台） |
-| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **307 项**（当前目录文件操作 `document_actions` 42 项；只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
+| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **308 项**（当前目录文件操作 `document_actions` 42 项；只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
 | 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.18 | `Documentation` 工作流 |
 | 浏览器端到端 E2E | `scripts/e2e-check.ts` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
@@ -61,7 +61,7 @@ Rust 测试使用临时目录并在 `Drop` 时清理。`LULLQUILL_URL` 和 `EDGE
 
 ### `tests/source-positions.test.ts`
 
-真实 TipTap 文档与 Markdown 源文本的双向位置映射：重复文本、围栏代码块空行、表格重复单元格、内嵌/链接图片、链接目标与嵌套标题重复词、转义标点与 HTML 实体、`[!NOTE]` 编码提示块后的后续段落、代码内实体/转义保持字面量，以及原始 YAML/注释/脚注/公式等受保护原子的边界与往返。
+真实 TipTap 文档与 Markdown 源文本的双向位置映射覆盖重复文本、围栏代码块空行、表格重复单元格、内嵌/链接图片、链接目标与嵌套标题重复词、有序列表中的行尾标记、紧邻加粗标记的转义标点与 HTML 实体、`[!NOTE]` 编码提示块后的后续段落、代码内实体/转义保持字面量，以及原始 YAML/注释/脚注/公式等受保护原子的边界与往返。
 
 ### `tests/text.test.ts`
 
@@ -96,8 +96,8 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `tests/find-replace.test.ts`：字面量转义（含 `$&`/`$1`/`$$`、Unicode、emoji、重叠与全词边界）、富文本跨 marks/不跨 block、源码偏移、真实 TipTap decorations 不修改文档、替换单个/全部及撤销、查找栏选项、输入法/快捷键隔离、源码镜像/选区、切标签与恢复恢复后的状态。
 - `tests/images.test.ts`：MIME/扩展与 base64、文件名清理/保留 Unicode/Windows 保留名、相对路径规范化与引用提取/重写（内联、引用式、HTML、代码忽略）、引用/未引用/缺失分类、真实 TipTap 改名、控制器粘贴/拖放/原生路径/≤20 MiB/身份守卫/fake gateway、资源管理 UI 列表/重命名/仅未引用清理/错误恢复。
 - `tests/folder.test.ts`：`buildFolderView` 的活动/已打开/未保存（含 forceDirty）状态与标题优先级、`activeTabId` 精确匹配、未命名空路径不匹配、保持后端顺序与 openCount 去重、Windows 忽略大小写/双分隔符与 POSIX 精确路径语义、`folderLabel` 防御、`folderNameFromPath` 根目录/相对名/反斜杠字面量。
-- `tests/file-name.test.ts`：Markdown 文件名校验矩阵（扩展名、大小写、隐藏名、空白、末尾点、路径分隔符、C0/C1 控制字符、Windows 保留字符与设备名、UTF-16 255 长度边界）、`replaceFileNameInPath` 的 Windows/POSIX/根目录/中文空格路径语义，以及 `suggestedMarkdownFileName` 的首个 H1 提取（跳过 YAML、围栏代码与 HTML 注释）、Setext H1、Markdown/实体清理、非法字符替换、Windows 保留设备名回退与 255 UTF-16 截断。
-- `tests/file-rename.test.ts`：`WorkspaceController.renameFile` 更新标签、最近文件（保留阅读位置）与关闭记录；`openRenameDialog` 预填/选区/内联校验/busy/错误与取消；真实 `LullquillApp` 的脏/干净恢复快照、等待保存、同名占用、打开位置与剪贴板 fallback。
+- `tests/file-name.test.ts` 覆盖 Markdown 文件名校验（扩展名、大小写、隐藏名、空白、末尾点、路径分隔符、C0/C1 控制字符、Windows 保留字符与设备名）、`replaceFileNameInPath` 的 Windows/POSIX/根目录/中文空格路径语义，以及 `suggestedMarkdownFileName` 的首个 H1 提取（跳过 YAML、围栏代码与 HTML 注释）、Setext H1、Markdown/实体清理、非法字符替换与 Windows 保留设备名回退。中文和表情符号的校验与截断按 Windows 的 255 个 UTF-16 单元或 macOS、Linux 的 255 个 UTF-8 字节测试。
+- `tests/file-rename.test.ts` 覆盖 `WorkspaceController.renameFile` 更新标签、最近文件（保留阅读位置）与关闭记录，`openRenameDialog` 预填/选区/内联校验/busy/错误与取消，真实 `LullquillApp` 的脏/干净恢复快照、等待保存、同名占用、打开位置与剪贴板 fallback，以及重命名与慢读取、另存为、关闭窗口的并发场景。
 - `tests/about-github.test.ts`：关于页 GitHub 仓库链接常量与 `package.json` homepage 一致、安全 `rel`/可访问名称/Star 文案、仅桌面经 `openExternal` 且无 `window.open`/新窗口回退、≥40px 语义令牌目标与 `focus-visible` 轮廓。
 - `tests/theme.test.ts`、`tests/accessibility.test.ts`、`tests/bundle-budget.test.ts`、`tests/bridge-contract.test.ts` 的 v0.1.3 扩展：三主题 `--lq-shadow-tab` 令牌值；静止活动标签只带外阴影无 accent 内阴影、焦点为画布隔层 + 实色焦点环、视口 3px 出血与 38px 栏高；`folder-menu.tsx` 保持在懒加载模块清单；`list_folder_markdown_files` 参数/结果与拒绝错误透传。
 - `tests/accessibility.test.ts` 的宽屏契约：编辑列 `max-width: clamp(860px, 48vw, 1120px)` 保留 860px 下限并在 2K 视口扩展至 1120px。
@@ -111,7 +111,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `card_export.rs` 测试格式校验、保留文件名、重复导出和失败清理。桌面验收时在同一目录连续导出两批，确认生成不同文件夹、页码顺序正确，再取消单页保存并核对源文稿。
 
 - `tests/export-render.test.ts` 覆盖双模式内容提取、选区、代码高亮、表格、任务列表、图片及链接过滤、HTML 转义和剪贴板双格式。
-- `tests/pdf-dialog.test.ts` 覆盖纸张、方向、边距、主题、内容开关、取消和平台提示。
+- `tests/pdf-dialog.test.ts` 覆盖纸张、方向、边距、主题、内容开关、平台提示、预览翻页、旧预览失效、失败重试和取消清理。
 - `tests/focus-mode.test.ts` 覆盖专注布局切换、退出按钮、选区、滚动及标签切换。
 - `tests/folder.test.ts` 和 `tests/images.test.ts` 还覆盖文件名筛选、路径去重、混合拖放和交互阻断。
 
@@ -133,7 +133,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 
 ## 5. Rust 单元测试
 
-`printing.rs` 测试覆盖非法纸张、目标文件冲突和不完整 PDF 的写入保护。`assets.rs` 验证相对图片、目录越界、链接和格式伪装。下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
+`printing.rs` 测试覆盖非法纸张、目标文件冲突、预览替换与一次性保存，以及不完整 PDF 的写入保护。`assets.rs` 验证相对图片、目录越界、链接和格式伪装。下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
 
 | 模块 | 数量 | 覆盖点 |
 | --- | --- | --- |
@@ -179,14 +179,14 @@ node scripts/e2e-check.ts document-output
 | `browser.ts`、`harness.ts` | 浏览器配置、页面辅助函数、平台快捷键、场景过滤、断言和报告 |
 | `native-desktop.ts` | 模拟 Tauri 命令、文件系统、时间戳、恢复队列和窗口事件。通过挂起指定命令控制异步返回顺序 |
 | `session-races.ts` | 启动与延后恢复、路径占用、正文与指纹一致性、重载期间编辑、覆盖与重建时的二次变更、连续保存与另存为、退出期间输入、源码草稿和选区、同目录慢读时的查找框焦点 |
-| `desktop-startup.ts`、`desktop-save.ts`、`desktop-tabs.ts` | 启动合并、空会话、另存为冲突、覆盖与重建、取消模态、标签切换和溢出；新文档保存默认取首个 H1 文件名、无可用 H1 回退“未命名.md”、已有文档另存保留当前文件名 |
+| `desktop-startup.ts`、`desktop-save.ts`、`desktop-tabs.ts` | 启动合并、空会话、多文件启动、二次启动转交路径、草稿复用、弹窗与取消关闭期间的打开请求、另存为冲突、覆盖与重建、取消模态、标签切换和溢出。新文档保存默认取首个 H1 文件名、无可用 H1 回退“未命名.md”、已有文档另存保留当前文件名 |
 | `desktop-close*.ts` | 后台脏标签、保存失败、取消与原生拒绝关闭，核对磁盘、快照、活动标签、源码选区和滚动位置 |
 | `desktop-editor.ts`、`welcome-recovery.ts`、`tab-mouse.ts` | 尾随段落基线、任务转换、冷启动与欢迎占位、内嵌图片预览、中键和滚轮 |
 | `folder-*.ts`、`workspace.ts` | 当前目录文案/计数/单文件提示、文件名搜索、组合输入、键盘与子菜单焦点、过期读取、打开文件位置、复制文件路径、重命名对话框与重名错误、右键/`F2`、最近文件、自动恢复和连续输入的最大保存间隔 |
 | `layout.ts`、`mode-switch.ts` | 1180/1920/2560 编辑列宽度与大纲居中、无横向溢出；排版与源码切换保留光标、选区和当前可见段落，包括开头含 `[!NOTE]` 实体转义提示块的文档 |
 | `focus-mode.ts` | 两种模式下的切换、选区和滚动、大纲偏好、查找栏的 Esc 优先级与窄屏退出 |
 | `document-drop.ts` | 模拟原生多文件和混合拖放，检查标签复用、未保存草稿与慢读期间的输入 |
-| `document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 选项与取消、打印媒体、浏览器 PDF 生成和草稿保护 |
+| `document-output.ts`、`long-document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 预览与实际页数、翻页、缩放、设置更新、取消清理、模拟 WebView2 在 `window.print()` 返回前触发 `afterprint`、校验 Edge A4 纵向和 A5 横向的图片、跨页表头及文末标记、草稿保护 |
 | `find-*.ts`、`image-manager.ts` | 富文本和源码查找替换、撤销、换行定位、命中对比度、图片管理 |
 | 布局、菜单、快捷键、输入规则、主题与无障碍模块 | 编辑、粘贴、菜单和对话框、窄屏重排、颜色对比、键盘焦点、滚动及大纲动画 |
 
@@ -215,14 +215,16 @@ node scripts/e2e-check.ts document-output
 - 2026-12-25 的 v0.1.4 候选版在 Windows 上完成构建，Vitest 505 项和 Edge 53 组共 2,548 项通过，浏览器控制台无错误。
 - 2026-12-26 的 v0.1.4 本地未签名安装包完成静默安装旧版、运行中从 0.1.3 升级、同版本重装和卸载。检查过快捷方式、Markdown 打开方式、默认应用保留、首次启动、Microsoft Pinyin 输入和用户数据恢复。
 - 当时的 release 安装包 SHA-256 为 `87B582AFE5EEE65E032F6FA2B0CBE1D0883C95E89EA1408DE582747868B363F7`。正式下载文件以对应版本的 `SHA256SUMS.txt` 为准。
+- 2026-12-29 的 v0.1.8 候选提交 `553bc21` 在 Windows 上通过 `npm run tauri -- build --no-bundle` 构建，使用 WebView2 `159.0.4402.78` 和 Microsoft Print to PDF 复验。含中文、图片、代码块及 20 行表格的文稿从 `Ctrl+P` 预览和系统对话框打印均为 4 页，逐页渲染一致。跨页表头、表格末行和文末标记完整，页面未混入应用控件。两条路径取消后均能再次打印，随后导出 PDF 也为 4 页，原文 SHA-256 一致。本次覆盖虚拟打印机，物理打印机和其他 WebView2 版本待验。
 - 尚待实机复核的场景包括交互安装向导、Restart Manager 关闭确认、缺失或损坏的卸载程序、其他输入法和物理 macOS / Linux 设备。
 
 #### 导出与写作功能实机复核
 
-1. 冷启动后首次导出含中文、图片、代码和跨页表格的文档，再连续导出。用 PDF 阅读器核对纸张方向、四边留白、正文选择与复制、表格首尾和页码。Mac 同时检查系统页眉开关。
+1. 冷启动后预览含中文、图片、代码和跨页表格的文档，翻页、缩放，连续切换纸张方向与边距。确认预览更新后再保存，核对 PDF 阅读器中的页数、四边留白、正文选择与复制、表格首尾和页码。Mac 同时检查系统页眉开关。
 2. 验证取消选择文件、打印面板取消、覆盖确认和只读目标。核对原文、已有导出文件及未保存状态。Windows 和 Linux 需分别检查 WebView2、WebKitGTK 实际生成的 PDF。
 3. 断网打开导出的 HTML，确认相对路径图片可见，远程图片显示替代文字。向富文本和纯文本应用分别粘贴选区与全文。
 4. 从文件管理器拖入多篇文档和图片。用系统中文输入法搜索文件名，确认选词时不会打开文件。切换专注布局并检查窗口控件与退出焦点。
+5. 在 Windows 上执行 `npm run tauri -- build --no-bundle`，用新构建的 exe 打开含中文、图片、代码块和跨页表格的长文。先用“文件 → 打印…”进入预览，再独立用 `Ctrl+P` 打开预览。两个入口都要核对页数。分别从 WebView2 预览和“使用系统对话框打印…”选择 Microsoft Print to PDF。核对图片、代码块结尾、重复表头、表格末行和文末标记，确认页面没有应用控件、日期、窗口标题或 `tauri.localhost`。依次取消两种对话框并立即重试打印和 PDF 导出。
 
 #### 候选版本检查
 
@@ -230,6 +232,7 @@ macOS / Linux 包由 `.github/workflows/release.yml` 在对应 runner 原生构�
 
 1. 干净目录解压便携 zip：官方 MSVC 包根目录直接含 `Lullquill.exe`、`使用说明.txt`、`示例文档.md`（静态链接 WebView2 加载器）；GNU 本地构建的旧式包还会含 `WebView2Loader.dll`，必须与 exe 同目录。确认无旧文案/个人路径，exe 可启动渲染欢迎页。
 2. 启动参数打开 UTF-8 示例文件；切换 GitHub 深色/暖纸并重启确认偏好保留；在大纲中点击定位；源码模式往返；插入相对路径图片并确认显示；编辑后 `Ctrl+S` 写盘，关闭重开内容保留且无残留临时文件。
+   - 用两个文件路径启动，编辑第一篇后最小化窗口。从另一目录再次启动并传入相对路径，核对原窗口恢复且新文件出现在新标签。用系统“打开方式”重新打开第一篇，核对原标签和未保存修改。无参数再次启动只唤起窗口。
 3. 未保存时新建/打开/退出触发保存/不保存/取消；另存为取消或写盘失败保持原文档；无扩展名自动 `.md`；只读/被占用等失败提示中文且原文件未截断。
 4. NSIS 安装包静默/交互安装到测试位置，检查快捷方式、启动、卸载清理；不要影响真实用户文档或未确认的本地数据。
 5. 下载各平台发布附件和 `SHA256SUMS.txt`，逐项核对文件名与摘要。

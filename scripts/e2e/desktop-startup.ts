@@ -1,5 +1,70 @@
 import { check, createNativeDesktop, eq, nativeDeferred, readManifestFor, section, url } from './harness.ts';
 
+await section('desktop-startup-single-instance', async () => {
+  const mock = await createNativeDesktop();
+  const readGate = nativeDeferred();
+  try {
+    const p = mock.page;
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    const first = 'C:\\笔记\\第一篇.md';
+    const second = 'C:\\笔记\\第二篇.md';
+    const third = 'C:\\笔记\\第三篇.md';
+    const last = 'C:\\笔记\\最后 一篇.md';
+    for (const path of [first, second, third, last]) mock.setFile(path, '# ' + mock.basename(path));
+    const launch = async (...paths: string[]) => {
+      mock.pendingOpenFiles.push(...paths);
+      if (!await mock.emitNativeEvent('open-files-available')) throw new Error('missing open-files listener');
+    };
+    const waitForFile = (path: string) => p.waitForFunction(
+      target => window.__lqTest.api.getState().path === target, path, { timeout: 5000 });
+    const reads = () => mock.calls.flatMap(call => call.cmd === 'read_markdown_file' ? [call.args.path] : []);
+    mock.pendingOpenFiles.push(first, second);
+    mock.beforeInvoke = async (cmd, args, _mock) => {
+      if (cmd === 'read_markdown_file' && args.path === second) await readGate.promise;
+    };
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await waitForFile(first);
+    await p.locator('.tiptap').click();
+    await p.keyboard.insertText('未保存的修改');
+    await launch('C:\\笔记\\missing.md', third);
+    await launch('c:/笔记/第一篇.md');
+    eq(reads().join(','), [first, second].join(','), 'later launches wait for a slow startup read');
+    readGate.resolve();
+    await p.waitForFunction(target => {
+      const api = window.__lqTest.api;
+      return api.getWorkspaceState().tabs.length === 3 && api.getState().path === target;
+    }, first, { timeout: 5000 });
+    const workspace = await mock.workspace();
+    eq(workspace.tabs.map(tab => tab.path).join(','), [first, second, third].join(','), 'launches share ordered tabs and skip unreadable files');
+    eq(reads().length, 4, 'a duplicate Windows path switches back without reading from disk');
+    check((await mock.markdown()).includes('未保存的修改') && (await mock.state()).isDirty, 'reactivating a dirty tab preserves its draft');
+
+    await p.locator('#menubar-button-help').click();
+    await p.locator('[data-menu-item="help.about"]').click();
+    await p.locator('.modal-card').waitFor();
+    await launch(last);
+    check(await mock.waitUntil(() => !mock.pendingOpenFiles.length), 'a launch during a dialog is received');
+    eq((await mock.state()).path, first, 'the dialog retains its original document');
+    await p.keyboard.press('Escape');
+    await waitForFile(last);
+    eq((await mock.workspace()).tabs.length, 4, 'queued file opens after dismissal');
+
+    await mock.requestSystemClose();
+    const cancel = p.locator('.modal-footer [data-action="cancel"]');
+    await cancel.waitFor();
+    await launch(second);
+    check(await mock.waitUntil(() => !mock.pendingOpenFiles.length), 'a launch during close confirmation is received');
+    eq((await mock.state()).path, first, 'the dirty tab remains selected for close confirmation');
+    await cancel.click();
+    await waitForFile(second);
+    eq((await mock.workspace()).tabs.length, 4, 'cancelling close resumes the queued launch in the same workspace');
+    eq(mock.writeCalls().length, 0, 'launches never save over the draft');
+  } finally {
+    readGate.resolve();
+    await mock.close();
+  }
+});
+
 await section('desktop-startup-race', async () => {
   const mock = await createNativeDesktop();
   try {

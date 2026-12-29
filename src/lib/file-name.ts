@@ -1,3 +1,4 @@
+import { PLATFORM, type DesktopPlatform } from './platform';
 import { defaultSaveFileName } from './url';
 
 /**
@@ -12,8 +13,9 @@ import { defaultSaveFileName } from './url';
 /** Canonical supported document extensions, shared with the native listing. */
 export const MARKDOWN_EXTENSIONS = ['md', 'markdown', 'mdown', 'mkd', 'txt'];
 
-/** Maximum length accepted by the frontend, counted in UTF-16 code units. */
+/** Windows counts UTF-16 units, macOS and Linux count UTF-8 bytes. */
 export const MARKDOWN_FILE_NAME_MAX_LENGTH = 255;
+const utf8 = new TextEncoder();
 
 const SUPPORTED_EXTENSIONS_HINT = '.md、.markdown、.mdown、.mkd、.txt';
 
@@ -52,18 +54,20 @@ export type MarkdownFileNameResult =
  *
  * Rejects empty or whitespace-only names, names with leading/trailing
  * whitespace, `.`/`..`, trailing dots, control characters, path separators,
- * Windows-reserved characters and device names, names longer than 255 UTF-16
- * code units, and names whose last dot is missing, at index 0, or followed by
+ * Windows-reserved characters and device names, overlong names, and
+ * names whose last dot is missing, at index 0, or followed by
  * an unsupported extension. `.draft.md` is valid; `.md` is not.
  */
-export function validateMarkdownFileName(raw: string): MarkdownFileNameResult {
+export function validateMarkdownFileName(raw: string, platform: DesktopPlatform = PLATFORM): MarkdownFileNameResult {
   if (raw.length === 0 || ONLY_WHITESPACE_RE.test(raw)) {
     return { ok: false, error: '新文件名不能为空，也不能只包含空白字符。' };
   }
-  if (raw.length > MARKDOWN_FILE_NAME_MAX_LENGTH) {
+  const length = platform === 'windows' ? raw.length : utf8.encode(raw).length;
+  if (length > MARKDOWN_FILE_NAME_MAX_LENGTH) {
+    const unit = platform === 'windows' ? '个 UTF-16 单元' : '字节';
     return {
       ok: false,
-      error: `新文件名过长：最多允许 ${MARKDOWN_FILE_NAME_MAX_LENGTH} 个字符（当前为 ${raw.length}）。`,
+      error: `新文件名过长：最多允许 ${MARKDOWN_FILE_NAME_MAX_LENGTH} ${unit}（当前为 ${length}）。`,
     };
   }
   if (EDGE_WHITESPACE_RE.test(raw)) {
@@ -152,7 +156,7 @@ function decodeBasicEntities(value: string): string {
 }
 
 /** Reduce inline Markdown heading text to a readable filename stem. */
-function cleanHeadingForFileStem(raw: string): string | null {
+function cleanHeadingForFileStem(raw: string, platform: DesktopPlatform): string | null {
   let text = raw
     .replace(/<!--.*?-->/g, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -172,12 +176,11 @@ function cleanHeadingForFileStem(raw: string): string | null {
     .replace(/\s+/g, ' ')
     .replace(/[. ]+$/g, '')
     .trim();
-  if (!text || text === '.' || text === '..') return null;
-  if (text.length > MAX_SAVE_STEM_LENGTH) {
-    text = text.slice(0, MAX_SAVE_STEM_LENGTH);
-    if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-    text = text.replace(/[. ]+$/g, '');
-  }
+  // encodeInto stops before the first code point that would exceed the budget.
+  const limit = platform === 'windows'
+    ? MAX_SAVE_STEM_LENGTH
+    : utf8.encodeInto(text, new Uint8Array(MAX_SAVE_STEM_LENGTH)).read;
+  text = text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '').replace(/[. ]+$/g, '');
   if (!text || text === '.' || text === '..') return null;
   const deviceBase = text.split('.', 1)[0].replace(/\p{White_Space}+$/u, '');
   if (RESERVED_DEVICE_RE.test(asciiUpperCase(deviceBase))) return null;
@@ -247,8 +250,8 @@ function firstMarkdownH1(markdown: string): string | null {
  * existing fallback behaviour. The native Save dialog still lets the user edit
  * or replace the suggestion before any file is written.
  */
-export function suggestedMarkdownFileName(markdown: string, fallbackTitle = '未命名'): string {
+export function suggestedMarkdownFileName(markdown: string, fallbackTitle = '未命名', platform: DesktopPlatform = PLATFORM): string {
   const heading = firstMarkdownH1(markdown);
-  const stem = heading ? cleanHeadingForFileStem(heading) : null;
+  const stem = heading ? cleanHeadingForFileStem(heading, platform) : null;
   return defaultSaveFileName(stem ?? fallbackTitle);
 }

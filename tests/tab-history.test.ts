@@ -147,9 +147,21 @@ describe('per-tab editor history', () => {
     expect(show(b).state.selection.$from.parent.textContent).toBe('开头');
   });
 
+  it('allows a Setext heading to normalize without mistaking an intact comment for a loss', () => {
+    const { show, session } = setup();
+    const raw = '标题\n===\n\n<!--原样保留-->\n\n\n末段';
+    const tab = createTab({ baselineMarkdown: raw, draftMarkdown: raw });
+    show(tab);
+    show(createTab());
+    show(tab);
+    expect(session.mode).toBe('wysiwyg');
+    expect(session.isDirty()).toBe(false);
+    expect(session.getCurrentMarkdown()).toBe('# 标题\n\n<!--原样保留-->\n\n末段\n');
+  });
+
   it('keeps the original protected source through blocked conversion, tab switches and recovery', () => {
     const { show, session, source } = setup();
-    const raw = '标题\n===\n\n<!--原样保留-->\n\n\n末段';
+    const raw = '标题\n===\n\n<!--原样保留-->\n\n[尚未定义][missing]\n\n\n末段';
     const a = createTab({ baselineMarkdown: raw, draftMarkdown: raw });
     show(a);
     expect(session.sourceReason).toBeTruthy();

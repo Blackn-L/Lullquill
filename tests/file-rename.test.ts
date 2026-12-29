@@ -217,6 +217,22 @@ function setupFiles() {
 }
 
 describe('renameFile with FileSessionController tabs', () => {
+  it('drops a late read of the old path without cancelling unrelated opens', async () => {
+    const { workspace, files, read } = setupFiles();
+    const old = '/notes/old.md';
+    let finish!: (file: MarkdownFile) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = files.open('/notes/./old.md');
+    const other = files.open('/notes/other.md');
+    workspace.renameFile(old, '/notes/new.md', 'new.md');
+    finish(diskFile(old));
+    await expect(pending).resolves.toBe(false);
+    await expect(other).resolves.toBe(true);
+    expect(workspace.findByPath(old)).toBeNull();
+    expect(workspace.recentFiles.map(file => file.path)).not.toContain(old);
+    await expect(files.open(old)).resolves.toBe(true);
+  });
+
   it('updates clean and dirty tabs opened from disk without reloading, rewriting drafts or switching tabs', async () => {
     const { workspace, files, read } = setupFiles();
     const cleanPath = '/notes/clean.md';
@@ -830,6 +846,56 @@ describe('LullquillApp folder file actions', () => {
     dialogButton('取消').click();
     await expect(pending).resolves.toBe(false);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('respects a Save As destination even before its tab has been rebound', async () => {
+    const app = mountApp();
+    const release = app.workspace.reserveWrite('/notes/old.md', app.workspace.active);
+    const rename = vi.spyOn(desktop, 'renameMarkdownFile').mockResolvedValue({ path: '/notes/new.md', name: 'new.md' });
+    const pending = app.renameFolderFile('/notes/old.md', 'old.md');
+    await vi.waitFor(() => expect(dialogInput().value).toBe('old.md'));
+    enterName('new.md');
+    dialogButton('重命名').click();
+    await vi.waitFor(() => expect(dialogError().textContent).toContain('保存'));
+    expect(rename).not.toHaveBeenCalled();
+    release();
+    dialogButton('重命名').click();
+    await expect(pending).resolves.toBe(true);
+    expect(rename).toHaveBeenCalledTimes(1);
+  });
+
+  it('protects both paths and waits for a rename and its recovery write on window close', async () => {
+    const app = mountApp();
+    const tab = app.workspace.active;
+    const old = '/notes/old.md';
+    const renamed = { path: '/notes/new.md', name: 'new.md' };
+    Object.assign(tab, { path: old, title: 'old.md', ephemeral: false, isDirty: true });
+    Object.assign(app.state, { path: old, title: 'old.md', isDirty: true });
+    let finish!: (result: typeof renamed) => void;
+    const rename = vi.spyOn(desktop, 'renameMarkdownFile').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    let recovered!: () => void;
+    const recovery = vi.spyOn(app, 'enqueueRecoverySnapshot').mockImplementation(() =>
+      new Promise<void>(resolve => { recovered = resolve; }));
+    const flush = vi.spyOn(app, 'flushActiveTabBeforeDetach').mockReturnValue(null);
+    const confirm = vi.spyOn(app.close.actions, 'confirm').mockResolvedValue('cancel');
+    const pending = app.renameFolderFile(old, 'old.md');
+    await vi.waitFor(() => expect(dialogInput().value).toBe('old.md'));
+    enterName(renamed.name);
+    dialogButton('重命名').click();
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce());
+    const closing = app.close.request();
+    await expect(pending).resolves.toBe(false);
+    expect(flush).not.toHaveBeenCalled();
+    expect(app.workspace.reserveWrite(old, tab)).toBeNull();
+    expect(app.workspace.reserveWrite(renamed.path, tab)).toBeNull();
+    finish(renamed);
+    await vi.waitFor(() => expect(recovery).toHaveBeenCalledOnce());
+    expect(flush).not.toHaveBeenCalled();
+    recovered();
+    await closing;
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ path: renamed.path }));
+    expect(app.workspace.pathTaken(old)).toBe(false);
+    expect(app.workspace.pathTaken(renamed.path, tab)).toBe(false);
   });
 
   it('refuses a name already opened by another tab with the exact inline error and no native call', async () => {

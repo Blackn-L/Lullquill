@@ -80,6 +80,10 @@ export class CloseController {
     if (!tab) return false;
     this.closingTabs.add(id);
     try {
+      if (this.workspace.isRenaming(tab.path)) {
+        await this.workspace.pendingRename?.catch(() => {});
+        if (this.active || this.workspace.find(id) !== tab) return false;
+      }
       const pending = this.saves.get(tab);
       if (pending) {
         await pending.done;
@@ -87,7 +91,7 @@ export class CloseController {
       }
       const { generation, editRevision } = tab;
       if (isDirty(tab) && !(await this.resolveChanges(tab, 'tab'))) return false;
-      if (this.active || this.workspace.find(id) !== tab || this.saves.has(tab) ||
+      if (this.active || this.workspace.find(id) !== tab || this.saves.has(tab) || this.workspace.isRenaming(tab.path) ||
           tab.generation !== generation || tab.editRevision !== editRevision) return false;
       if (this.workspace.active === tab && !isDirty(tab)) this.session.recordReadingHeading(tab);
       const removed = await this.actions.remove(id);
@@ -139,7 +143,7 @@ export class CloseController {
     this.sourceView = original && this.session.captureSourceView(original);
     this.actions.dismissDialogs();
     // Let cancelled conflict prompts release their per-tab save promises.
-    await Promise.allSettled(Array.from(this.saves.values(), save => save.done));
+    await Promise.allSettled([this.workspace.pendingRename, ...Array.from(this.saves.values(), save => save.done)]);
 
     const revisions = new Map(this.workspace.tabs.map(tab => [tab, tab.editRevision]));
     try {

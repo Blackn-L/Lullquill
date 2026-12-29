@@ -83,14 +83,27 @@ describe('validateMarkdownFileName: accepted names', () => {
     }
   });
 
-  it('uses UTF-16 code units with an inclusive limit of 255', () => {
+  it('counts UTF-16 code units on Windows, including the extension', () => {
     expect(MARKDOWN_FILE_NAME_MAX_LENGTH).toBe(255);
     expect('a'.repeat(252) + '.md').toHaveLength(255);
     expectValid('a'.repeat(252) + '.md');
-    expectValid('中'.repeat(252) + '.md');
-    // 126 astral emoji are 252 UTF-16 code units; with ".md" that is exactly 255.
-    expect('😀'.repeat(126) + '.md').toHaveLength(255);
-    expectValid('😀'.repeat(126) + '.md');
+    for (const stem of ['中'.repeat(252), '😀'.repeat(126)]) {
+      expect(validateMarkdownFileName(stem + '.md', 'windows').ok).toBe(true);
+      expect(validateMarkdownFileName(stem + 'a.md', 'windows').ok).toBe(false);
+      expect(suggestedMarkdownFileName('# ' + stem + '😀', '未命名', 'windows')).toBe(stem + '.md');
+    }
+  });
+
+  it.each(['macos', 'linux'] as const)('counts UTF-8 bytes on %s and fits H1 suggestions', platform => {
+    for (const stem of ['中'.repeat(84), '😀'.repeat(63)]) {
+      expect(validateMarkdownFileName(stem + '.md', platform).ok).toBe(true);
+      expect(validateMarkdownFileName(stem + '中.md', platform)).toMatchObject({
+        ok: false, error: expect.stringMatching(/255.*字节.*258/),
+      });
+      expect(suggestedMarkdownFileName('# ' + stem + '😀', '未命名', platform)).toBe(stem + '.md');
+    }
+    const mixed = 'a' + '😀'.repeat(62);
+    expect(suggestedMarkdownFileName('# ' + mixed + '😀', '未命名', platform)).toBe(mixed + '.md');
   });
 });
 

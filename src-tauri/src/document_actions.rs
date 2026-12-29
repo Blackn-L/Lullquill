@@ -361,8 +361,13 @@ fn validate_new_markdown_file_name(name: &str) -> Result<(), String> {
     }
     let length = markdown_file_name_length(name);
     if length > MAX_MARKDOWN_FILE_NAME_LEN {
+        let unit = if cfg!(windows) {
+            "个 UTF-16 单元"
+        } else {
+            "字节"
+        };
         return Err(format!(
-            "新文件名过长：最多允许 {MAX_MARKDOWN_FILE_NAME_LEN} 个字符（当前为 {length}）。"
+            "新文件名过长：最多允许 {MAX_MARKDOWN_FILE_NAME_LEN} {unit}（当前为 {length}）。"
         ));
     }
     if name.chars().next().is_some_and(char::is_whitespace)

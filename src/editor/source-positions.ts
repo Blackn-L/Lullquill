@@ -68,10 +68,12 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
     }
   }
 
-  function syntaxGapTo(expected: string): number | null {
+  function syntaxGapTo(text: string, index: number, verbatim: boolean): number | null {
     let candidate = cursor;
     while (candidate < markdown.length && candidate - cursor < TEXT_LOOKAHEAD) {
-      if (markdown[candidate] === expected) return candidate;
+      if (markdown[candidate] === text[index] || (!verbatim && encodingAt(candidate, text, index))) {
+        return candidate;
+      }
       if (!SYNTAX_GAP_CHARS.has(markdown[candidate]!)) return null;
       candidate++;
     }
@@ -124,7 +126,7 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
         continue;
       }
 
-      const candidate = syntaxGapTo(text[index]!);
+      const candidate = syntaxGapTo(text, index, verbatim);
       if (candidate !== null) {
         cursor = candidate;
         continue;
@@ -153,6 +155,10 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
         skip(/[ \t]*\|?[ \t]*/y);
       }
       if (parent?.type.name === 'listItem' || parent?.type.name === 'taskItem') {
+        // A previous item's closing marks can still precede the line break.
+        // Consume them here so the next number is treated as list syntax.
+        skip(/[*_~`]+(?:[ \t]*\n)+/y);
+        if (isQuoted(pos)) skipQuotedLinePrefix();
         skip(/[ \t]*(?:[-+*]|[\da-zA-Z]+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/y);
       }
       if (node.type.name === 'codeBlock') {
@@ -167,7 +173,13 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
       }
       if (!node.content.size) record(pos + 1, cursor);
     } else if (node.isText) {
-      matchText(node.text!, pos, isQuoted(pos), node.marks.some(mark => mark.type.name === 'code'));
+      const verbatim = node.marks.some(mark => mark.type.name === 'code');
+      // In **\*text** or **text**\* the first literal star belongs to the
+      // escape, not the adjacent opening or closing delimiter.
+      if (!verbatim && (node.marks.length || (index && parent?.child(index - 1).marks.length))) {
+        skip(/[*_~`]+(?=\\[*_~`])/y);
+      }
+      matchText(node.text!, pos, isQuoted(pos), verbatim);
       if (node.marks.some(mark => mark.type.name === 'link') && skip(/[*_~`]*\]/y)) {
         cursor = markdownLinkTargetEnd(markdown, cursor);
       }

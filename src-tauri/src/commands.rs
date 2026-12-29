@@ -14,7 +14,6 @@ use crate::engine::{self, SourceAnalysis, TextStats};
 use crate::file_stamp::{self as file_stamps, FileStamp, WriteOutcome};
 use crate::fs_ops::{self, MarkdownFile};
 use crate::recovery::{self, RecoverySnapshot};
-use crate::startup;
 use crate::url_policy;
 
 /// 把阻塞任务交给 Tauri 的阻塞线程池，并把 JoinError（例如任务 panic 或被取消）翻译成中文错误。
@@ -94,16 +93,6 @@ pub async fn write_markdown_file(path: String, content: String) -> Result<String
 pub async fn open_external(url: String) -> Result<(), String> {
     let target = url_policy::validate_external_url(&url)?;
     open::that_detached(target).map_err(|err| format!("无法调用系统默认程序打开链接：{err}"))
-}
-
-/// 返回启动参数里第一个看起来是文件的参数（已跳过程序自身路径 argv[0]）；没有则为 null。
-#[tauri::command]
-pub fn get_startup_file() -> Option<String> {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    startup::pick_startup_file(&args)
 }
 
 /// 让当前窗口开始拖动（配合前端自绘标题栏的 mousedown）。

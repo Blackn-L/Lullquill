@@ -134,9 +134,8 @@ export const desktop = {
     return hasTauriInternals();
   },
 
-  async getStartupFile(): Promise<string | null> {
-    const value = await invoke<string | null>('get_startup_file');
-    return typeof value === 'string' && value.trim() ? value : null;
+  async takeOpenFiles(): Promise<string[]> {
+    return invoke<string[]>('take_open_files');
   },
 
   /** A newer stable version without the "v" prefix, or null when up to date. */
@@ -169,8 +168,16 @@ export const desktop = {
     return invoke<boolean>('export_html', { name, documentPath, html });
   },
 
-  async printDocument(name: string | null, documentPath: string | null, options: PrintLayout): Promise<boolean> {
-    return invoke<boolean>('print_document', { name, documentPath, options });
+  async previewPdf(previewId: number, options: PrintLayout): Promise<ArrayBuffer> {
+    return invoke<ArrayBuffer>('preview_pdf', { previewId, options });
+  },
+
+  async discardPdfPreview(previewId: number): Promise<void> {
+    return invoke<void>('discard_pdf_preview', { previewId });
+  },
+
+  async printDocument(name: string | null, documentPath: string | null, options: PrintLayout, previewId?: number): Promise<boolean> {
+    return invoke<boolean>('print_document', { name, documentPath, options, previewId });
   },
 
   async writeMarkdownFile(path: string, content: string): Promise<string> {
@@ -308,6 +315,10 @@ export const desktop = {
       ],
     });
     return typeof selected === 'string' && selected ? selected : null;
+  },
+
+  async onOpenFiles(handler: () => void): Promise<UnlistenFn> {
+    return listen('open-files-available', () => handler());
   },
 
   async onCloseRequested(handler: () => void): Promise<UnlistenFn> {

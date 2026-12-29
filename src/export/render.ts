@@ -141,6 +141,15 @@ function disableCheckbox(input: Element): void {
   input.setAttribute('aria-label', input.hasAttribute('checked') ? '已完成' : '未完成');
 }
 
+/** Keep the original image references available when the PDF checkbox changes. */
+export function withoutImages(article: HTMLElement): HTMLElement {
+  const copy = article.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('img').forEach(image => image.remove());
+  const labels = headingLabels.get(article);
+  if (labels) headingLabels.set(copy, labels);
+  return copy;
+}
+
 /** Check the signature as well as the declared type without decoding the entire image. */
 export function isRasterDataUrl(src: string): boolean {
   const header = /^data:image\/(png|jpeg|gif|webp|bmp);base64,/i.exec(src);

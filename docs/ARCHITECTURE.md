@@ -64,7 +64,7 @@ flowchart TB
   Folder --> OS
   Bridge -->|"invoke(command, args)"| Cmd
   Bridge -->|"dialog open / save"| OS
-  Events -->|"emit: app-close-requested / window-maximized"| Bridge
+  Events -->|"emit: open-files-available / app-close-requested / window-maximized"| Bridge
   FS --> OS
 ```
 
@@ -142,7 +142,7 @@ flowchart TB
 | `src/styles/{find,images,workspace}.css` | 查找高亮/浮条、资源管理/标签/会话对话框，仅消费主题语义令牌 |
 | `src-tauri/src/engine.rs` | 纯 Rust：`count_text_stats`、`normalize_markdown`、`extract_source_headings`、可见正文提取、`analyze_source` |
 | `src-tauri/src/fs_ops.rs` | 解码、换行归一、路径、扩展名、错误映射、读取、原子写与单测 |
-| `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、启动参数筛选、外部链接白名单 |
+| `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、单实例与待打开文件队列、外部链接白名单 |
 | `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置（`currentUser`、`installerHooks: "nsis/file-associations.nsh"`，不声明 `bundle.fileAssociations`）；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
 | `src-tauri/nsis/file-associations.nsh` | Windows 当前用户 NSIS 钩子：`POSTINSTALL` 写自有 `Lullquill.Markdown` ProgID、`md/markdown/mdown/mkd` 的 `OpenWithProgids` 候选、Applications 打开命令/`SupportedTypes`、`Software\Lullquill\Capabilities` 与 `RegisteredApplications`；绝不写扩展名默认值或 `UserChoice`，不登记 `.txt`；`POSTUNINSTALL` 只删自有值/键并按 `/ifempty` 清理共享容器 |
 | `tests/` | Vitest 单元测试、真实 TipTap 往返、桥接和打包契约、无障碍与入口包体预算 |
@@ -179,7 +179,7 @@ flowchart TB
 | `download_update` | `{ version, requestId, progress } → null` | Rust 读取 GitHub 最新正式版的 `latest.json`，只接受高于当前版本且符合指定版本、平台和安装方式的包。通过 Channel 报告进度。文件名和版本须受签名保护，验签后用临时文件保留到本次会话结束 |
 | `cancel_update` | `{ requestId } → null` | 仅取消匹配的下载任务，释放连接和缓存 |
 | `install_update` | `{ version } → null` | 通过关窗保存检查后调用。重新验证临时文件，按安装类型更新并重启。Windows 便携版只替换程序，其他版本使用 Tauri 平台安装器 |
-| `get_startup_file` | `() → string \| null` | 取 `argv[1..]` 第一个非选项候选，不在 Rust 校验存在性 |
+| `take_open_files` | `() → string[]` | 按接收顺序一次性取出待打开的文件路径。相对路径以发起请求的进程所在目录为准 |
 | `start_drag` / `minimize_window` / `toggle_maximize_window` | 窗口操作 | 自绘标题栏拖动、最小化、最大化/还原并返回切换结果 |
 | `force_close` | 窗口 + AppHandle + CloseState | 置强制标志后关闭；`close()` 失败退回 `destroy()` 再退回 `app.exit(0)`，避免关闭死循环 |
 | `save_recovery_snapshot` | `{ snapshot:{id,path,title,content,updatedAt} } → null` | 应用数据 `recovery/` 原子写；小写安全 ID、标题 ≤ 512 字符、内容 ≤ 50 MiB、序列化 ≤ 64 MiB；失败保留旧快照 |
@@ -199,6 +199,8 @@ flowchart TB
 
 ### 4.3 窗口事件与关闭状态机
 
+- `tauri-plugin-single-instance` 在其他插件之前注册，再次启动时向已有实例转交参数并唤起主窗口。Linux 依赖会话 D-Bus。首次启动、二次启动及 macOS 的 `RunEvent::Opened` 文件 URL 共用队列。前端先监听 `open-files-available`，再恢复工作区并调用 `take_open_files`。启动期间到达的请求由首次读取或后续通知处理。
+- 后续请求等待恢复提示、模态对话框和关闭确认结束，串行调用 `FileSessionController.open`。已打开的路径复用原标签和草稿，读取失败时继续打开下一篇。
 - Rust `CloseState { force_close_requested: AtomicBool }` 初始为 false，`CloseRequested` 时 `should_intercept_close()` 为真则 `api.prevent_close()` 并 emit `app-close-requested`。
 - `CloseController.request()` 合并并发的关闭请求，先结算已打开的对话框和保存操作，再按标签确认保存、放弃或取消。恢复用户原来的活动标签后，逐一核对未保存标记、编辑修订号和待完成的保存。全部通过后短暂冻结输入并请求原生关闭。原生调用失败时恢复交互与焦点。
 - 应用内更新复用 `CloseController.request(version)` 的保存检查。取消、保存失败或编辑修订变化都会终止更新。通过后冻结输入，改由 `install_update` 安装，失败则恢复编辑。
@@ -243,6 +245,8 @@ flowchart TB
 3. 围栏和保护块外删除首尾空行、连续空行折叠为一个；TipTap `&nbsp;`/U+00A0 占位行按空行处理。
 4. 围栏内保留空行、缩进、尾随空格；未闭合围栏保留内部行但清理文件末尾多余空行。
 5. 非空输出恰好一个 LF 结尾；幂等。表格序列化会按列宽对齐填充；链接/图片目标把空格编码为 `%20`、制表符 `%09`，不平衡括号与尖括号编码，标题引号/反斜杠转义。受保护语法经序列化后若有损失，编辑器保留 LF 源码，保存和恢复按原文比较。
+
+当文档含受保护语法且规范化后仍有差异时，`preservedMarkdownFallback` 用带原文和公式扩展的 GFM 词法分析器比较两份 Markdown。列表标记、标题和强调写法、表格填充等差异在结构与内容一致时可通过。受保护块逐字比较，无法覆盖完整输入或无法确认等价时保留源码模式。
 
 ### 5.3 任务输入规则与粘贴
 
@@ -331,7 +335,8 @@ flowchart TB
 - 桌面端通过 `export_card_images` 保存。批量导出先将编号图片写入所选目录下的临时子目录，再整体改名，遇到重名时另取目录名。浏览器直接下载单张图片，多张时动态加载 `fflate` 打包为 ZIP。
 - 快照在独立 DOM 中保留原始图片路径。同一张相对路径图片按文档目录读取一次。对无法嵌入的图片使用替代文字。`safeArticle` 按标签和属性白名单重建快照。离线 HTML 内嵌样式和 CSP，剪贴板在用户手势中提交 HTML 与纯文本两种格式。
 - `prepareOutput` 在清洗后的副本上生成标题 ID、目录、脚注链接、MathML 与 Mermaid 位图。WebKit 导出 PDF 时根据纸张和字体测量普通长表格，按完整行分组并重复表头。含合并单元格的表格由打印引擎分页。
-- `printArticle` 在屏幕外预排版，等待图片和字体就绪后调用打印。打印媒体样式仅展示 `#print-document`，完成或异常后清理快照和动态页规则。浏览器预览及 Windows 普通打印使用 `window.print()`。
+- `printArticle` 在屏幕外预排版，等待图片和字体就绪后调用打印。打印媒体样式仅展示 `#print-document`。浏览器版在 `afterprint` 后清理快照。
+- Windows 主窗口关闭 WebView2 内置浏览器快捷键，让 `Ctrl+P` 和“文件 → 打印…”统一经过应用的正文快照流程。WebView2 可能在预览取页前发出 `afterprint`。普通打印保留一份屏幕外快照及页规则，直到主窗口重新收到真实按键或指针按下、开始下一次排版输出或页面退出。切换到系统对话框时的焦点和打印媒体变化不会触发清理。启动失败时立即清理。
 - Windows 用 WebView2 `PrintToPdf`。Mac 上应用最低支持 macOS 10.15，打印和 PDF 导出使用 macOS 11+ 的 `WKWebView` 异步 `NSPrintOperation`，页码与系统页眉联动。Linux 用 WebKitGTK `PrintOperation`，导出时限定 GTK 文件打印后端。后两者也负责系统打印面板。
 - Rust 端保管系统保存面板返回的路径。PDF 先写入独立临时目录，检查文件头和结束标记后再写入目标。PDF 与 HTML 共用同目录临时文件和原子发布逻辑。创建时拒绝覆盖竞态目标，替换前在路径锁内复核确认时的文件指纹。
 

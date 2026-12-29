@@ -31,6 +31,52 @@ function control(selector: string) {
 }
 
 describe('PDF settings dialog', () => {
+  it('previews the latest layout, ignores stale pages and releases the document on cancel', async () => {
+    const preview = (name: string) => ({
+      width: 800, height: 1100, pageCount: 2,
+      async render(page: number) {
+        const sheet = document.createElement('div');
+        sheet.textContent = name + page;
+        return sheet;
+      },
+      dispose: vi.fn(),
+    });
+    const older = preview('旧稿');
+    const current = preview('新稿');
+    let finish!: (value: typeof older) => void;
+    const load = vi.fn().mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(current);
+    const result = openPdfDialog(host, false, false, load);
+    const submit = control('button[type="submit"]') as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    control('input[value="A5"]').click();
+    await vi.waitFor(() => expect(control('.pdf-sheet').textContent).toBe('新稿1'));
+    expect(load.mock.calls[1][0].paper).toBe('A5');
+    finish(older);
+    await vi.waitFor(() => expect(older.dispose).toHaveBeenCalledOnce());
+    control('[aria-label="下一页"]').click();
+    await vi.waitFor(() => expect(control('.pdf-sheet').textContent).toBe('新稿2'));
+    expect(submit.disabled).toBe(false);
+    control('[data-action="cancel"]').click();
+    await expect(result).resolves.toBeNull();
+    expect(current.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('offers a retry after a failed preview without losing settings', async () => {
+    const load = vi.fn().mockRejectedValueOnce(new Error('生成失败')).mockResolvedValueOnce({
+      width: 800, height: 1100, pageCount: 1,
+      render: async () => document.createElement('canvas'), dispose: vi.fn(),
+    });
+    const result = openPdfDialog(host, false, true, load);
+    control('input[value="Letter"]').click();
+    await vi.waitFor(() => expect(control('[role="alert"]').textContent).toContain('生成失败'));
+    control('[data-action="retry"]').click();
+    await vi.waitFor(() => expect(control('.pdf-sheet canvas')).toBeTruthy());
+    control('button[type="submit"]').click();
+    await expect(result).resolves.toMatchObject({ paper: 'Letter', toc: true });
+  });
+
   it.each([
     ['macos', false, '系统页眉和页码'],
     ['macos', true, '显示页码'],

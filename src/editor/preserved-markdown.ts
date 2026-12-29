@@ -5,13 +5,84 @@ import { NodeSelection, Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { normalizeMarkdown, preservedBlockAt } from '../lib/markdown';
 import { isSafeEditorHref, normalizeImageSrc } from '../lib/url';
+import { createMathExtensions } from './math';
 import '../styles/preserved-markdown.css';
+
+// Compare source tokens before conversion to editor nodes. Two lossy parses
+// can yield identical editor trees, e.g. when a linked image loses its link.
+function sameTokens(left?: MarkdownToken[], right?: MarkdownToken[]): boolean {
+  if (!left?.length || left.length !== right?.length) return false;
+  return left.every((token, index) => {
+    const other = right[index];
+    if (token.type !== other.type || !token.raw || !other.raw) return false;
+    if (token.raw === other.raw) return true;
+    switch (token.type) {
+      case 'list':
+        return token.ordered === other.ordered && token.start === other.start &&
+          token.loose === other.loose && sameTokens(token.items, other.items);
+      case 'list_item':
+        return token.task === other.task && token.checked === other.checked &&
+          sameTokens(token.tokens, other.tokens);
+      case 'paragraph':
+        return sameTokens(token.tokens, other.tokens);
+      case 'heading':
+        return token.depth === other.depth && token.text === other.text;
+      case 'strong':
+      case 'em':
+        return token.text === other.text;
+      case 'table':
+        return tableContents(token.raw) === tableContents(other.raw);
+      default:
+        return false;
+    }
+  });
+}
+
+// Keep the raw cell count (GFM drops surplus cells) and the alignment colons.
+// Escaped pipes may be part of a formula, code span or other literal content.
+function tableContents(raw: string): string {
+  if (raw.includes('\\|')) return raw;
+  return raw.split('\n').map((row, index) => {
+    const cells = row.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+    if (index === 1) return cells.map(cell => cell.replace(/-+/g, '-')).join('|');
+    return cells.join('|');
+  }).join('\n');
+}
+
+function comparisonBlocks(markdown: MarkdownManager, text: string): MarkdownToken[] | undefined {
+  const tokens = markdown.instance.lexer(text);
+  let offset = 0;
+  for (const token of tokens) {
+    if (!text.startsWith(token.raw, offset)) return;
+    offset += token.raw.length;
+    // Marked can absorb the separator after a block into its raw text.
+    token.raw = token.raw.replace(/\n{1,2}$/, '');
+  }
+  if (offset === text.length) return tokens.filter(token => token.type !== 'space');
+}
+
+function onlyFormattingChanged(source: string, output: string): boolean {
+  // Use GFM with the literal syntax extensions, so a list-looking line inside
+  // front matter, math, a comment or a footnote is compared byte for byte.
+  try {
+    const markdown = new MarkdownManager({
+      extensions: [...createPreservedMarkdownExtensions(), ...createMathExtensions()],
+    });
+    return sameTokens(comparisonBlocks(markdown, source), comparisonBlocks(markdown, output));
+  } catch {
+    return false;
+  }
+}
 
 /** A failed round trip matters even if the parsed document happens to be empty. */
 export function preservedMarkdownFallback(raw: string, rich: string): string | null {
-  if (raw === rich || normalizeMarkdown(raw) === normalizeMarkdown(rich)) return null;
+  if (raw === rich) return null;
+  const source = normalizeMarkdown(raw);
+  const output = normalizeMarkdown(rich);
+  if (source === output) return null;
   if (!rich.trim() && raw.trim()) return '排版视图无法还原正文，已保留源码';
-  if (/^\uFEFF?---[ \t]*\r?\n[^\n]+:|\[\^|\]\[|^ {0,3}\[[^\n]+\]:|<!--|<\/?[a-z][\w:-]*(?:\s|\/?>)|\$[^\n$]+\$|\$\$/im.test(raw)) {
+  if (/^\uFEFF?---[ \t]*\r?\n[^\n]+:|\[\^|\]\[|\[!\[|^ {0,3}\[[^\n]+\]:|<!--|<\/?[a-z][\w:-]*(?:\s|\/?>)|\$[^\n$]+\$|\$\$/im.test(raw)) {
+    if (onlyFormattingChanged(source, output)) return null;
     return '排版视图会改写部分 Markdown，已保留源码';
   }
   return null;

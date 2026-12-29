@@ -117,7 +117,7 @@ await section('menus-and-dialogs', async () => {
   await sleep(220);
   eq((await page.locator('.modal-title').textContent())?.trim(), '关于 Lullquill', 'about dialog title');
   const aboutText = await page.locator('.modal-card').innerText();
-  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.7') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
+  check(aboutText.includes('Lullquill') && aboutText.includes('v0.1.8') && aboutText.includes('Rust') && aboutText.includes('GitHub') && aboutText.includes('Tauri'), 'about dialog copy present', aboutText);
   check((await page.locator('.about-logo svg').count()) === 1, 'about shows brand logo');
   await page.screenshot({ path: path.join(shots, '24-about-modal-1180.png') });
   await page.locator('.modal-footer .btn--primary').click();
@@ -148,7 +148,8 @@ await section('menus-and-dialogs', async () => {
   check((await page.locator('.toast').innerText()).includes('无法关闭窗口'), 'close in browser preview shows friendly toast');
   eq((await state()).isDirty, false, 'browser preview close leaves doc intact');
   await page.screenshot({ path: path.join(shots, '25-toast-browser-fallback-1180.png') });
-  await sleep(2500);
+  // Sonner starts its exit animation after the 2.4 s notice timer expires.
+  await page.locator('.toast').waitFor({ state: 'detached', timeout: 3500 });
   eq(await page.locator('.toast').count(), 0, 'toast auto-dismisses');
 });
 

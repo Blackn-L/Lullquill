@@ -6,7 +6,8 @@ use crate::{file_stamp, fs_ops, path_lock};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::{async_runtime, WebviewWindow};
+use std::sync::Mutex;
+use tauri::{async_runtime, ipc::Response, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 #[cfg(target_os = "linux")]
@@ -173,7 +174,7 @@ pub async fn export_html(
         .map_err(|e| e.to_string())?
 }
 
-fn publish_pdf(target: Destination, path: &Path) -> Result<bool, String> {
+fn read_pdf(path: &Path) -> Result<Vec<u8>, String> {
     let data = fs::read(path)
         .map_err(|e| format!("无法读取生成的 PDF：{}", fs_ops::describe_os_error(&e)))?;
     let end = data
@@ -183,24 +184,10 @@ fn publish_pdf(target: Destination, path: &Path) -> Result<bool, String> {
     if !data.starts_with(b"%PDF-") || !data[..end].ends_with(b"%%EOF") {
         return Err("系统未能生成完整的 PDF，请重试。".into());
     }
-    target.write(&data)
+    Ok(data)
 }
 
-#[tauri::command]
-pub async fn print_document(
-    window: WebviewWindow,
-    name: Option<String>,
-    document_path: Option<PathBuf>,
-    options: PrintOptions,
-) -> Result<bool, String> {
-    options.validate()?;
-    let Some(name) = name else {
-        platform::output(window, None, options).await?;
-        return Ok(true);
-    };
-    let Some(target) = choose_destination(&window, name, "pdf", document_path).await? else {
-        return Ok(false);
-    };
+async fn generate_pdf(window: WebviewWindow, options: PrintOptions) -> Result<Vec<u8>, String> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -215,10 +202,72 @@ pub async fn print_document(
     platform::output(window, Some(path.clone()), options).await?;
     async_runtime::spawn_blocking(move || {
         let _spool = spool;
-        publish_pdf(target, &path)
+        read_pdf(&path)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Keep only the current validated PDF. The WebView receives a copy for display
+/// and can refer to it by ID, never by a filesystem path or replacement bytes.
+#[derive(Default)]
+pub struct PdfPreview(Mutex<Option<(u32, Vec<u8>)>>);
+
+impl PdfPreview {
+    fn store(&self, id: u32, data: Vec<u8>) -> Result<(), String> {
+        *self.0.lock().map_err(|_| "PDF 预览不可用")? = Some((id, data));
+        Ok(())
+    }
+
+    fn take(&self, id: u32) -> Result<Option<Vec<u8>>, String> {
+        let mut preview = self.0.lock().map_err(|_| "PDF 预览不可用")?;
+        Ok(preview.take_if(|(key, _)| *key == id).map(|(_, data)| data))
+    }
+}
+
+#[tauri::command]
+pub async fn preview_pdf(
+    window: WebviewWindow,
+    previews: State<'_, PdfPreview>,
+    preview_id: u32,
+    options: PrintOptions,
+) -> Result<Response, String> {
+    options.validate()?;
+    let data = generate_pdf(window, options).await?;
+    previews.store(preview_id, data.clone())?;
+    Ok(Response::new(data))
+}
+
+#[tauri::command]
+pub fn discard_pdf_preview(previews: State<'_, PdfPreview>, preview_id: u32) -> Result<(), String> {
+    previews.take(preview_id)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn print_document(
+    window: WebviewWindow,
+    previews: State<'_, PdfPreview>,
+    name: Option<String>,
+    document_path: Option<PathBuf>,
+    options: PrintOptions,
+    preview_id: Option<u32>,
+) -> Result<bool, String> {
+    options.validate()?;
+    let Some(name) = name else {
+        platform::output(window, None, options).await?;
+        return Ok(true);
+    };
+    let Some(target) = choose_destination(&window, name, "pdf", document_path).await? else {
+        return Ok(false);
+    };
+    let data = match preview_id {
+        Some(id) => previews.take(id)?.ok_or("预览已过期，请重新导出。")?,
+        None => generate_pdf(window, options).await?,
+    };
+    async_runtime::spawn_blocking(move || target.write(&data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -259,13 +308,30 @@ mod tests {
         let target = || Destination::from_dialog(path.clone(), "pdf", None).unwrap();
         for data in ["", "%PDF-1.7\n", "html\n%%EOF"] {
             fs::write(&temp, data).unwrap();
-            assert!(publish_pdf(target(), &temp).is_err());
+            assert!(read_pdf(&temp)
+                .and_then(|data| target().write(&data))
+                .is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), "原件");
         }
         let complete = "%PDF-1.7\ncontent\n%%EOF\n";
         fs::write(&temp, complete).unwrap();
-        publish_pdf(target(), &temp).unwrap();
+        target().write(&read_pdf(&temp).unwrap()).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), complete);
+    }
+
+    #[test]
+    fn only_the_selected_preview_can_be_published_once() {
+        let previews = PdfPreview::default();
+        previews.store(1, b"first".to_vec()).unwrap();
+        let data = b"%PDF-1.7\nsecond\n%%EOF\n";
+        previews.store(2, data.to_vec()).unwrap();
+        assert!(previews.take(1).unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.pdf");
+        let target = Destination::from_dialog(path.clone(), "pdf", None).unwrap();
+        target.write(&previews.take(2).unwrap().unwrap()).unwrap();
+        assert_eq!(fs::read(path).unwrap(), data);
+        assert!(previews.take(2).unwrap().is_none());
     }
 
     #[test]

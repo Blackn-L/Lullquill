@@ -81,8 +81,6 @@ const FOLDER_MORE_CLASS =
 const FOLDER_ACTION_CLASS =
   'folder-menu__action min-h-8 pointer-coarse:min-h-10 gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] leading-5 text-lq-text';
 
-const HINT_EXTENSIONS = '仅列出本层 Markdown 文件（md / markdown / mdown / mkd / txt）';
-const HINT_ONLY_ACTIVE = '当前目录没有其他 Markdown 文档';
 const LOCATION_LABEL =
   PLATFORM === 'windows'
     ? '在文件资源管理器中打开当前目录'
@@ -802,10 +800,7 @@ function FolderMenu(props: FolderMenuProps) {
             )}
             {view && (
               <div className="folder-menu__hint">
-                {onlyActiveDocument && (
-                  <span className="folder-menu__hint-line">{HINT_ONLY_ACTIVE}</span>
-                )}
-                <span className="folder-menu__hint-line">{HINT_EXTENSIONS}</span>
+                {onlyActiveDocument ? '当前目录没有其他 Markdown 文档' : '仅显示本层文档'}
               </div>
             )}
           </>

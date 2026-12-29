@@ -134,8 +134,8 @@ await section('ux-welcome-new-tab', async () => {
 });
 
 // UX polish U3: a fresh desktop launch starts with a blank editable placeholder
-// and never shows onboarding copy while get_startup_file is unresolved. A
-// startup file reuses/opens directly; only a confirmed null answer on a
+// and never shows onboarding copy while take_open_files is unresolved. A
+// startup file reuses/opens directly; only a confirmed empty queue on a
 // genuinely fresh profile fills the welcome document into the same placeholder;
 // live input always wins over the deferred welcome.
 await section('ux-desktop-fresh-startup-welcome-native', async () => {
@@ -188,7 +188,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
     const seen = nativeDeferred();
     const gate = nativeDeferred();
     mock.beforeInvoke = async (cmd, _args, _mock) => {
-      if (cmd === 'get_startup_file' && !seen.claimed) {
+      if (cmd === 'take_open_files' && !seen.claimed) {
         seen.claimed = true;
         seen.resolve();
         await gate.promise;
@@ -224,14 +224,14 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
     );
   };
 
-  // A) Fresh profile, no saved workspace, get_startup_file delayed, then returns a file.
+  // A) Fresh profile, no saved workspace, take_open_files delayed, then returns a file.
   {
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
       const F = 'C:\\ux3\\launch.md';
       mock.setFile(F, '# 启动文件\n\n来自启动参数的内容。\n');
-      mock.startupFile = F;
+      mock.pendingOpenFiles.push(F);
       const { seen, gate } = gateStartupFile(mock);
       await p.goto(url, { waitUntil: 'networkidle' });
       await seen.promise;
@@ -268,12 +268,11 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
     }
   }
 
-  // B) Control: fresh profile, no saved workspace, get_startup_file delayed, returns null.
+  // B) Control: fresh profile, no saved workspace, take_open_files delayed, returns an empty list.
   {
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
-      mock.startupFile = null;
       const { seen, gate } = gateStartupFile(mock);
       await p.goto(url, { waitUntil: 'networkidle' });
       await seen.promise;
@@ -281,7 +280,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       await mock.sleep(160);
       await installFlashProbe(p);
       let snap = await readEditor(p);
-      expectPendingBlank(snap, 'U3 null-gated');
+      expectPendingBlank(snap, 'U3 empty-gated');
       const pendingId = required(snap.activeTabId, 'active tab id');
 
       await markRelease(p);
@@ -290,25 +289,24 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       await mock.sleep(220);
       snap = await readEditor(p);
       const ws = await mock.workspace();
-      check(welcomed && ws.tabs.length === 1, 'U3 null: genuinely fresh launch with no startup file still settles on one tab');
-      eq(ws.activeTabId, pendingId, 'U3 null: welcome document fills the same placeholder tab in place');
-      check(ws.tabs[0].id === pendingId && ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false, 'U3 null: welcome tab keeps the clean untitled placeholder identity', JSON.stringify({ id: ws.tabs[0].id, title: ws.tabs[0].title, dirty: ws.tabs[0].isDirty }));
-      check(snap.markdown.includes('欢迎使用 Lullquill') && snap.text.includes('把注意力还给文字') && snap.text.includes('所见即所得，专注写作'), 'U3 null: control launch eventually shows the full welcome document', JSON.stringify({ text: snap.text.slice(0, 100) }));
-      check(snap.title === '未命名' && snap.dirty === false && snap.path === null && snap.saveText === '', 'U3 null: welcome document is clean without a saved announcement', JSON.stringify({ title: snap.title, dirty: snap.dirty, path: snap.path, saveText: snap.saveText }));
+      check(welcomed && ws.tabs.length === 1, 'U3 empty: genuinely fresh launch with no startup file still settles on one tab');
+      eq(ws.activeTabId, pendingId, 'U3 empty: welcome document fills the same placeholder tab in place');
+      check(ws.tabs[0].id === pendingId && ws.tabs[0].title === '未命名' && ws.tabs[0].path === null && ws.tabs[0].isDirty === false, 'U3 empty: welcome tab keeps the clean untitled placeholder identity', JSON.stringify({ id: ws.tabs[0].id, title: ws.tabs[0].title, dirty: ws.tabs[0].isDirty }));
+      check(snap.markdown.includes('欢迎使用 Lullquill') && snap.text.includes('把注意力还给文字') && snap.text.includes('所见即所得，专注写作'), 'U3 empty: control launch eventually shows the full welcome document', JSON.stringify({ text: snap.text.slice(0, 100) }));
+      check(snap.title === '未命名' && snap.dirty === false && snap.path === null && snap.saveText === '', 'U3 empty: welcome document is clean without a saved announcement', JSON.stringify({ title: snap.title, dirty: snap.dirty, path: snap.path, saveText: snap.saveText }));
       const flash = await readFlash(p);
-      check(flash.beforeRelease === false, 'U3 null: welcome copy never appeared while get_startup_file was still gated', JSON.stringify(flash));
-      check(flash.ever === true, 'U3 null: welcome copy appeared only after the null startup-file answer was released', JSON.stringify(flash));
+      check(flash.beforeRelease === false, 'U3 empty: welcome copy never appeared while take_open_files was still gated', JSON.stringify(flash));
+      check(flash.ever === true, 'U3 empty: welcome copy appeared only after the empty startup queue was released', JSON.stringify(flash));
     } finally {
       await mock.close();
     }
   }
 
-  // C) Input race: typing while get_startup_file is delayed must never be overwritten by welcome.
+  // C) Input race: typing while take_open_files is delayed must never be overwritten by welcome.
   {
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
-      mock.startupFile = null;
       const { seen, gate } = gateStartupFile(mock);
       await p.goto(url, { waitUntil: 'networkidle' });
       await seen.promise;
@@ -352,7 +350,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       const p = mock.page;
       const F = 'C:\\ux3\\raced-file.md';
       mock.setFile(F, '# 启动参数文件\n\n启动参数文件正文。\n');
-      mock.startupFile = F;
+      mock.pendingOpenFiles.push(F);
       const { seen, gate } = gateStartupFile(mock);
       await p.goto(url, { waitUntil: 'networkidle' });
       await seen.promise;
@@ -394,14 +392,13 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
     }
   }
 
-  // E) Ctrl+N while a fresh desktop startup is still waiting for get_startup_file:
+  // E) Ctrl+N while a fresh desktop startup is still waiting for take_open_files:
   // the blank placeholder is claimed as a normal blank tab and the deferred
-  // welcome is cancelled when the check later returns null.
+  // welcome is cancelled when the check later returns an empty list.
   {
     const mock = await createNativeDesktop();
     try {
       const p = mock.page;
-      mock.startupFile = null;
       const { seen, gate } = gateStartupFile(mock);
       await p.goto(url, { waitUntil: 'networkidle' });
       await seen.promise;
@@ -425,7 +422,7 @@ await section('ux-desktop-fresh-startup-welcome-native', async () => {
       await mock.sleep(480);
       snap = await readEditor(p);
       ws = await mock.workspace();
-      check(!snap.text.includes('欢迎使用') && !snap.markdown.includes('欢迎使用 Lullquill') && snap.text.trim() === '' && snap.markdown === '', 'U2 desktop-pending: cancelled welcome never fills after get_startup_file returns null', JSON.stringify({ text: snap.text.slice(0, 80), markdown: snap.markdown.slice(0, 80) }));
+      check(!snap.text.includes('欢迎使用') && !snap.markdown.includes('欢迎使用 Lullquill') && snap.text.trim() === '' && snap.markdown === '', 'U2 desktop-pending: cancelled welcome never fills after take_open_files returns an empty list', JSON.stringify({ text: snap.text.slice(0, 80), markdown: snap.markdown.slice(0, 80) }));
       check(ws.tabs.length === 1 && ws.activeTabId === pendingId && snap.placeholder === '开始写作，或直接粘贴 Markdown…' && snap.saveText === '', 'U2 desktop-pending: tab stays the single clean ordinary blank tab after startup settles', JSON.stringify({ tabs: ws.tabs, placeholder: snap.placeholder, saveText: snap.saveText }));
 
       await p.locator('.tiptap').click();
