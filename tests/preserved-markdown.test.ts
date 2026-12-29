@@ -100,6 +100,69 @@ describe('preserved Markdown', () => {
     expect(session.editor!.view.dom.querySelector('a')?.textContent).toBe('未能解析');
   });
 
+  it('allows ordinary formatting changes alongside intact protected syntax on open and mode switch', () => {
+    const source = document.createElement('textarea');
+    const session = new EditorSession(document.createElement('div'), source, { onUpdate() {}, onSelection() {} });
+    cleanup.push(() => session.editor?.destroy());
+    const body = [
+      yaml, '标题\n====', '* 第一项[^甲]\n* 第二项', '看[资料][ref]，__重点__ 和 $x$。',
+      '|列一|列二|\n|:--|--:|\n|内容|更多|', definitions, comment, details, notes, '尾段',
+    ].join('\n\n') + '\n';
+    const tab = createTab({ baselineMarkdown: body, draftMarkdown: body });
+    expect(session.mount(tab, null)).toBeNull();
+    expect(session.sourceReason).toBeNull();
+    expect(session.isDirty()).toBe(false);
+    expect(session.getCurrentMarkdown()).toContain('- 第一项[^甲]');
+    session.enterSource();
+    source.value = body.replace('尾段', '尾段改');
+    session.recordEdit(tab);
+    expect(session.exitSource(tab)).toBe(true);
+    expect(session.isDirty()).toBe(true);
+    const saved = session.getCurrentMarkdown();
+    for (const part of [yaml, definitions, comment, details, notes, '[资料][ref]', '$x$', '尾段改']) {
+      expect(saved).toContain(part);
+    }
+    expect(normalizeMarkdown(mount(saved).getMarkdown())).toBe(saved);
+  });
+
+  it('only ignores presentation differences in real Markdown structures', () => {
+    for (const syntax of [yaml, comment, details, definitions, notes, '正文[^2]', '$x_1$', '<span>标签</span>']) {
+      expect(preservedMarkdownFallback(syntax + '\n\n* 项', syntax + '\n\n- 项')).toBeNull();
+    }
+    for (const [raw, changed] of [
+      ['---\ntitle: 标题\ntags:\n  * 一\n---', '---\ntitle: 标题\ntags:\n  - 一\n---'],
+      ['<!--\n* 备注\n-->', '<!--\n- 备注\n-->'],
+      ['<details>\n* 文字\n</details>', '<details>\n- 文字\n</details>'],
+      ['[^1]: 甲\n    * 乙', '[^1]: 甲\n    - 乙'],
+      ['$$\n* 数学\n$$', '$$\n- 数学\n$$'],
+      ['[ref]: ./旧.md', '[ref]: ./新.md'],
+      ['~~~md\n* 原文\n~~~', '~~~md\n- 原文\n~~~'],
+      ['- [ ] 待办', '- [x] 待办'],
+      ['1. 有序', '2. 有序'],
+      ['* 第一项\n* 第二项', '- 第一项\n  - 第二项'],
+      ['正文[^1] 和 $x$', '正文[^2] 和 $x$'],
+      ['|a|b|\n|:--|--:|\n|1|2|', '| a | b |\n| ---: | ---: |\n| 1 | 2 |'],
+      ['|a|b|\n|---|---|\n|1|2|3|', '| a | b |\n| --- | --- |\n| 1 | 2 |'],
+    ]) {
+      const before = [raw, '* 项', comment].join('\n\n');
+      const after = [changed, '- 项', comment].join('\n\n');
+      expect(preservedMarkdownFallback(before, after), raw).toBeTruthy();
+    }
+  });
+
+  it('keeps the destination of a linked image even without any other protected syntax', () => {
+    const raw = '[![许可](badge.png)](LICENSE)\n';
+    const session = new EditorSession(document.createElement('div'), document.createElement('textarea'), {
+      onUpdate() {}, onSelection() {},
+    });
+    cleanup.push(() => session.editor?.destroy());
+    const tab = createTab({ baselineMarkdown: raw, draftMarkdown: raw });
+    session.mount(tab, null);
+    expect(session.getCurrentMarkdown()).toBe(raw);
+    expect(session.isDirty()).toBe(false);
+    expect(preservedMarkdownFallback(raw, '![许可](badge.png)\n')).toBeTruthy();
+  });
+
   it('lets a recovered draft return to rich editing and change definitions in source', () => {
     const source = document.createElement('textarea');
     const session = new EditorSession(document.createElement('div'), source, { onUpdate() {}, onSelection() {} });
