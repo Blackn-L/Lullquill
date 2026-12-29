@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- |
 | 静态检查与生产构建 | `tsc --noEmit` + `tsc -p tsconfig.tools.json`（TypeScript 7.1.2）、Vite 8.4.5 | 应用严格类型与工具脚本独立类型检查、React/Tailwind/Rust 桥类型、theme-init 编译、可打包性 | Node ≥22.18 | 是 |
 | 前端单元测试 | Vitest、happy-dom，`tests/*.test.ts` | 编辑器往返与输入、工作区与恢复、查找替换、图片、主题、无障碍、包体预算和打包契约 | Node.js，版本见第 2 节 | 是（四平台） |
-| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **307 项**（当前目录文件操作 `document_actions` 42 项；只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
+| Rust 单元测试 | `cargo test --locked`，`src-tauri/src/*.rs` 内联模块 | 字数/可见正文/归一化/源码大纲、编码、换行、路径（按 OS 验证对应路径语义）、错误映射、原子写、URL 白名单、启动参数、关闭状态；新增恢复快照、字节指纹与 checked write、每目标锁、平台无覆盖发布、栅格魔数/资源命名/发布/改名/回滚/回收站/目录逃逸；Windows **308 项**（当前目录文件操作 `document_actions` 42 项；只读同目录列举 `folder` 20 项；`assets` 41 项），Unix 平台数量以 `cargo test -- --list` 为准（链接/Windows 大小写/非 UTF-8 用例平台条件编译） | Rust stable；Windows / Ubuntu / macOS arm64 / macOS x64 | 是（四平台） |
 | Rust 静态门禁 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式与零警告 | 同上 | 是（四平台） |
 | 文档站点构建 | VitePress 1.6.4，`docs/` | 使用指南、工程手册与截图可构建 | Node ≥22.18 | `Documentation` 工作流 |
 | 浏览器端到端 E2E | `scripts/e2e-check.ts` + playwright-core + 本机 Edge headless | 真实键鼠下的编辑、输入规则、粘贴、菜单、Dialog 焦点、Toast、大纲、源码、未保存流程、主题、响应式 | Windows CI `windows-latest` | 是（Windows job） |
@@ -215,6 +215,7 @@ node scripts/e2e-check.ts document-output
 - 2026-12-25 的 v0.1.4 候选版在 Windows 上完成构建，Vitest 505 项和 Edge 53 组共 2,548 项通过，浏览器控制台无错误。
 - 2026-12-26 的 v0.1.4 本地未签名安装包完成静默安装旧版、运行中从 0.1.3 升级、同版本重装和卸载。检查过快捷方式、Markdown 打开方式、默认应用保留、首次启动、Microsoft Pinyin 输入和用户数据恢复。
 - 当时的 release 安装包 SHA-256 为 `87B582AFE5EEE65E032F6FA2B0CBE1D0883C95E89EA1408DE582747868B363F7`。正式下载文件以对应版本的 `SHA256SUMS.txt` 为准。
+- 2026-12-29 的 v0.1.8 候选提交 `553bc21` 在 Windows 上通过 `npm run tauri -- build --no-bundle` 构建，使用 WebView2 `159.0.4402.78` 和 Microsoft Print to PDF 复验。含中文、图片、代码块及 20 行表格的文稿从 `Ctrl+P` 预览和系统对话框打印均为 4 页，逐页渲染一致。跨页表头、表格末行和文末标记完整，页面未混入应用控件。两条路径取消后均能再次打印，随后导出 PDF 也为 4 页，原文 SHA-256 一致。本次覆盖虚拟打印机，物理打印机和其他 WebView2 版本待验。
 - 尚待实机复核的场景包括交互安装向导、Restart Manager 关闭确认、缺失或损坏的卸载程序、其他输入法和物理 macOS / Linux 设备。
 
 #### 导出与写作功能实机复核

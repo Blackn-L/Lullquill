@@ -19,7 +19,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.7** adds current-folder file actions, H1-based filenames for new documents, a wider responsive reading column, and a source-mode reading-position fix. See the [changelog](CHANGELOG.md).
+> **v0.1.8** adds PDF preview, opens files in tabs in the existing desktop window, and fixes truncated printouts on Windows. See the [changelog](CHANGELOG.md).
 
 ## Why Lullquill
 
@@ -30,6 +30,13 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 - **Extension seams built in.** Themes follow one complete contract, generic controls come from shadcn/ui, native work is isolated behind a typed bridge, and the desktop chrome is independent from the document controller.
 
 ## Features
+
+### New in v0.1.8
+
+- **PDF preview.** In **File → Export PDF…**, browse pages, zoom in, and check page breaks as you change paper size, orientation, or margins. The desktop app saves the PDF you previewed. Press `Esc` to return to the editor.
+- **One desktop window.** Launching Lullquill again brings the existing window forward. Each new file gets a tab. Reopening a file selects its tab and keeps your unsaved edits.
+- **Windows printing.** Both `Ctrl+P` and the system print dialog now print the full document across pages, without the editor UI.
+- **Markdown editing.** Equivalent changes to list markers, heading syntax, and table spacing trigger fewer unnecessary switches to source mode. The editor keeps the source when conversion could lose content such as a link around an image.
 
 ### New in v0.1.7
 

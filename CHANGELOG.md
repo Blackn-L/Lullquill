@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-29
+
 ### 新增
 
 - **PDF 导出预览**　可在导出窗口翻页、缩放并查看排版设置的效果。桌面版保存预览中的同一份 PDF，浏览器版的最终分页以打印对话框为准。
@@ -230,7 +232,8 @@ Lullquill `0.1.1` 是面向高频写作工作流的可靠性与无障碍更新�
 - 不含导出/打印、查找替换、拼写检查、自动保存/崩溃恢复、拖放打开、图片上传、公式/Mermaid/脚注、协同编辑、插件、多标签页或最近文件。
 - 无内置自动更新；界面暂为简体中文。
 
-[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/Blackn-L/Lullquill/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.8
 [0.1.7]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.7
 [0.1.6]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Blackn-L/Lullquill/releases/tag/v0.1.5
