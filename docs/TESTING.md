@@ -61,7 +61,7 @@ Rust 测试使用临时目录并在 `Drop` 时清理。`LULLQUILL_URL` 和 `EDGE
 
 ### `tests/source-positions.test.ts`
 
-真实 TipTap 文档与 Markdown 源文本的双向位置映射：重复文本、围栏代码块空行、表格重复单元格、内嵌/链接图片、链接目标与嵌套标题重复词、转义标点与 HTML 实体、`[!NOTE]` 编码提示块后的后续段落、代码内实体/转义保持字面量，以及原始 YAML/注释/脚注/公式等受保护原子的边界与往返。
+真实 TipTap 文档与 Markdown 源文本的双向位置映射覆盖重复文本、围栏代码块空行、表格重复单元格、内嵌/链接图片、链接目标与嵌套标题重复词、有序列表中的行尾标记、紧邻加粗标记的转义标点与 HTML 实体、`[!NOTE]` 编码提示块后的后续段落、代码内实体/转义保持字面量，以及原始 YAML/注释/脚注/公式等受保护原子的边界与往返。
 
 ### `tests/text.test.ts`
 
@@ -96,8 +96,8 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `tests/find-replace.test.ts`：字面量转义（含 `$&`/`$1`/`$$`、Unicode、emoji、重叠与全词边界）、富文本跨 marks/不跨 block、源码偏移、真实 TipTap decorations 不修改文档、替换单个/全部及撤销、查找栏选项、输入法/快捷键隔离、源码镜像/选区、切标签与恢复恢复后的状态。
 - `tests/images.test.ts`：MIME/扩展与 base64、文件名清理/保留 Unicode/Windows 保留名、相对路径规范化与引用提取/重写（内联、引用式、HTML、代码忽略）、引用/未引用/缺失分类、真实 TipTap 改名、控制器粘贴/拖放/原生路径/≤20 MiB/身份守卫/fake gateway、资源管理 UI 列表/重命名/仅未引用清理/错误恢复。
 - `tests/folder.test.ts`：`buildFolderView` 的活动/已打开/未保存（含 forceDirty）状态与标题优先级、`activeTabId` 精确匹配、未命名空路径不匹配、保持后端顺序与 openCount 去重、Windows 忽略大小写/双分隔符与 POSIX 精确路径语义、`folderLabel` 防御、`folderNameFromPath` 根目录/相对名/反斜杠字面量。
-- `tests/file-name.test.ts`：Markdown 文件名校验矩阵（扩展名、大小写、隐藏名、空白、末尾点、路径分隔符、C0/C1 控制字符、Windows 保留字符与设备名、UTF-16 255 长度边界）、`replaceFileNameInPath` 的 Windows/POSIX/根目录/中文空格路径语义，以及 `suggestedMarkdownFileName` 的首个 H1 提取（跳过 YAML、围栏代码与 HTML 注释）、Setext H1、Markdown/实体清理、非法字符替换、Windows 保留设备名回退与 255 UTF-16 截断。
-- `tests/file-rename.test.ts`：`WorkspaceController.renameFile` 更新标签、最近文件（保留阅读位置）与关闭记录；`openRenameDialog` 预填/选区/内联校验/busy/错误与取消；真实 `LullquillApp` 的脏/干净恢复快照、等待保存、同名占用、打开位置与剪贴板 fallback。
+- `tests/file-name.test.ts` 覆盖 Markdown 文件名校验（扩展名、大小写、隐藏名、空白、末尾点、路径分隔符、C0/C1 控制字符、Windows 保留字符与设备名）、`replaceFileNameInPath` 的 Windows/POSIX/根目录/中文空格路径语义，以及 `suggestedMarkdownFileName` 的首个 H1 提取（跳过 YAML、围栏代码与 HTML 注释）、Setext H1、Markdown/实体清理、非法字符替换与 Windows 保留设备名回退。中文和表情符号的校验与截断按 Windows 的 255 个 UTF-16 单元或 macOS、Linux 的 255 个 UTF-8 字节测试。
+- `tests/file-rename.test.ts` 覆盖 `WorkspaceController.renameFile` 更新标签、最近文件（保留阅读位置）与关闭记录，`openRenameDialog` 预填/选区/内联校验/busy/错误与取消，真实 `LullquillApp` 的脏/干净恢复快照、等待保存、同名占用、打开位置与剪贴板 fallback，以及重命名与慢读取、另存为、关闭窗口的并发场景。
 - `tests/about-github.test.ts`：关于页 GitHub 仓库链接常量与 `package.json` homepage 一致、安全 `rel`/可访问名称/Star 文案、仅桌面经 `openExternal` 且无 `window.open`/新窗口回退、≥40px 语义令牌目标与 `focus-visible` 轮廓。
 - `tests/theme.test.ts`、`tests/accessibility.test.ts`、`tests/bundle-budget.test.ts`、`tests/bridge-contract.test.ts` 的 v0.1.3 扩展：三主题 `--lq-shadow-tab` 令牌值；静止活动标签只带外阴影无 accent 内阴影、焦点为画布隔层 + 实色焦点环、视口 3px 出血与 38px 栏高；`folder-menu.tsx` 保持在懒加载模块清单；`list_folder_markdown_files` 参数/结果与拒绝错误透传。
 - `tests/accessibility.test.ts` 的宽屏契约：编辑列 `max-width: clamp(860px, 48vw, 1120px)` 保留 860px 下限并在 2K 视口扩展至 1120px。
@@ -111,7 +111,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `card_export.rs` 测试格式校验、保留文件名、重复导出和失败清理。桌面验收时在同一目录连续导出两批，确认生成不同文件夹、页码顺序正确，再取消单页保存并核对源文稿。
 
 - `tests/export-render.test.ts` 覆盖双模式内容提取、选区、代码高亮、表格、任务列表、图片及链接过滤、HTML 转义和剪贴板双格式。
-- `tests/pdf-dialog.test.ts` 覆盖纸张、方向、边距、主题、内容开关、取消和平台提示。
+- `tests/pdf-dialog.test.ts` 覆盖纸张、方向、边距、主题、内容开关、平台提示、预览翻页、旧预览失效、失败重试和取消清理。
 - `tests/focus-mode.test.ts` 覆盖专注布局切换、退出按钮、选区、滚动及标签切换。
 - `tests/folder.test.ts` 和 `tests/images.test.ts` 还覆盖文件名筛选、路径去重、混合拖放和交互阻断。
 
@@ -133,7 +133,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 
 ## 5. Rust 单元测试
 
-`printing.rs` 测试覆盖非法纸张、目标文件冲突和不完整 PDF 的写入保护。`assets.rs` 验证相对图片、目录越界、链接和格式伪装。下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
+`printing.rs` 测试覆盖非法纸张、目标文件冲突、预览替换与一次性保存，以及不完整 PDF 的写入保护。`assets.rs` 验证相对图片、目录越界、链接和格式伪装。下表是 Windows v0.1.3 的历史测试分布。平台条件编译会影响用例数量，当前列表可用下方命令查看。
 
 | 模块 | 数量 | 覆盖点 |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ node scripts/e2e-check.ts document-output
 | `layout.ts`、`mode-switch.ts` | 1180/1920/2560 编辑列宽度与大纲居中、无横向溢出；排版与源码切换保留光标、选区和当前可见段落，包括开头含 `[!NOTE]` 实体转义提示块的文档 |
 | `focus-mode.ts` | 两种模式下的切换、选区和滚动、大纲偏好、查找栏的 Esc 优先级与窄屏退出 |
 | `document-drop.ts` | 模拟原生多文件和混合拖放，检查标签复用、未保存草稿与慢读期间的输入 |
-| `document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 选项与取消、打印媒体、浏览器 PDF 生成和草稿保护 |
+| `document-output.ts`、`long-document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 预览与实际页数、翻页、缩放、设置更新、取消清理、打印媒体、浏览器 PDF 生成和草稿保护 |
 | `find-*.ts`、`image-manager.ts` | 富文本和源码查找替换、撤销、换行定位、命中对比度、图片管理 |
 | 布局、菜单、快捷键、输入规则、主题与无障碍模块 | 编辑、粘贴、菜单和对话框、窄屏重排、颜色对比、键盘焦点、滚动及大纲动画 |
 
@@ -219,7 +219,7 @@ node scripts/e2e-check.ts document-output
 
 #### 导出与写作功能实机复核
 
-1. 冷启动后首次导出含中文、图片、代码和跨页表格的文档，再连续导出。用 PDF 阅读器核对纸张方向、四边留白、正文选择与复制、表格首尾和页码。Mac 同时检查系统页眉开关。
+1. 冷启动后预览含中文、图片、代码和跨页表格的文档，翻页、缩放，连续切换纸张方向与边距。确认预览更新后再保存，核对 PDF 阅读器中的页数、四边留白、正文选择与复制、表格首尾和页码。Mac 同时检查系统页眉开关。
 2. 验证取消选择文件、打印面板取消、覆盖确认和只读目标。核对原文、已有导出文件及未保存状态。Windows 和 Linux 需分别检查 WebView2、WebKitGTK 实际生成的 PDF。
 3. 断网打开导出的 HTML，确认相对路径图片可见，远程图片显示替代文字。向富文本和纯文本应用分别粘贴选区与全文。
 4. 从文件管理器拖入多篇文档和图片。用系统中文输入法搜索文件名，确认选词时不会打开文件。切换专注布局并检查窗口控件与退出焦点。
