@@ -9,10 +9,12 @@ function pageRules(layout: PrintLayout, exporting: boolean): HTMLStyleElement {
   const style = document.createElement('style');
   // Leave printer and paper selection to the user in the normal Print dialog.
   const size = exporting ? `size: ${widthMm}mm ${heightMm}mm;` : '';
+  // An explicit margin box suppresses WebView2's default date and window title.
+  const header = desktop.isTauri && PLATFORM === 'windows' && !exporting ? '@top-center { content: ""; }' : '';
   const footer = pageNumbers && !(desktop.isTauri && PLATFORM === 'macos')
     ? '@bottom-center { content: counter(page); font: 9pt sans-serif; color: #59636e; }'
     : '';
-  style.textContent = `@page { ${size} margin: ${marginMm}mm; ${footer} }`;
+  style.textContent = `@page { ${size} margin: ${marginMm}mm; ${header} ${footer} }`;
   return style;
 }
 
@@ -129,6 +131,21 @@ export async function withPrintDocument<T>(
   }
 }
 
+// WebView2 can return from print() before the preview reads the page. Listen
+// first so a blocking dialog can also fire afterprint before print() returns.
+function printWindow(): Promise<boolean> {
+  return new Promise(resolve => {
+    const finish = () => resolve(true);
+    window.addEventListener('afterprint', finish, { once: true });
+    try {
+      window.print();
+    } catch (error) {
+      window.removeEventListener('afterprint', finish);
+      throw error;
+    }
+  });
+}
+
 export async function printArticle(
   article: HTMLElement,
   name: string | null,
@@ -137,10 +154,9 @@ export async function printArticle(
   onMissing?: (image: HTMLImageElement) => void,
 ): Promise<boolean> {
   const root = await preparePrintArticle(article, options);
-  return withPrintDocument(root, options, name !== null, async layout => {
+  return withPrintDocument(root, options, name !== null, layout => {
     if (!desktop.isTauri || (PLATFORM === 'windows' && name === null)) {
-      window.print();
-      return true;
+      return printWindow();
     }
     return desktop.printDocument(name, path, layout);
   }, onMissing);

@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { contextOptions, installPageHelpers } from './browser.ts';
-import { browser, check, createNativeDesktop, eq, mockRoot, nativeDeferred, section, url } from './harness.ts';
+import { browser, check, createNativeDesktop, eq, mockRoot, nativeDeferred, section, shots, url } from './harness.ts';
+
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=';
 
 await section('browser-document-output', async () => {
   // A shared context can contain recovery drafts from previous editing checks.
@@ -9,7 +11,10 @@ await section('browser-document-output', async () => {
     await p.addInitScript(installPageHelpers);
     await p.goto(url, { waitUntil: 'networkidle' });
     await p.evaluate(() => {
-      window.print = () => { document.body.dataset.printed = document.querySelector('#print-document h1')?.textContent ?? ''; };
+      window.print = () => {
+        document.body.dataset.printed = document.querySelector('#print-document h1')?.textContent ?? '';
+        window.dispatchEvent(new Event('afterprint'));
+      };
       const text = '# 未保存的标题\n\n' + '正文段落\n\n'.repeat(120);
       window.__lqTest.editor.commands.setContent(text, { contentType: 'markdown' });
     });
@@ -30,13 +35,95 @@ await section('browser-document-output', async () => {
   }
 });
 
+await section('windows-document-output', async () => {
+  const mock = await createNativeDesktop();
+  try {
+    const p = mock.page;
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    const rows = Array.from({ length: 19 }, (_, i) => `| ${i + 1} | ${'跨页表格正文'.repeat(20)} |`);
+    rows.push('| 末行 | TABLE-END |');
+    mock.startupFile = path.join(mockRoot, '打印验收.md');
+    mock.setFile(mock.startupFile, [
+      '# PRINT-START', '中文正文段落。\n\n'.repeat(36), `![插图](${png})`, '```\nCODE-END\n```',
+      ['| 编号 | TABLE-HEADER |', '| --- | --- |', ...rows].join('\n'), 'DOCUMENT-END',
+    ].join('\n\n'));
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await mock.waitReady();
+    const snapshot = p.locator('#print-document');
+    const pageRuleCount = () => p.locator('head style').evaluateAll(styles =>
+      styles.filter(style => style.textContent?.includes('@page')).length);
+    await p.evaluate(() => {
+      window.print = () => { throw new Error('无法启动打印预览'); };
+    });
+    await p.keyboard.press('Control+p');
+    await p.locator('.toast').filter({ hasText: '无法启动打印预览' }).waitFor();
+    eq(await snapshot.count(), 0, 'failed print removes the snapshot and allows retry');
+    eq(await pageRuleCount(), 0, 'failed print releases page rules');
+
+    await p.evaluate(() => {
+      // WebView2 can return before the preview has even read the document.
+      let calls = 0;
+      window.print = () => { document.body.dataset.printCalls = String(++calls); };
+    });
+    await p.keyboard.press('Control+p');
+    await p.waitForFunction(() => document.body.dataset.printCalls === '1');
+    await p.emulateMedia({ media: 'print' });
+    check(await snapshot.isVisible() && await p.locator('#app').isHidden(), 'delayed preview shows only the article');
+    eq(await snapshot.locator('img').count(), 1, 'the image survives the return from window.print');
+    eq(await pageRuleCount(), 1, 'page rules stay active in the preview');
+    await p.emulateMedia({ media: null });
+    await p.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    await snapshot.waitFor({ state: 'detached' });
+    eq(await pageRuleCount(), 0, 'cancelling the preview releases page rules');
+
+    await p.locator('#menubar-button-file').click();
+    await p.locator('[data-menu-item="file.print"]').click();
+    await p.waitForFunction(() => document.body.dataset.printCalls === '2');
+    await p.keyboard.press('Control+p');
+    // Switching to the system dialog may change focus and print media before the final render.
+    await p.emulateMedia({ media: 'print' });
+    await p.emulateMedia({ media: null });
+    await p.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    const bytes = await p.pdf({
+      format: 'A4', displayHeaderFooter: true, printBackground: true, path: path.join(shots, 'windows-print.pdf'),
+    });
+    await snapshot.waitFor({ state: 'detached' });
+    eq(await p.evaluate(() => document.body.dataset.printCalls), '2', 'a second print cannot replace a pending job');
+    eq(await p.locator('html.is-printing').count(), 0, 'Edge afterprint releases print mode');
+    eq(await pageRuleCount(), 0, 'printing releases page rules');
+
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = getDocument({ data: new Uint8Array(bytes) });
+    try {
+      const pdf = await task.promise;
+      check(pdf.numPages > 1, 'regular printing spans multiple pages');
+      const pages: string[] = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const content = await (await pdf.getPage(i)).getTextContent();
+        pages.push(content.items.map(item => 'str' in item ? item.str : '').join('').replace(/\s/g, ''));
+      }
+      const text = pages.join('').normalize('NFKC');
+      check(pages[0].includes('PRINT-START') && text.includes('CODE-END'), 'printed text includes the heading and code');
+      check(pages.filter(page => page.includes('TABLE-HEADER')).length > 1, 'printed pages repeat the table header');
+      check(text.includes('TABLE-END') && pages.at(-1)?.includes('DOCUMENT-END'), 'printed text reaches the end');
+      check(!/Lullquill|localhost|127\.0\.0\.1|文件编辑|源码模式/i.test(text), 'no app chrome or WebView headers');
+    } finally {
+      await task.destroy();
+    }
+  } finally {
+    await mock.close();
+  }
+});
+
 await section('document-output', async () => {
   const mock = await createNativeDesktop();
   const printGate = nativeDeferred();
   try {
     const p = mock.page;
     const file = path.join(mockRoot, '草稿.md');
-    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=';
     mock.startupFile = file;
     mock.setFile(file, '# 磁盘基线\n');
     mock.setFile('图片/图 1.png', png);
@@ -58,6 +145,7 @@ await section('document-output', async () => {
       });
       window.print = () => {
         document.body.dataset.printText = document.querySelector('#print-document')?.textContent ?? '';
+        window.dispatchEvent(new Event('afterprint'));
       };
       window.__lqTest.editor.commands.setContent('前**富文本**后', { contentType: 'markdown' });
       window.__lqTest.editor.commands.setTextSelection({ from: 2, to: 5 });

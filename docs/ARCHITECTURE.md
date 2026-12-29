@@ -331,7 +331,7 @@ flowchart TB
 - 桌面端通过 `export_card_images` 保存。批量导出先将编号图片写入所选目录下的临时子目录，再整体改名，遇到重名时另取目录名。浏览器直接下载单张图片，多张时动态加载 `fflate` 打包为 ZIP。
 - 快照在独立 DOM 中保留原始图片路径。同一张相对路径图片按文档目录读取一次。对无法嵌入的图片使用替代文字。`safeArticle` 按标签和属性白名单重建快照。离线 HTML 内嵌样式和 CSP，剪贴板在用户手势中提交 HTML 与纯文本两种格式。
 - `prepareOutput` 在清洗后的副本上生成标题 ID、目录、脚注链接、MathML 与 Mermaid 位图。WebKit 导出 PDF 时根据纸张和字体测量普通长表格，按完整行分组并重复表头。含合并单元格的表格由打印引擎分页。
-- `printArticle` 在屏幕外预排版，等待图片和字体就绪后调用打印。打印媒体样式仅展示 `#print-document`，完成或异常后清理快照和动态页规则。浏览器预览及 Windows 普通打印使用 `window.print()`。
+- `printArticle` 在屏幕外预排版，等待图片和字体就绪后调用打印。打印媒体样式仅展示 `#print-document`。浏览器和 Windows 普通打印在调用 `window.print()` 前监听 `afterprint`，收到事件或调用抛错后才清理快照、打印样式和动态页规则。Windows 普通打印用空白页眉覆盖 WebView2 默认的日期和窗口标题。
 - Windows 用 WebView2 `PrintToPdf`。Mac 上应用最低支持 macOS 10.15，打印和 PDF 导出使用 macOS 11+ 的 `WKWebView` 异步 `NSPrintOperation`，页码与系统页眉联动。Linux 用 WebKitGTK `PrintOperation`，导出时限定 GTK 文件打印后端。后两者也负责系统打印面板。
 - Rust 端保管系统保存面板返回的路径。PDF 先写入独立临时目录，检查文件头和结束标记后再写入目标。PDF 与 HTML 共用同目录临时文件和原子发布逻辑。创建时拒绝覆盖竞态目标，替换前在路径锁内复核确认时的文件指纹。
 
