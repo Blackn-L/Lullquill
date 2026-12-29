@@ -32,6 +32,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::UpdateState::default())
+        .manage(printing::PdfPreview::default())
         .setup(|app| {
             versions::init(app.handle());
             Ok(())
@@ -70,6 +71,8 @@ fn main() {
             commands::write_markdown_file_checked,
             assets::save_with_images::write_markdown_with_images_checked,
             printing::print_document,
+            printing::preview_pdf,
+            printing::discard_pdf_preview,
             printing::export_html,
             card_export::export_card_images,
             commands::read_export_image,

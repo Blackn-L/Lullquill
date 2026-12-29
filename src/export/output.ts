@@ -7,9 +7,10 @@ import { preloadModalRuntime, type ModalHost } from '../ui/modal';
 import { notify } from '../ui/toaster';
 import type { CardContent, CardScope } from './cards/types';
 import { copyRichText } from './clipboard';
-import { DEFAULT_PDF_OPTIONS } from './layout';
+import { DEFAULT_PDF_OPTIONS, printLayout, type PdfOptions } from './layout';
 import { initialToc } from './navigation';
-import { captureDocument, exportHtmlAsync, isRasterDataUrl, prepareOutput } from './render';
+import { captureDocument, exportHtmlAsync, isRasterDataUrl, prepareOutput, withoutImages } from './render';
+import type { PreviewLoader } from './pdf-preview';
 
 export type OutputCommand = 'file.exportPdf' | 'file.exportHtml' | 'file.exportCards' | 'file.exportQuote'
   | 'file.print' | 'edit.copyRich';
@@ -119,10 +120,64 @@ async function exportCards(context: OutputContext, name: string, quote: boolean)
   });
 }
 
+let nextPreviewId = 0;
+
+async function exportPdf(
+  context: OutputContext, name: string, article: HTMLElement,
+  onMissing: (image: HTMLImageElement) => void, imageWarning: () => string,
+): Promise<PdfOptions | null> {
+  const [{ openPdfDialog }, { previewPdf }] = await Promise.all([
+    import('../ui/pdf-dialog'), import('./pdf-preview'), preloadModalRuntime(),
+  ]);
+  if (!context.canShowDialog()) return null;
+  const { path, host } = context;
+  const textOnly = withoutImages(article);
+  let embedded: Promise<void> | undefined;
+  async function content(options: PdfOptions) {
+    if (!options.images) return textOnly;
+    embedded ??= embedImages(article, path, true, onMissing);
+    await embedded;
+    return article;
+  }
+
+  // A WebView has one print surface. Let an outstanding native print finish
+  // before replacing it and skip any superseded intermediate settings.
+  let pending = Promise.resolve();
+  const previewId = ++nextPreviewId;
+  let ready: PdfOptions | undefined;
+  const load: PreviewLoader = (options, signal) => {
+    const job = pending.then(async () => {
+      signal.throwIfAborted();
+      const snapshot = await content(options);
+      signal.throwIfAborted();
+      ready = undefined;
+      const preview = await previewPdf(snapshot, options, previewId, signal);
+      if (options.images) preview.warning = imageWarning();
+      ready = options;
+      return preview;
+    });
+    pending = job.then(() => {}, () => {});
+    return job;
+  };
+  try {
+    const chosen = await openPdfDialog(host, !desktop.isTauri, initialToc(article), load);
+    if (!chosen) return null;
+    if (desktop.isTauri && ready === chosen) {
+      return await desktop.printDocument(name, path, printLayout(chosen), previewId) ? chosen : null;
+    }
+    // Browser printing and explicitly exporting after a preview failure.
+    const { printArticle } = await import('./print');
+    return await printArticle(await content(chosen), name, path, chosen, onMissing) ? chosen : null;
+  } finally {
+    await pending;
+    if (desktop.isTauri) await desktop.discardPdfPreview(previewId);
+  }
+}
+
 export async function outputDocument(command: OutputCommand, context: OutputContext): Promise<void> {
   // Snapshot both content and path before the first await. The live editor can
   // be destroyed on a tab switch, and the draft can differ from the saved file.
-  const { editor, source, path, title, host } = context;
+  const { editor, source, path, title } = context;
   const name = fileNameFromPath(title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') || '未命名';
   if (command === 'file.exportCards' || command === 'file.exportQuote') {
     return exportCards(context, name, command === 'file.exportQuote');
@@ -132,15 +187,6 @@ export async function outputDocument(command: OutputCommand, context: OutputCont
   const selected = copying && source && source.selectionStart !== source.selectionEnd;
   const raw = selected ? source.value.slice(source.selectionStart, source.selectionEnd) : source?.value ?? null;
   const article = captureDocument(editor, raw, copying);
-  let options = DEFAULT_PDF_OPTIONS;
-  if (command === 'file.exportPdf') {
-    const [{ openPdfDialog }] = await Promise.all([import('../ui/pdf-dialog'), preloadModalRuntime()]);
-    if (!context.canShowDialog()) return;
-    const chosen = await openPdfDialog(host, !desktop.isTauri, initialToc(article));
-    if (!chosen) return;
-    options = chosen;
-  }
-
   let missing = 0;
   let example = '';
   function onMissing(image: HTMLImageElement): void {
@@ -151,17 +197,23 @@ export async function outputDocument(command: OutputCommand, context: OutputCont
       example = Array.from(label).slice(0, 20).join('');
     }
   }
-  const pending = options.images
-    ? embedImages(article, path, copying || command === 'file.exportHtml', onMissing)
-    : Promise.resolve();
-  if (!options.images) article.querySelectorAll('img').forEach(image => image.remove());
+  function imageWarning(): string {
+    if (!missing) return '';
+    const detail = example ? `（${missing > 1 ? '如' : ''}“${example}”）` : '';
+    return `${missing} 张图片${detail}无法离线嵌入，已用文字代替。`;
+  }
   let message = '';
-  if (copying) {
+  if (command === 'file.exportPdf') {
+    const chosen = await exportPdf(context, name, article, onMissing, imageWarning);
+    if (!chosen) return;
+    if (!chosen.images) missing = 0;
+    if (desktop.isTauri) message = '已导出 PDF';
+  } else if (copying) {
     // WebKit requires the clipboard call in the original click/keyboard task.
-    await copyRichText(pending.then(() => article));
+    await copyRichText(embedImages(article, path, true, onMissing).then(() => article));
     message = '已复制为富文本';
   } else if (command === 'file.exportHtml') {
-    await pending;
+    await embedImages(article, path, true, onMissing);
     const html = await exportHtmlAsync(article, name, theme);
     if (desktop.isTauri) {
       if (!await desktop.exportHtml(name, path, html)) return;
@@ -171,14 +223,11 @@ export async function outputDocument(command: OutputCommand, context: OutputCont
       message = '已开始下载 HTML';
     }
   } else {
-    const [{ printArticle }] = await Promise.all([import('./print'), pending]);
-    const exporting = command === 'file.exportPdf';
-    if (!await printArticle(article, exporting ? name : null, path, options, onMissing)) return;
-    if (desktop.isTauri && exporting) message = '已导出 PDF';
+    const [{ printArticle }] = await Promise.all([import('./print'), embedImages(article, path, false, onMissing)]);
+    if (!await printArticle(article, null, path, DEFAULT_PDF_OPTIONS, onMissing)) return;
   }
   if (missing) {
-    const detail = example ? `（${missing > 1 ? '如' : ''}“${example}”）` : '';
-    const warning = `${missing} 张图片${detail}无法离线嵌入，已用文字代替。`;
+    const warning = imageWarning();
     notify(message ? `${message}。${warning}` : warning, 'info');
   } else if (message) {
     notify(message);

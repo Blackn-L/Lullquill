@@ -24,7 +24,9 @@ export interface CommandArgs {
   read_export_image: { documentPath: string; relativePath: string };
   export_html: { name: string; documentPath: string | null; html: string };
   export_card_images: { name: string; documentPath: string | null; format: 'png' | 'jpeg'; images: string[] };
-  print_document: { name: string | null; documentPath: string | null; options: PrintLayout };
+  preview_pdf: { previewId: number; options: PrintLayout };
+  discard_pdf_preview: { previewId: number };
+  print_document: { name: string | null; documentPath: string | null; options: PrintLayout; previewId?: number };
   write_markdown_file: { path: string; content: string };
   file_stamp: { path: string };
   save_recovery_snapshot: { snapshot: RecoverySnapshot };
@@ -54,7 +56,7 @@ export interface CommandArgs {
 type Command = keyof CommandArgs;
 export type NativeRequest = { [K in Command]: [cmd: K, args: CommandArgs[K]] }[Command];
 type NativeCall = { [K in Command]: { cmd: K; args: CommandArgs[K] } }[Command];
-export type NativeResponse = string | number | boolean | null | MarkdownFile | FileStamp | CheckedWriteResult
+export type NativeResponse = string | number | boolean | null | ArrayBuffer | MarkdownFile | FileStamp | CheckedWriteResult
   | RecoverySnapshot[] | VersionEntry[] | FolderListing | { path: string; name: string }
   | NativeSourceAnalysis | NativeTextStats;
 
@@ -69,7 +71,14 @@ export function installNativeBridge() {
   const callbacks = new Map<number, { callback: EventCallback<unknown>; once: boolean }>();
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
-    invoke: (cmd, args) => window.__lqNativeInvoke(cmd, args),
+    async invoke(cmd, args) {
+      const value = await window.__lqNativeInvoke(cmd, args);
+      // Playwright bindings serialize results as JSON. Tauri returns binary PDF data.
+      if (cmd === 'preview_pdf' && typeof value === 'string') {
+        return Uint8Array.from(atob(value), char => char.charCodeAt(0)).buffer;
+      }
+      return value;
+    },
     transformCallback(callback, once = false) {
       const id = nextId++;
       callbacks.set(id, { callback, once });
@@ -268,6 +277,10 @@ export class NativeDesktop {
         return this.files.get(args.relativePath) ?? null;
       case 'export_card_images':
         return this.cardExportResult;
+      case 'preview_pdf':
+        return (await this.page.pdf({ preferCSSPageSize: true, printBackground: true })).toString('base64');
+      case 'discard_pdf_preview':
+        return null;
       case 'export_html':
       case 'print_document':
         return true;

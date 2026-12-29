@@ -169,8 +169,16 @@ export const desktop = {
     return invoke<boolean>('export_html', { name, documentPath, html });
   },
 
-  async printDocument(name: string | null, documentPath: string | null, options: PrintLayout): Promise<boolean> {
-    return invoke<boolean>('print_document', { name, documentPath, options });
+  async previewPdf(previewId: number, options: PrintLayout): Promise<ArrayBuffer> {
+    return invoke<ArrayBuffer>('preview_pdf', { previewId, options });
+  },
+
+  async discardPdfPreview(previewId: number): Promise<void> {
+    return invoke<void>('discard_pdf_preview', { previewId });
+  },
+
+  async printDocument(name: string | null, documentPath: string | null, options: PrintLayout, previewId?: number): Promise<boolean> {
+    return invoke<boolean>('print_document', { name, documentPath, options, previewId });
   },
 
   async writeMarkdownFile(path: string, content: string): Promise<string> {

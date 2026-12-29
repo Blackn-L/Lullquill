@@ -60,12 +60,11 @@ await section('technical-nodes', async () => {
       'bad diagrams remain readable and no active SVG or network resource enters the snapshot');
 
     mock.beforeInvoke = async (cmd, _args, _desktop) => {
-      if (cmd === 'print_document') await printGate.promise;
+      if (cmd === 'preview_pdf') await printGate.promise;
     };
     await page.locator('#menubar-button-file').click();
     await page.locator('[data-menu-item="file.exportPdf"]').click();
-    await page.locator('.modal--pdf [data-action="submit"]').click();
-    await mock.waitUntil(() => mock.calls.some(call => call.cmd === 'print_document'));
+    await mock.waitUntil(() => mock.calls.some(call => call.cmd === 'preview_pdf'));
     const sheet = page.locator('#print-document');
     eq(await sheet.locator('math mfrac').count(), 1, 'the printed fraction is typeset');
     check(await sheet.locator('img[alt="Mermaid 图表"]').first().evaluate(node =>
@@ -73,6 +72,9 @@ await section('technical-nodes', async () => {
       'the print engine receives a decoded diagram');
     printGate.resolve();
     await sheet.waitFor({ state: 'detached' });
+    await page.locator('.pdf-sheet canvas').waitFor();
+    await page.locator('.modal--pdf [data-action="submit"]').click();
+    await mock.waitUntil(() => mock.calls.some(call => call.cmd === 'print_document'));
     eq(requests.length, 0, 'rendering and exporting untrusted input never fetches an image');
   } finally {
     printGate.resolve();

@@ -81,17 +81,10 @@ function paginateWebKit(root: HTMLElement, layout: PrintLayout): void {
   }
 }
 
-/** Only the sanitized snapshot is visible to the printing engine. */
-export async function printArticle(
-  article: HTMLElement,
-  name: string | null,
-  path: string | null,
-  options: PdfOptions,
-  onMissing?: (image: HTMLImageElement) => void,
-): Promise<boolean> {
+export async function preparePrintArticle(article: HTMLElement, options: PdfOptions): Promise<HTMLElement> {
   const root = await prepareOutput(article, options.toc);
   const layout = printLayout(options);
-  root.id = 'print-document';
+  root.classList.add('print-article');
   root.setAttribute('aria-hidden', 'true');
   root.dataset.theme = options.theme;
   root.style.setProperty('--print-content-width', `${layout.widthMm - 2 * layout.marginMm}mm`);
@@ -100,7 +93,20 @@ export async function printArticle(
   if (!options.highlight) {
     for (const code of root.querySelectorAll('pre code')) code.replaceChildren(code.textContent ?? '');
   }
-  const rules = pageRules(layout, name !== null);
+  return root;
+}
+
+/** Only the sanitized snapshot is visible to the printing engine. */
+export async function withPrintDocument<T>(
+  root: HTMLElement,
+  options: PdfOptions,
+  exporting: boolean,
+  output: (layout: PrintLayout) => Promise<T>,
+  onMissing?: (image: HTMLImageElement) => void,
+): Promise<T> {
+  const layout = printLayout(options);
+  root.id = 'print-document';
+  const rules = pageRules(layout, exporting);
   document.head.append(rules);
   document.body.append(root);
   document.documentElement.classList.add('is-printing');
@@ -114,15 +120,28 @@ export async function printArticle(
       }
     }));
     await document.fonts.ready;
-    if (desktop.isTauri && PLATFORM !== 'windows' && name !== null) paginateWebKit(root, layout);
-    if (!desktop.isTauri || (PLATFORM === 'windows' && name === null)) {
-      window.print();
-      return true;
-    }
-    return await desktop.printDocument(name, path, layout);
+    if (desktop.isTauri && PLATFORM !== 'windows' && exporting) paginateWebKit(root, layout);
+    return await output(layout);
   } finally {
     document.documentElement.classList.remove('is-printing');
     root.remove();
     rules.remove();
   }
+}
+
+export async function printArticle(
+  article: HTMLElement,
+  name: string | null,
+  path: string | null,
+  options: PdfOptions,
+  onMissing?: (image: HTMLImageElement) => void,
+): Promise<boolean> {
+  const root = await preparePrintArticle(article, options);
+  return withPrintDocument(root, options, name !== null, async layout => {
+    if (!desktop.isTauri || (PLATFORM === 'windows' && name === null)) {
+      window.print();
+      return true;
+    }
+    return desktop.printDocument(name, path, layout);
+  }, onMissing);
 }

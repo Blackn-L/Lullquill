@@ -1,5 +1,34 @@
 import path from 'node:path';
-import { check, createNativeDesktop, eq, mockRoot, nativeDeferred, section, url } from './harness.ts';
+import { contextOptions, installPageHelpers } from './browser.ts';
+import { browser, check, createNativeDesktop, eq, mockRoot, nativeDeferred, section, url } from './harness.ts';
+
+await section('browser-document-output', async () => {
+  // A shared context can contain recovery drafts from previous editing checks.
+  const p = await browser.newPage(contextOptions);
+  try {
+    await p.addInitScript(installPageHelpers);
+    await p.goto(url, { waitUntil: 'networkidle' });
+    await p.evaluate(() => {
+      window.print = () => { document.body.dataset.printed = document.querySelector('#print-document h1')?.textContent ?? ''; };
+      const text = '# 未保存的标题\n\n' + '正文段落\n\n'.repeat(120);
+      window.__lqTest.editor.commands.setContent(text, { contentType: 'markdown' });
+    });
+    await p.locator('#menubar-button-file').click();
+    await p.locator('[data-menu-item="file.exportPdf"]').click();
+    const article = p.locator('.pdf-sheet article');
+    eq(await article.locator('h1').textContent(), '未保存的标题', 'browser preview includes live edits');
+    await p.getByRole('button', { name: '下一页' }).click();
+    await p.getByRole('radio', { name: '暖纸' }).check();
+    await p.locator('.pdf-sheet article[data-theme="paper"]').waitFor();
+    check((await p.locator('.pdf-tools [aria-live]').textContent())?.startsWith('2 /'), 'live preview keeps the selected page');
+    check(!await p.evaluate(() => document.body.dataset.printed), 'preview does not print');
+    await p.locator('.modal--pdf [data-action="submit"]').click();
+    await p.waitForFunction(() => document.body.dataset.printed === '未保存的标题');
+    eq(await p.locator('.pdf-sheet, #print-document').count(), 0, 'preview and print surfaces are cleaned up');
+  } finally {
+    await p.close();
+  }
+});
 
 await section('document-output', async () => {
   const mock = await createNativeDesktop();
@@ -68,26 +97,28 @@ await section('document-output', async () => {
       'HTML is self-contained and carries its own CSP');
 
     await menu('file.exportPdf');
-    await p.locator('#pdf-form').waitFor();
+    const dialog = p.locator('.modal--pdf');
+    const preview = dialog.locator('.pdf-sheet canvas');
+    await preview.waitFor({ timeout: 10000 });
+    check(await preview.evaluate(node => (node as HTMLCanvasElement).width < (node as HTMLCanvasElement).height),
+      'desktop preview draws the generated portrait PDF before saving');
+    check((await dialog.locator('.pdf-warning').textContent())?.includes('外图'), 'missing images are disclosed before export');
     await p.keyboard.press('Escape');
     await p.locator('#pdf-form').waitFor({ state: 'hidden' });
     check(!mock.calls.some(c => c.cmd === 'print_document'), 'cancelled PDF dialog sends no print command');
+    check(await mock.waitUntil(() => mock.calls.some(c => c.cmd === 'discard_pdf_preview')), 'cancel releases the staged PDF');
     mock.beforeInvoke = async (cmd, _args, _desktop) => {
-      if (cmd === 'print_document') await printGate.promise;
+      if (cmd === 'preview_pdf' && _args.options.marginMm === 25) await printGate.promise;
     };
     await menu('file.exportPdf');
-    const dialog = p.locator('.modal--pdf');
-    for (const label of ['A5', '横向', '宽', '暖纸']) {
+    for (const label of ['A5', '横向', '暖纸']) {
       await dialog.getByRole('radio', { name: label, exact: true }).check();
     }
     await dialog.getByRole('checkbox', { name: '代码高亮' }).uncheck();
-    await dialog.locator('[data-action="submit"]').click();
-    await mock.waitUntil(() => mock.calls.some(c => c.cmd === 'print_document'));
-    const pdf = mock.calls.find(c => c.cmd === 'print_document')?.args;
-    eq(pdf?.name, '草稿', 'PDF uses a named export, not a regular print job');
-    eq(pdf?.options.widthMm, 210, 'landscape A5 width');
-    eq(pdf?.options.heightMm, 148, 'landscape A5 height');
-    eq(pdf?.options.marginMm, 25, 'wide margins');
+    await dialog.getByRole('radio', { name: '宽', exact: true }).check();
+    await mock.waitUntil(() => mock.calls.some(c => c.cmd === 'preview_pdf' && c.args.options.marginMm === 25));
+    check(await dialog.locator('[data-action="submit"]').isDisabled(), 'stale preview cannot be submitted');
+    check(!mock.calls.some(c => c.cmd === 'print_document'), 'a new layout does not open a save dialog');
     const print = p.locator('#print-document');
     check(await print.isHidden() && await print.evaluate(node => node.getBoundingClientRect().height > 0),
       'the first print snapshot has layout without obscuring the editor');
@@ -99,9 +130,20 @@ await section('document-output', async () => {
     eq(await print.locator('img').getAttribute('src'), png, 'the printed image is embedded');
     const bytes = await p.pdf({ preferCSSPageSize: true, printBackground: true });
     check(bytes.toString('ascii', 0, 5) === '%PDF-', 'the browser prints a PDF');
-    await p.emulateMedia({ media: 'screen' });
+    await p.emulateMedia({ media: null });
     printGate.resolve();
     await print.waitFor({ state: 'detached' });
+    await preview.waitFor();
+    check(await preview.evaluate(node => (node as HTMLCanvasElement).width > (node as HTMLCanvasElement).height),
+      'the new landscape PDF is visible before confirming');
+    await dialog.locator('[data-action="submit"]').click();
+    await mock.waitUntil(() => mock.calls.some(c => c.cmd === 'print_document'));
+    const pdf = mock.calls.find(c => c.cmd === 'print_document')?.args;
+    eq(pdf?.name, '草稿', 'PDF uses a named export, not a regular print job');
+    eq(pdf?.options.widthMm, 210, 'landscape A5 width');
+    eq(pdf?.options.heightMm, 148, 'landscape A5 height');
+    eq(pdf?.options.marginMm, 25, 'wide margins');
+    eq(pdf?.previewId, mock.calls.findLast(c => c.cmd === 'preview_pdf')?.args.previewId, 'save uses the displayed PDF');
     mock.beforeInvoke = null;
     await p.keyboard.press('ControlOrMeta+p');
     check(await mock.waitUntil(() => mock.calls.some(c => c.cmd === 'print_document' && c.args.name === null)
