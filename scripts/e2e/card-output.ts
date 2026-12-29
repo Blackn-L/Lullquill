@@ -6,7 +6,7 @@ await section('card-output', async () => {
   try {
     const p = mock.page;
     const file = path.join(mockRoot, '湖边手记.md');
-    mock.startupFile = file;
+    mock.pendingOpenFiles.push(file);
     mock.setFile(file, '磁盘原稿');
     mock.setFile('图 1.png', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=');
     const item = p.locator('[data-menu-item="file.exportCards"]');

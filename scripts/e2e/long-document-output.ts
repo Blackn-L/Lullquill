@@ -8,7 +8,7 @@ await section('long-document-output', async () => {
   try {
     const p = mock.page;
     const file = path.join(mockRoot, '长文.md');
-    mock.startupFile = file;
+    mock.pendingOpenFiles.push(file);
     mock.setFile(file, '# 基线');
     mock.setFile('broken.png', 'data:image/png;base64,iVBORw0KGgo=');
     await p.goto(url, { waitUntil: 'networkidle' });

@@ -28,6 +28,9 @@ use close_state::CloseState;
 
 fn main() {
     tauri::Builder::default()
+        // 必须先转交二次启动的参数，再初始化窗口和其他插件。
+        .plugin(tauri_plugin_single_instance::init(startup::forward_launch))
+        .manage(startup::OpenFiles::from_process())
         // 原生打开/保存对话框（前端通过 @tauri-apps/plugin-dialog 的 open / save 调用）。
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -54,7 +57,7 @@ fn main() {
             updates::download_update,
             updates::cancel_update,
             updates::install_update,
-            commands::get_startup_file,
+            startup::take_open_files,
             commands::start_drag,
             commands::minimize_window,
             commands::toggle_maximize_window,
@@ -87,6 +90,14 @@ fn main() {
             assets::repair_images::repair_missing_image,
         ])
         .on_window_event(events::handle_window_event)
-        .run(tauri::generate_context!())
-        .expect("Lullquill 启动失败");
+        .build(tauri::generate_context!())
+        .expect("Lullquill 启动失败")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            match _event {
+                tauri::RunEvent::Opened { urls } => startup::open_urls(_app, urls),
+                tauri::RunEvent::Reopen { .. } => startup::focus_main(_app),
+                _ => {}
+            }
+        });
 }

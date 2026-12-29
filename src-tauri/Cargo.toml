@@ -17,6 +17,7 @@ cc = "1"
 # `protocol-asset` 对应 tauri.conf.json 中 app.security.assetProtocol.enable = true，
 # tauri-build 会校验这里的 features 与配置一致。
 tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-dialog = "2"
 # Rust 端使用 Tauri 的更新签名校验和平台安装器，HTTPS 复用下方 reqwest 的系统 TLS。
 tauri-plugin-updater = { version = "2.14.1", default-features = false }

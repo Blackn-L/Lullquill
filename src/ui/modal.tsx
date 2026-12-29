@@ -94,6 +94,7 @@ export class ModalHost {
   private readonly container: HTMLElement;
   private renderer: ModalRendererBackend | null = null;
   private entry: ModalEntry | null = null;
+  private readonly closeWaiters: Array<() => void> = [];
   private waitingForRuntime = false;
   private counter = 0;
   /** Last focus outside transient menubar popups; fallback when a menu item was removed. */
@@ -233,6 +234,11 @@ export class ModalHost {
     return this.entry !== null;
   }
 
+  whenClosed(): Promise<void> {
+    if (!this.entry) return Promise.resolve();
+    return new Promise(resolve => this.closeWaiters.push(resolve));
+  }
+
   /**
    * Mount a single active dialog. Replacing an existing dialog first settles
    * that dialog's dismissal path so any Promise awaiting it cannot hang; the
@@ -328,6 +334,7 @@ export class ModalHost {
     const shouldRestoreFocus = restoreFocus && !entry.suppressNextFocusRestore;
     entry.suppressNextFocusRestore = false;
     this.entry = null;
+    for (const resolve of this.closeWaiters.splice(0)) resolve();
     this.render(null);
 
     if (shouldRestoreFocus) {

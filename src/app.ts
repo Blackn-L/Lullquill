@@ -264,8 +264,8 @@ export class LullquillApp {
    */
   private freshWelcomePlaceholder: WorkspaceTab | null = null;
   /**
-   * True for a desktop launch with no saved workspace until get_startup_file has
-   * answered. Any earlier user edit or Ctrl+N abandons the welcome copy.
+   * True for a desktop launch with no saved workspace until the first batch of
+   * open requests arrives. Any earlier user edit or Ctrl+N abandons the welcome copy.
    */
   private welcomeDecisionPending = false;
   private readonly autosaveScheduler = new AutosaveScheduler({
@@ -973,7 +973,19 @@ export class LullquillApp {
         console.warn('[Lullquill] Unable to listen for maximize changes', error);
       }
     }
-    await this.restoreDesktopWorkspace();
+    // Subscribe before draining the native queue. The initial drain covers
+    // earlier launches. Later batches wait for recovery and each other.
+    let opening: Promise<void> | undefined;
+    try {
+      const offOpen = await desktop.onOpenFiles(() => {
+        if (opening) opening = opening.then(() => this.openRequestedFiles());
+      });
+      this.unlisteners.push(offOpen);
+    } catch (error) {
+      console.warn('[Lullquill] Unable to listen for open requests', error);
+    }
+    opening = this.restoreDesktopWorkspace();
+    await opening;
     this.updates?.start();
   }
 
@@ -993,30 +1005,40 @@ export class LullquillApp {
     this.workspace.ready = true;
     this.workspace.persist();
 
-    // Only a confirmed "no startup file" on a genuinely fresh launch may turn
-    // the still-pristine blank placeholder into the welcome document. A failed
-    // check, an opened startup file, a saved workspace, or any user edit keeps
-    // the placeholder as it is: the welcome copy is never flashed and then
-    // cleared, and it never overwrites live input.
-    let startupCheck: 'none' | 'file' | 'failed' = 'failed';
-    try {
-      const startupFile = await desktop.getStartupFile();
-      if (startupFile) {
-        startupCheck = 'file';
-        await this.files.open(startupFile, { reusePlaceholder: true });
-      } else {
-        startupCheck = 'none';
-      }
-    } catch (error) {
-      this.toast(`读取启动文件失败：${toErrorMessage(error)}`, 'error');
-    }
-    if (startupCheck === 'none' && this.welcomeDecisionPending) {
-      this.showDeferredWelcome();
-    }
+    await this.openRequestedFiles();
     this.welcomeDecisionPending = false;
 
     await this.processPendingRecoveries(snapshots);
     this.startExternalMonitor();
+  }
+
+  private async openRequestedFiles(): Promise<void> {
+    try {
+      const paths = await desktop.takeOpenFiles();
+      if (!paths.length && this.welcomeDecisionPending) this.showDeferredWelcome();
+
+      // A launch can arrive during a dialog or while a previous read is still
+      // running. Resume after dismissal, including a cancelled window close.
+      let index = 0;
+      while (index < paths.length && !this.close.committed) {
+        if (this.close.active) {
+          await this.close.whenSettled();
+        } else if (this.modalHost.isOpen) {
+          await this.modalHost.whenClosed();
+        } else if (this.workspace.pendingRename) {
+          await this.workspace.pendingRename.catch(() => {});
+        } else {
+          const opened = await this.files.open(paths[index], {
+            reusePlaceholder: true,
+            shouldCommit: () => !this.modalHost.isOpen,
+          });
+          // Retry a read interrupted by a dialog. A bad path only skips that file.
+          if (opened || (!this.modalHost.isOpen && !this.close.active)) index += 1;
+        }
+      }
+    } catch (error) {
+      this.toast(`读取启动文件失败：${toErrorMessage(error)}`, 'error');
+    }
   }
 
   private hydratePreviewWorkspace(): void {

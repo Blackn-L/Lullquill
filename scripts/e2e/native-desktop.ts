@@ -15,7 +15,7 @@ interface VersionEntry {
 }
 
 export interface CommandArgs {
-  get_startup_file: EmptyArgs;
+  take_open_files: EmptyArgs;
   check_for_updates: EmptyArgs;
   download_update: { version: string; requestId: number; progress: { id: number } };
   cancel_update: { requestId: number };
@@ -57,7 +57,7 @@ type Command = keyof CommandArgs;
 export type NativeRequest = { [K in Command]: [cmd: K, args: CommandArgs[K]] }[Command];
 type NativeCall = { [K in Command]: { cmd: K; args: CommandArgs[K] } }[Command];
 export type NativeResponse = string | number | boolean | null | ArrayBuffer | MarkdownFile | FileStamp | CheckedWriteResult
-  | RecoverySnapshot[] | VersionEntry[] | FolderListing | { path: string; name: string }
+  | string[] | RecoverySnapshot[] | VersionEntry[] | FolderListing | { path: string; name: string }
   | NativeSourceAnalysis | NativeTextStats;
 
 export function nativeDeferred<T = void>() {
@@ -119,7 +119,7 @@ export class NativeDesktop {
   nextOpen: string | null = null;
   nextSave: string | null = null;
   cardExportResult = true;
-  startupFile: string | null = null;
+  readonly pendingOpenFiles: string[] = [];
   availableUpdate: string | null = null;
   forceCloseCount = 0;
   forceCloseError: string | Error | null = null;
@@ -255,8 +255,8 @@ export class NativeDesktop {
     this.calls.push({ cmd, args: structuredClone(args) } as NativeCall);
     if (this.beforeInvoke) await this.beforeInvoke(...request, this);
     switch (cmd) {
-      case 'get_startup_file':
-        return this.startupFile;
+      case 'take_open_files':
+        return this.pendingOpenFiles.splice(0);
       case 'check_for_updates':
         return this.availableUpdate;
       case 'download_update':

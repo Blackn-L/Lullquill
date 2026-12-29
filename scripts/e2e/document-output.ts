@@ -79,8 +79,9 @@ await section('windows-document-output', async () => {
     const image = await readFile(new URL('../../src-tauri/icons/128x128.png', import.meta.url), 'base64');
     const rows = Array.from({ length: 19 }, (_, i) => `| ${i + 1} | ${'跨页表格正文'.repeat(20)} |`);
     rows.push('| 末行 | 表格末行-MARKER-END |');
-    mock.startupFile = path.join(mockRoot, '打印验收.md');
-    mock.setFile(mock.startupFile, [
+    const file = path.join(mockRoot, '打印验收.md');
+    mock.pendingOpenFiles.push(file);
+    mock.setFile(file, [
       '# LULLQUILL-WIN-PRINT-20261229',
       ...Array.from({ length: 36 }, (_, i) => `第 ${i + 1} 段，打印时应当保留中文与标点。请核对行尾。`),
       `![插图](data:image/png;base64,${image})`,
@@ -166,7 +167,7 @@ await section('document-output', async () => {
     const p = mock.page;
     const file = path.join(mockRoot, '草稿.md');
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=';
-    mock.startupFile = file;
+    mock.pendingOpenFiles.push(file);
     mock.setFile(file, '# 磁盘基线\n');
     mock.setFile('图片/图 1.png', png);
     await p.goto(url, { waitUntil: 'networkidle' });

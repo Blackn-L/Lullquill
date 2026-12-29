@@ -64,7 +64,7 @@ flowchart TB
   Folder --> OS
   Bridge -->|"invoke(command, args)"| Cmd
   Bridge -->|"dialog open / save"| OS
-  Events -->|"emit: app-close-requested / window-maximized"| Bridge
+  Events -->|"emit: open-files-available / app-close-requested / window-maximized"| Bridge
   FS --> OS
 ```
 
@@ -142,7 +142,7 @@ flowchart TB
 | `src/styles/{find,images,workspace}.css` | 查找高亮/浮条、资源管理/标签/会话对话框，仅消费主题语义令牌 |
 | `src-tauri/src/engine.rs` | 纯 Rust：`count_text_stats`、`normalize_markdown`、`extract_source_headings`、可见正文提取、`analyze_source` |
 | `src-tauri/src/fs_ops.rs` | 解码、换行归一、路径、扩展名、错误映射、读取、原子写与单测 |
-| `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、启动参数筛选、外部链接白名单 |
+| `src-tauri/src/events.rs` / `close_state.rs` / `startup.rs` / `url_policy.rs` | 窗口事件、强制关闭标志、单实例与待打开文件队列、外部链接白名单 |
 | `src-tauri/tauri.conf.json` + `tauri.{macos,linux}.conf.json` | 基础 Windows 无边框 NSIS 配置（`currentUser`、`installerHooks: "nsis/file-associations.nsh"`，不声明 `bundle.fileAssociations`）；macOS 原生装饰 + Overlay 标题栏/系统交通灯 + ad-hoc app/dmg；Linux 原生装饰 + deb/appimage |
 | `src-tauri/nsis/file-associations.nsh` | Windows 当前用户 NSIS 钩子：`POSTINSTALL` 写自有 `Lullquill.Markdown` ProgID、`md/markdown/mdown/mkd` 的 `OpenWithProgids` 候选、Applications 打开命令/`SupportedTypes`、`Software\Lullquill\Capabilities` 与 `RegisteredApplications`；绝不写扩展名默认值或 `UserChoice`，不登记 `.txt`；`POSTUNINSTALL` 只删自有值/键并按 `/ifempty` 清理共享容器 |
 | `tests/` | Vitest 单元测试、真实 TipTap 往返、桥接和打包契约、无障碍与入口包体预算 |
@@ -179,7 +179,7 @@ flowchart TB
 | `download_update` | `{ version, requestId, progress } → null` | Rust 读取 GitHub 最新正式版的 `latest.json`，只接受高于当前版本且符合指定版本、平台和安装方式的包。通过 Channel 报告进度。文件名和版本须受签名保护，验签后用临时文件保留到本次会话结束 |
 | `cancel_update` | `{ requestId } → null` | 仅取消匹配的下载任务，释放连接和缓存 |
 | `install_update` | `{ version } → null` | 通过关窗保存检查后调用。重新验证临时文件，按安装类型更新并重启。Windows 便携版只替换程序，其他版本使用 Tauri 平台安装器 |
-| `get_startup_file` | `() → string \| null` | 取 `argv[1..]` 第一个非选项候选，不在 Rust 校验存在性 |
+| `take_open_files` | `() → string[]` | 按接收顺序一次性取出待打开的文件路径。相对路径以发起请求的进程所在目录为准 |
 | `start_drag` / `minimize_window` / `toggle_maximize_window` | 窗口操作 | 自绘标题栏拖动、最小化、最大化/还原并返回切换结果 |
 | `force_close` | 窗口 + AppHandle + CloseState | 置强制标志后关闭；`close()` 失败退回 `destroy()` 再退回 `app.exit(0)`，避免关闭死循环 |
 | `save_recovery_snapshot` | `{ snapshot:{id,path,title,content,updatedAt} } → null` | 应用数据 `recovery/` 原子写；小写安全 ID、标题 ≤ 512 字符、内容 ≤ 50 MiB、序列化 ≤ 64 MiB；失败保留旧快照 |
@@ -199,6 +199,8 @@ flowchart TB
 
 ### 4.3 窗口事件与关闭状态机
 
+- `tauri-plugin-single-instance` 在其他插件之前注册，再次启动时向已有实例转交参数并唤起主窗口。Linux 依赖会话 D-Bus。首次启动、二次启动及 macOS 的 `RunEvent::Opened` 文件 URL 共用队列。前端先监听 `open-files-available`，再恢复工作区并调用 `take_open_files`。启动期间到达的请求由首次读取或后续通知处理。
+- 后续请求等待恢复提示、模态对话框和关闭确认结束，串行调用 `FileSessionController.open`。已打开的路径复用原标签和草稿，读取失败时继续打开下一篇。
 - Rust `CloseState { force_close_requested: AtomicBool }` 初始为 false，`CloseRequested` 时 `should_intercept_close()` 为真则 `api.prevent_close()` 并 emit `app-close-requested`。
 - `CloseController.request()` 合并并发的关闭请求，先结算已打开的对话框和保存操作，再按标签确认保存、放弃或取消。恢复用户原来的活动标签后，逐一核对未保存标记、编辑修订号和待完成的保存。全部通过后短暂冻结输入并请求原生关闭。原生调用失败时恢复交互与焦点。
 - 应用内更新复用 `CloseController.request(version)` 的保存检查。取消、保存失败或编辑修订变化都会终止更新。通过后冻结输入，改由 `install_update` 安装，失败则恢复编辑。

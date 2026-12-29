@@ -134,9 +134,8 @@ export const desktop = {
     return hasTauriInternals();
   },
 
-  async getStartupFile(): Promise<string | null> {
-    const value = await invoke<string | null>('get_startup_file');
-    return typeof value === 'string' && value.trim() ? value : null;
+  async takeOpenFiles(): Promise<string[]> {
+    return invoke<string[]>('take_open_files');
   },
 
   /** A newer stable version without the "v" prefix, or null when up to date. */
@@ -316,6 +315,10 @@ export const desktop = {
       ],
     });
     return typeof selected === 'string' && selected ? selected : null;
+  },
+
+  async onOpenFiles(handler: () => void): Promise<UnlistenFn> {
+    return listen('open-files-available', () => handler());
   },
 
   async onCloseRequested(handler: () => void): Promise<UnlistenFn> {
