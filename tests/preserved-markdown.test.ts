@@ -100,6 +100,115 @@ describe('preserved Markdown', () => {
     expect(session.editor!.view.dom.querySelector('a')?.textContent).toBe('未能解析');
   });
 
+  it('edits bare identifiers as text without swallowing the following table', () => {
+    const raw = [
+      '<Static>\n| 需求|人|\n|---|---|\n|**<Status>**|data_type|',
+      '# List<T>', '类型 <user_id> 或 <value>。', '末段',
+    ].join('\n\n');
+    const source = document.createElement('textarea');
+    const session = new EditorSession(document.createElement('div'), source, { onUpdate() {}, onSelection() {} });
+    cleanup.push(() => session.editor?.destroy());
+    const tab = createTab({ baselineMarkdown: raw, draftMarkdown: raw });
+    session.mount(tab, null);
+    const editor = session.editor!;
+    expect(editor.view.dom.querySelector('[data-preserved]')).toBeNull();
+    expect(editor.state.doc.firstChild?.firstChild?.isText).toBe(true);
+    expect(editor.view.dom.querySelector('table strong')?.textContent).toBe('<Status>');
+    expect(session.mode).toBe('wysiwyg');
+    expect(session.isDirty()).toBe(false);
+    editor.view.dispatch(editor.state.tr.insertText('2', 8));
+    session.enterSource();
+    expect(source.value).toContain('<Static2>');
+    source.value = source.value.replace('末段', '末段改');
+    session.recordEdit(tab);
+    expect(session.exitSource(tab)).toBe(true);
+    const saved = session.getCurrentMarkdown();
+    for (const part of ['<Static2>', '**<Status>**', 'List<T>', '<user_id>', '<value>', '末段改']) {
+      expect(saved).toContain(part);
+    }
+    expect(normalizeMarkdown(mount(saved).getMarkdown())).toBe(saved);
+  });
+
+  it('distinguishes literal identifiers from paired tags, attributes, custom elements and escaped examples', () => {
+    const tags = ['<bracket>内文</bracket>', '<Panel>\n正文\n</Panel>', '<Widget prop="a">', '<x-card>', '<img>', '<DIV>', '<svg>'];
+    const raw = ['<Token>', '&lt;Token&gt; 和 `&lt;Token&gt;`', ...tags, '末段'].join('\n\n') + '\n';
+    const editor = mount(raw);
+    expect(editor.view.dom.querySelectorAll('[data-preserved="html"]')).toHaveLength(tags.length + 1);
+    expect(normalizeMarkdown(editor.getMarkdown())).toBe(raw);
+    editor.view.dispatch(editor.state.tr.insertText('script', 2, 7));
+    expect(editor.getMarkdown()).toMatch(/^&lt;script&gt;/);
+    expect(mount(editor.getMarkdown()).view.dom.querySelector('script')).toBeNull();
+  });
+
+  it('keeps identifiers local to their paragraph, including quotes and nearby tag examples', () => {
+    const raw = [
+      '> <Static>\n> 下一行', '<Static> 和 `</Static>`', '<Static>\n~~~html\n</Static>\n~~~',
+      '<Static><Other>', '<Static>\n| 需求 |\n| --- |\n| <Static>成对标签</Static> |', '末段',
+    ].join('\n\n');
+    const editor = mount(raw);
+    expect(editor.view.dom.querySelectorAll('[data-preserved="html"]')).toHaveLength(2);
+    expect(editor.view.dom.querySelector('blockquote')?.textContent).toBe('<Static>\n下一行');
+    expect(editor.view.dom.querySelector('pre')?.textContent).toBe('</Static>');
+    expect(editor.view.dom.querySelector('table')).toBeTruthy();
+    expect(editor.getMarkdown()).toContain('<Static><Other>');
+    expect(editor.getMarkdown()).toContain('> <Static>\n> 下一行');
+  });
+
+  it.each([
+    '金额 $10 到 $20', '---\nhttps://example.org', '前文\n\n---\n版本: 2', '单独的 ][符号]',
+    '行内 `<span> [资料][ref] $x$ <!-- 备注 -->`', '    <Static>', '~~~md\n[^1]: 注释\n~~~',
+    '转义 \\<span\\> 和 \\[例\\]\\[ref\\]', '[文稿](<note>)', 'List<T> 和 <Status>',
+  ])('skips lookalikes when other text is normalized in %s', example => {
+    const raw = example + '\n\nfoo_bar & https://example.org\n';
+    const rich = mount(raw).getMarkdown();
+    expect(rich).toContain('foo\\_bar');
+    expect(preservedMarkdownFallback(raw, rich)).toBeNull();
+  });
+
+  it('accepts equivalent text escapes, code fences and autolinks alongside protected content', () => {
+    const raw = [
+      yaml, '## data_type', '看[资料][ref]，**x86_64** & $x$。', 'https://example.org/a_b',
+      '* foo_bar', '~~~js\nfoo_bar()\n~~~', '|需求|人|\n|---|---|\n|<Status>|a_b|\n|`a|b`|c|',
+      '![图](<images/a b.png>)', definitions, comment,
+    ].join('\n\n');
+    const rich = mount(raw).getMarkdown();
+    expect(rich).toContain('x86\\_64');
+    expect(preservedMarkdownFallback(raw, rich)).toBeNull();
+    expect(preservedMarkdownFallback(raw, rich.replace('x86', 'x64'))).toBeTruthy();
+    expect(preservedMarkdownFallback(raw, rich.replace('foo_bar()', 'foobar()'))).toBeTruthy();
+    expect(preservedMarkdownFallback(raw, rich.replace('a%20b.png', 'other.png'))).toBeTruthy();
+  });
+
+  it('compares actual line breaks in prose and in table cells', () => {
+    const raw = '甲 <br/> 乙\n\n| 需求 |\n| --- |\n| 一<br />二 |';
+    expect(preservedMarkdownFallback(raw, mount(raw).getMarkdown())).toBeNull();
+    expect(preservedMarkdownFallback('甲<br>乙', '甲\n乙')).toBeTruthy();
+    expect(preservedMarkdownFallback('甲<br title="提示">乙', '甲  \n乙')).toBeTruthy();
+  });
+
+  it('keeps leading inline comments in the same paragraph as continuations and later references', () => {
+    const raw = [
+      '> <!-- 草稿 --> 正文\n> 继续', '<!-- 说明 --> 行首\n    缩进', '<!-- 甲\n\n乙 --> [参考][note]',
+      '[note]: ./note.md', '末段',
+    ].join('\n\n') + '\n';
+    const editor = mount(raw);
+    expect(editor.view.dom.querySelectorAll('span[data-preserved="comment"]')).toHaveLength(3);
+    expect(editor.view.dom.querySelector('a[href="./note.md"]')?.textContent).toBe('参考');
+    expect(normalizeMarkdown(editor.getMarkdown())).toBe(raw);
+  });
+
+  it('detects protected syntax in nested contexts and preserves unresolved references', () => {
+    for (const [raw, changed] of [
+      ['---\n# comment\ntitle: 名称\n---', '名称'], ['\\(x\\)', 'x'], ['\\[x\\]', 'x'],
+      ['> **[脚注][缺失]**', '> **脚注**'], ['[**强调**][missing]', '\\[**强调**\\]\\[missing\\]'],
+      ['|甲|乙|\n|---|---|\n|a|$x$|', '|甲|乙|\n|---|---|\n|a|x|'],
+      ['|甲|乙|\n|---|---|\n|a|b|<Static>|', '|甲|乙|\n|---|---|\n|a|b|'],
+      ['[资料][]', '资料'], ['![图][缺失]', '图'],
+      ['- [查看 ![图](p.png)](note)', '- 查看 ![图](p.png)'],
+      ['<Widget>例</Widget>', '例'], ['<img src="a">', '<img src="b">'],
+    ]) expect(preservedMarkdownFallback(raw, changed), raw).toBeTruthy();
+  });
+
   it('allows ordinary formatting changes alongside intact protected syntax on open and mode switch', () => {
     const source = document.createElement('textarea');
     const session = new EditorSession(document.createElement('div'), source, { onUpdate() {}, onSelection() {} });

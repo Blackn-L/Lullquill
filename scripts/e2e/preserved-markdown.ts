@@ -64,6 +64,31 @@ await section('desktop-preserved-markdown', async () => {
     await page.keyboard.press('ControlOrMeta+s');
     check(await mock.waitUntil(() => mock.files.get(path) === edited.replace('修订', '修订。')),
       'the next save preserves the same syntax');
+
+    const samplePath = mockRoot + '/identifiers.md';
+    const sample = [
+      '<Static>\n| 需求|人|\n|---|---|\n|**<Status>**|data_type|',
+      '示例 `</Static>`，价格 $10 到 $20。', '---\nhttps://example.org', '~~~md\n[样例][ref]\n~~~',
+    ].join('\n\n');
+    await mock.openFileByDialog(samplePath, sample);
+    eq((await mock.state()).mode, 'wysiwyg', 'identifiers, code samples, prices and a rule before a URL open in rich mode');
+    eq(await page.locator('.tiptap table strong').textContent(), '<Status>', 'the following table and emphasis are editable');
+    await page.locator('.tiptap p').first().click();
+    await page.keyboard.press(editKeys.lineEnd);
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.insertText('2');
+    await page.keyboard.press('ControlOrMeta+/');
+    const source = await page.evaluate(() => window.__lqTest.source.value);
+    check(source.startsWith('<Static2>') && source.includes('**<Status>**') && source.includes('`</Static>`'),
+      'editing inside an identifier preserves its brackets and the other examples');
+    await page.keyboard.press('ControlOrMeta+/');
+    eq((await mock.state()).mode, 'wysiwyg', 'the edited source returns to rich mode');
+    await page.keyboard.press('ControlOrMeta+s');
+    check(await mock.waitUntil(() => mock.files.get(samplePath) === source), 'saving writes the edited literal text');
+    await page.reload({ waitUntil: 'networkidle' });
+    await mock.waitReady();
+    eq((await mock.state()).mode, 'wysiwyg', 'the saved sample reopens in rich mode');
+    eq(await mock.markdown(), source, 'reopening preserves the complete Markdown');
   } finally {
     await mock.close();
   }

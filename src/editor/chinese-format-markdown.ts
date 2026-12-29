@@ -3,6 +3,7 @@ import { MarkdownManager } from '@tiptap/markdown';
 import { markdownImageEnd, markdownLinkTargetEnd } from '../images/image-assets';
 import { preservedBlockAt } from '../lib/markdown';
 import { textEdits, type ChineseFormatOptions, type FormatEdit } from './chinese-format-text';
+import { htmlBlockAt } from './markdown-html';
 
 // Use the same GFM rules as preserved-markdown, without round-tripping the
 // user's raw Markdown through a document/serializer.
@@ -137,7 +138,7 @@ export function markdownEdits(text: string, options: ChineseFormatOptions): Form
       if (/^ {0,3}(?:\[|<)|^\uFEFF?---/.test(body)) {
         const rest = text.slice(cursor);
         const block = preservedBlockAt(rest, cursor === 0) ?? gfm.def(rest)
-          ?? (!body.trimStart().startsWith('<!--') && gfm.html(rest));
+          ?? (!body.trimStart().startsWith('<!--') && htmlBlockAt(rest));
         if (block) {
           protectedEnd = cursor + block.raw.length;
           continue;
