@@ -10,6 +10,13 @@ afterAll(() => editor.destroy());
 describe('Markdown and rich text positions', () => {
   it.each([
     ['a repeated phrase in a list', '重复\n\n- 重复\n- **重复**\n', '重复'],
+    ['a numbered item after a bold ending', '1. **第一**\n2. 请阅读正文', '请阅读正文'],
+    ['a quoted list with a code ending', '> 1. `第一`\n> 2. 请阅读正文', '请阅读正文'],
+    ['an escaped bracket after bold markers', '**[重要]** 请阅读正文', '请阅读正文'],
+    ['an escaped star inside bold markers', '**\\*星号** 请阅读正文', '请阅读正文'],
+    ['an escaped star after bold markers', '**首行**\\* 请阅读正文', '请阅读正文'],
+    ['an entity inside bold markers', '**&lt;注意&gt;** 请阅读正文', '请阅读正文'],
+    ['an entity after bold markers', '**强调**&gt; 请阅读正文', '请阅读正文'],
     ['a code fence with blank lines', '段落\n\n```ts\nconst s = "🌍"\n\n  test()\n```\n', 'test()'],
     ['the same number in several cells', '| A | B |\n| --- | --- |\n| 12,742 | 12,742 |\n', '12,742'],
     ['a caption following an embedded image', 'before\n\n![图](data:image/png;base64,' + 'A'.repeat(500) + ')\n\n图注', '图注'],
