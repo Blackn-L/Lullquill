@@ -18,6 +18,7 @@
         "minHeight": 520,
         "center": true,
         "decorations": false,
+        "browserAcceleratorKeys": false,
         "resizable": true,
         "backgroundColor": "#ffffff"
       }

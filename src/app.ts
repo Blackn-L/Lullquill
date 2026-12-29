@@ -3900,7 +3900,7 @@ export class LullquillApp {
 
     if (code === 'KeyP' && !shift) {
       event.preventDefault();
-      void this.runOutput('file.print');
+      if (!event.repeat) void this.runOutput('file.print');
       return;
     }
 

@@ -98,6 +98,29 @@ export async function preparePrintArticle(article: HTMLElement, options: PdfOpti
   return root;
 }
 
+// Both WebView2 dialogs are modal, but afterprint can fire before either one
+// reads the page. Keep one off-screen sheet until input returns to the app.
+// Focus and print media can both change during a handoff to the system dialog.
+let releaseWindowsPrint: (() => void) | undefined;
+
+function retainWindowsPrint(remove: () => void): void {
+  const events = new AbortController();
+  const release = () => {
+    events.abort();
+    releaseWindowsPrint = undefined;
+    remove();
+  };
+  const onInput = (event: Event) => {
+    if (!event.isTrusted || (event instanceof KeyboardEvent && event.repeat)) return;
+    release();
+  };
+  const options = { capture: true, signal: events.signal };
+  window.addEventListener('pointerdown', onInput, options);
+  window.addEventListener('keydown', onInput, options);
+  window.addEventListener('pagehide', release, options);
+  releaseWindowsPrint = release;
+}
+
 /** Only the sanitized snapshot is visible to the printing engine. */
 export async function withPrintDocument<T>(
   root: HTMLElement,
@@ -106,12 +129,20 @@ export async function withPrintDocument<T>(
   output: (layout: PrintLayout) => Promise<T>,
   onMissing?: (image: HTMLImageElement) => void,
 ): Promise<T> {
+  // An output command can also arrive without a preceding key or pointer event.
+  releaseWindowsPrint?.();
   const layout = printLayout(options);
   root.id = 'print-document';
   const rules = pageRules(layout, exporting);
   document.head.append(rules);
   document.body.append(root);
   document.documentElement.classList.add('is-printing');
+  const remove = () => {
+    document.documentElement.classList.remove('is-printing');
+    root.remove();
+    rules.remove();
+  };
+  let retained = false;
   try {
     await Promise.all(Array.from(root.querySelectorAll('img'), async image => {
       try {
@@ -123,17 +154,18 @@ export async function withPrintDocument<T>(
     }));
     await document.fonts.ready;
     if (desktop.isTauri && PLATFORM !== 'windows' && exporting) paginateWebKit(root, layout);
-    return await output(layout);
+    const result = await output(layout);
+    if (desktop.isTauri && PLATFORM === 'windows' && !exporting && result) {
+      retainWindowsPrint(remove);
+      retained = true;
+    }
+    return result;
   } finally {
-    document.documentElement.classList.remove('is-printing');
-    root.remove();
-    rules.remove();
+    if (!retained) remove();
   }
 }
 
-// WebView2 can return from print() before the preview reads the page. Listen
-// first so a blocking dialog can also fire afterprint before print() returns.
-function printWindow(): Promise<boolean> {
+function printInBrowser(): Promise<boolean> {
   return new Promise(resolve => {
     const finish = () => resolve(true);
     window.addEventListener('afterprint', finish, { once: true });
@@ -154,9 +186,11 @@ export async function printArticle(
   onMissing?: (image: HTMLImageElement) => void,
 ): Promise<boolean> {
   const root = await preparePrintArticle(article, options);
-  return withPrintDocument(root, options, name !== null, layout => {
-    if (!desktop.isTauri || (PLATFORM === 'windows' && name === null)) {
-      return printWindow();
+  return withPrintDocument(root, options, name !== null, async layout => {
+    if (!desktop.isTauri) return printInBrowser();
+    if (PLATFORM === 'windows' && name === null) {
+      window.print();
+      return true;
     }
     return desktop.printDocument(name, path, layout);
   }, onMissing);

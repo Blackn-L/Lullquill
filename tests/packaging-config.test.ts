@@ -11,6 +11,7 @@ interface WindowConfig {
   minHeight: number;
   center: boolean;
   decorations: boolean;
+  browserAcceleratorKeys?: boolean;
   resizable: boolean;
   backgroundColor: string;
   titleBarStyle?: string;
@@ -134,6 +135,10 @@ function hookSource(): string {
 }
 
 describe('desktop packaging configs', () => {
+  it('routes Ctrl+P to the editor before WebView2 can print the application window', () => {
+    expect(baseWindow.browserAcceleratorKeys).toBe(false);
+  });
+
   it('uses the same Node.js requirement in the manifest and lockfile', () => {
     const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
     const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));

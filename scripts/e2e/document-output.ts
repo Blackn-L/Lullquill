@@ -1,8 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Page } from 'playwright-core';
 import { contextOptions, installPageHelpers } from './browser.ts';
 import { browser, check, createNativeDesktop, eq, mockRoot, nativeDeferred, section, shots, url } from './harness.ts';
-
-const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=';
 
 await section('browser-document-output', async () => {
   // A shared context can contain recovery drafts from previous editing checks.
@@ -35,17 +35,58 @@ await section('browser-document-output', async () => {
   }
 });
 
+async function checkWindowsPrint(page: Page, format: 'A4' | 'A5'): Promise<number> {
+  const bytes = await page.pdf({
+    format, landscape: format === 'A5', displayHeaderFooter: true, printBackground: true,
+    path: path.join(shots, `windows-print-${format}.pdf`),
+  });
+  const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(bytes) });
+  try {
+    const pdf = await task.promise;
+    const pages: string[] = [];
+    let hasImage = false;
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const sheet = await pdf.getPage(i);
+      const content = await sheet.getTextContent();
+      pages.push(content.items.map(item => 'str' in item ? item.str : '').join('').replace(/\s/g, ''));
+      if (!hasImage) {
+        const ops = await sheet.getOperatorList();
+        hasImage = ops.fnArray.includes(OPS.paintImageXObject);
+      }
+    }
+    const text = pages.join('').normalize('NFKC');
+    check(pages.length > 1, format + ' regular printing spans multiple pages');
+    check(pages[0].includes('LULLQUILL-WIN-PRINT-20261229') && text.includes('LULLQUILL-CODE-BLOCK-END-MARKER'),
+      format + ' heading and code');
+    check(hasImage, format + ' includes the embedded image');
+    check(pages.filter(page => page.includes('TABLE-HEADER')).length > 1, format + ' repeats the table header');
+    check(text.includes('表格末行-MARKER-END') && pages.at(-1)?.includes('LULLQUILL-WIN-PRINT-DOCUMENT-END'),
+      format + ' reaches the end');
+    check(!/打印验收\.md|localhost|127\.0\.0\.1|文件编辑|源码模式/i.test(text),
+      format + ' excludes app chrome and WebView headers');
+    return pages.length;
+  } finally {
+    await task.destroy();
+  }
+}
+
 await section('windows-document-output', async () => {
   const mock = await createNativeDesktop();
   try {
     const p = mock.page;
     await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    const image = await readFile(new URL('../../src-tauri/icons/128x128.png', import.meta.url), 'base64');
     const rows = Array.from({ length: 19 }, (_, i) => `| ${i + 1} | ${'跨页表格正文'.repeat(20)} |`);
-    rows.push('| 末行 | TABLE-END |');
+    rows.push('| 末行 | 表格末行-MARKER-END |');
     mock.startupFile = path.join(mockRoot, '打印验收.md');
     mock.setFile(mock.startupFile, [
-      '# PRINT-START', '中文正文段落。\n\n'.repeat(36), `![插图](${png})`, '```\nCODE-END\n```',
-      ['| 编号 | TABLE-HEADER |', '| --- | --- |', ...rows].join('\n'), 'DOCUMENT-END',
+      '# LULLQUILL-WIN-PRINT-20261229',
+      ...Array.from({ length: 36 }, (_, i) => `第 ${i + 1} 段，打印时应当保留中文与标点。请核对行尾。`),
+      `![插图](data:image/png;base64,${image})`,
+      '```js\nconst value = "LULLQUILL-CODE-BLOCK-END-MARKER";\n```',
+      ['| ID | TABLE-HEADER |', '| --- | --- |', ...rows].join('\n'),
+      'LULLQUILL-WIN-PRINT-DOCUMENT-END',
     ].join('\n\n'));
     await p.goto(url, { waitUntil: 'networkidle' });
     await mock.waitReady();
@@ -61,58 +102,58 @@ await section('windows-document-output', async () => {
     eq(await pageRuleCount(), 0, 'failed print releases page rules');
 
     await p.evaluate(() => {
-      // WebView2 can return before the preview has even read the document.
+      // Model WebView2 signalling afterprint inside print(), before preview or spooling.
       let calls = 0;
-      window.print = () => { document.body.dataset.printCalls = String(++calls); };
+      window.print = () => {
+        document.body.dataset.printCalls = String(++calls);
+        window.dispatchEvent(new Event('beforeprint'));
+        window.dispatchEvent(new Event('afterprint'));
+      };
     });
-    await p.keyboard.press('Control+p');
+    await p.keyboard.down('Control');
+    await p.keyboard.down('p');
     await p.waitForFunction(() => document.body.dataset.printCalls === '1');
+    await p.keyboard.down('p');
+    await p.keyboard.up('p');
+    await p.keyboard.up('Control');
     await p.emulateMedia({ media: 'print' });
     check(await snapshot.isVisible() && await p.locator('#app').isHidden(), 'delayed preview shows only the article');
     eq(await snapshot.locator('img').count(), 1, 'the image survives the return from window.print');
     eq(await pageRuleCount(), 1, 'page rules stay active in the preview');
     await p.emulateMedia({ media: null });
-    await p.evaluate(() => window.dispatchEvent(new Event('afterprint')));
-    await snapshot.waitFor({ state: 'detached' });
-    eq(await pageRuleCount(), 0, 'cancelling the preview releases page rules');
-
+    const portrait = await checkWindowsPrint(p, 'A4');
+    eq(await p.evaluate(() => document.body.dataset.printCalls), '1', 'holding Ctrl+P cannot replace a pending job');
     await p.locator('#menubar-button-file').click();
+    await snapshot.waitFor({ state: 'detached' });
+    eq(await pageRuleCount(), 0, 'the first click back in the app releases page rules');
+
     await p.locator('[data-menu-item="file.print"]').click();
     await p.waitForFunction(() => document.body.dataset.printCalls === '2');
-    await p.keyboard.press('Control+p');
     // Switching to the system dialog may change focus and print media before the final render.
     await p.emulateMedia({ media: 'print' });
     await p.emulateMedia({ media: null });
     await p.evaluate(() => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('afterprint'));
     });
-    const bytes = await p.pdf({
-      format: 'A4', displayHeaderFooter: true, printBackground: true, path: path.join(shots, 'windows-print.pdf'),
-    });
+    const landscape = await checkWindowsPrint(p, 'A5');
+    check(landscape > portrait, 'system dialog handoff can repaginate the full document');
+    await p.keyboard.press('ArrowDown');
     await snapshot.waitFor({ state: 'detached' });
-    eq(await p.evaluate(() => document.body.dataset.printCalls), '2', 'a second print cannot replace a pending job');
-    eq(await p.locator('html.is-printing').count(), 0, 'Edge afterprint releases print mode');
+    eq(await p.locator('html.is-printing').count(), 0, 'returning to the editor releases print mode');
     eq(await pageRuleCount(), 0, 'printing releases page rules');
 
-    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const task = getDocument({ data: new Uint8Array(bytes) });
-    try {
-      const pdf = await task.promise;
-      check(pdf.numPages > 1, 'regular printing spans multiple pages');
-      const pages: string[] = [];
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const content = await (await pdf.getPage(i)).getTextContent();
-        pages.push(content.items.map(item => 'str' in item ? item.str : '').join('').replace(/\s/g, ''));
-      }
-      const text = pages.join('').normalize('NFKC');
-      check(pages[0].includes('PRINT-START') && text.includes('CODE-END'), 'printed text includes the heading and code');
-      check(pages.filter(page => page.includes('TABLE-HEADER')).length > 1, 'printed pages repeat the table header');
-      check(text.includes('TABLE-END') && pages.at(-1)?.includes('DOCUMENT-END'), 'printed text reaches the end');
-      check(!/Lullquill|localhost|127\.0\.0\.1|文件编辑|源码模式/i.test(text), 'no app chrome or WebView headers');
-    } finally {
-      await task.destroy();
-    }
+    // A cancellation with no print events must not block the next export.
+    await p.evaluate(() => { window.print = () => { document.body.dataset.cancelled = '1'; }; });
+    await p.keyboard.press('Control+p');
+    await p.waitForFunction(() => document.body.dataset.cancelled);
+    await p.locator('#menubar-button-file').click();
+    await p.locator('[data-menu-item="file.exportPdf"]').click();
+    await p.locator('.pdf-sheet canvas').waitFor();
+    eq(await snapshot.count(), 0, 'PDF export after cancellation releases both print surfaces');
+    eq(await pageRuleCount(), 0, 'no stale rules remain after export');
+    await p.keyboard.press('Escape');
   } finally {
     await mock.close();
   }
@@ -124,6 +165,7 @@ await section('document-output', async () => {
   try {
     const p = mock.page;
     const file = path.join(mockRoot, '草稿.md');
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=';
     mock.startupFile = file;
     mock.setFile(file, '# 磁盘基线\n');
     mock.setFile('图片/图 1.png', png);
@@ -236,6 +278,7 @@ await section('document-output', async () => {
     await p.keyboard.press('ControlOrMeta+p');
     check(await mock.waitUntil(() => mock.calls.some(c => c.cmd === 'print_document' && c.args.name === null)
       || p.evaluate(() => Boolean(document.body.dataset.printText))), 'the print shortcut opens regular printing');
+    await p.keyboard.press('Escape');
     await print.waitFor({ state: 'detached' });
     const after = await mock.state();
     eq(after.revision, before.revision, 'no document edit during export');
