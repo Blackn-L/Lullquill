@@ -1,3 +1,16 @@
+import { MarkdownManager } from '@tiptap/markdown';
+
+export const HTML_BREAK_RE = /^<br\s*\/?>$/i;
+export const gfmBlockRules = new MarkdownManager().instance.Lexer.rules.block.gfm;
+
+/** Bare angle text is ambiguous until its surrounding Markdown is known. */
+export function isBareIdentifier(raw: string): boolean {
+  // The first HTML capture is a CommonMark type 1 opener. Such a block
+  // stays raw even when the closing tag is missing.
+  return /^<[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.-]*>$/u.test(raw)
+    && !HTML_BREAK_RE.test(raw) && !gfmBlockRules.html.exec(raw)?.[1];
+}
+
 export interface OutlineHeading {
   /** Headings inside another block are navigable but move with that block. */
   nested?: boolean;
@@ -68,6 +81,39 @@ function detailsEnd(source: string): number {
   return -1;
 }
 
+// A bracket inside a quoted string or nested collection does not end
+// the outer YAML sequence. Only inspect text after its matching bracket.
+function hasMarkdownAfterLabel(item: string): boolean {
+  if (!/^-\s+!?\[/.test(item)) return false;
+  let depth = 0;
+  for (const token of item.matchAll(/\\.|"(?:[^"\\]|\\.)*"|'(?:''|[^'])*'|[\[\]]/g)) {
+    if (token[0] === '[') depth++;
+    if (token[0] === ']' && --depth === 0) {
+      return /^\s*[^\s#,\]}]/.test(item.slice(token.index + 1));
+    }
+  }
+  return false;
+}
+
+function looksLikeFrontMatter(raw: string): boolean {
+  const lines = raw.split('\n').slice(1, -1).filter(line => line.trim() && !line.trimStart().startsWith('#'));
+  if (!lines.length) return false;
+  const first = lines[0].trim();
+  if (!first.startsWith('- ')) {
+    return /^(?:[^\s#|][^\n]*?:(?:[ \t]|$)|%YAML |\{.*\}$|\[.*\]$)/.test(first);
+  }
+
+  // A YAML sequence can also look like a Markdown list. A sibling paragraph
+  // or text after a flow collection (link, task) rules out the sequence.
+  const indent = lines[0].length - lines[0].trimStart().length;
+  return lines.every(line => {
+    const item = line.slice(indent);
+    if (/^\s/.test(item)) return true;
+    if (!/^-(?:\s|$)/.test(item)) return false;
+    return !hasMarkdownAfterLabel(item);
+  });
+}
+
 /**
  * Read only a candidate at the beginning of the remaining input. Both the
  * file normalizer and the Markdown tokenizer need the same literal boundaries.
@@ -77,11 +123,7 @@ export function preservedBlockAt(source: string, documentStart: boolean): Preser
     const close = /\n(?:---|\.\.\.)[ \t]*(?=\n|$)/.exec(source);
     if (close) {
       const raw = source.slice(0, close.index + close[0].length);
-      // Two thematic breaks enclosing ordinary paragraphs are still breaks.
-      const first = raw.split('\n').slice(1).find(line => line.trim() && !line.trimStart().startsWith('#'));
-      if (first && /^(?:[^\s#][^\n]*?:(?:[ \t]|$)|- |%YAML |\{.*\}$|\[.*\]$)/.test(first.trim())) {
-        return { kind: 'yaml', raw };
-      }
+      if (looksLikeFrontMatter(raw)) return { kind: 'yaml', raw };
     }
   }
 

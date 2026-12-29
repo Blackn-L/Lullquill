@@ -1,6 +1,6 @@
 # 发布手册
 
-本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.8**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
+本文供维护者发布 Lullquill 版本时使用。当前版本 **0.1.9**，桌面分发覆盖 Windows x64、macOS（Apple Silicon / Intel）与 Linux x86_64；Web 预览与文档站点可移植，移动端未适配。
 
 ## 0. 发布流程：分支 → PR → CI → 合入 main → 标签发布
 
@@ -40,25 +40,25 @@ Tauri 更新签名用于校验更新包。系统级代码签名与公证由各�
 
 ## 1. 版本语义与字段
 
-版本标签使用 `v0.1.8`，包版本使用 `0.1.8`。本版从 `0.1.7` 升级，新增 PDF 导出预览和同窗口多标签打开，修复 Windows 长文打印与源码保护误报。历次发布见[更新日志](../CHANGELOG.md)。
+版本标签使用 `v0.1.9`，包版本使用 `0.1.9`。本版从 `0.1.8` 升级，修复尖括号文字误判、源码保护误报及表格和代码块保存时的内容丢失。历次发布见[更新日志](../CHANGELOG.md)。
 
-发版前同步检查（0.1.8 实际值）：
+发版前同步检查（0.1.9 实际值）：
 
 | 位置 | 当前值 |
 | --- | --- |
-| `package.json` / `package-lock.json` 根版本 | `0.1.8` |
-| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.8` |
-| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.8` / `Lullquill` / `com.lullquill.desktop` |
-| `src/ui/dialogs.tsx` 关于对话框（读取 `package.json`） | `v0.1.8` |
-| `scripts/e2e/menus-dialogs.ts` 关于对话框断言 | `v0.1.8` |
+| `package.json` / `package-lock.json` 根版本 | `0.1.9` |
+| `src-tauri/Cargo.toml` / `Cargo.lock` 的 `lullquill` 包 | `0.1.9` |
+| `src-tauri/tauri.conf.json` `version`、`productName`、`identifier` | `0.1.9` / `Lullquill` / `com.lullquill.desktop` |
+| `src/ui/dialogs.tsx` 关于对话框（读取 `package.json`） | `v0.1.9` |
+| `scripts/e2e/menus-dialogs.ts` 关于对话框断言 | `v0.1.9` |
 | `CHANGELOG.md`、README、SECURITY、SUPPORT、使用/发布文档 | 对应版本与事实 |
-| `.github/workflows/release.yml` 手动默认标签 | `v0.1.8` |
+| `.github/workflows/release.yml` 手动默认标签 | `v0.1.9` |
 | `package.json` `engines.node` | `^22.18.0 \|\| >=24.0.0`（原生 TypeScript 工具脚本） |
 
 `package-lock.json` 中其他依赖自身的版本不应批量替换；只改根项目字段。`Cargo.lock` 只改 `name = "lullquill"` 对应包的版本。
 
 ```powershell
-Select-String -Path package.json,package-lock.json,src-tauri/Cargo.toml,src-tauri/Cargo.lock,src-tauri/tauri.conf.json,scripts/e2e/menus-dialogs.ts,.github/workflows/release.yml -Pattern '0\.1\.8'
+Select-String -Path package.json,package-lock.json,src-tauri/Cargo.toml,src-tauri/Cargo.lock,src-tauri/tauri.conf.json,scripts/e2e/menus-dialogs.ts,.github/workflows/release.yml -Pattern '0\.1\.9'
 ```
 
 ## 2. 发布前验证（本地与 PR CI）
@@ -79,7 +79,7 @@ npm run build --prefix docs
 发布前在 PowerShell 中校验期望的标签与源码版本。
 
 ```powershell
-$env:RELEASE_TAG = 'v0.1.8'
+$env:RELEASE_TAG = 'v0.1.9'
 node packaging/scripts/release-version.ts
 ```
 
@@ -87,17 +87,17 @@ node packaging/scripts/release-version.ts
 
 ## 3. 产物核对
 
-0.1.8 的预期资产名：
+0.1.9 的预期资产名：
 
-- `Lullquill_0.1.8_x64-setup.exe`、`Lullquill_0.1.8_windows-x64-portable.zip`
-- `Lullquill_0.1.8_linux-x86_64.deb`、`Lullquill_0.1.8_linux-x86_64.AppImage`
-- `Lullquill_0.1.8_macos-aarch64.dmg`、`Lullquill_0.1.8_macos-x64.dmg`
-- `Lullquill_0.1.8_macos-aarch64.app.tar.gz`、`Lullquill_0.1.8_macos-x64.app.tar.gz`
+- `Lullquill_0.1.9_x64-setup.exe`、`Lullquill_0.1.9_windows-x64-portable.zip`
+- `Lullquill_0.1.9_linux-x86_64.deb`、`Lullquill_0.1.9_linux-x86_64.AppImage`
+- `Lullquill_0.1.9_macos-aarch64.dmg`、`Lullquill_0.1.9_macos-x64.dmg`
+- `Lullquill_0.1.9_macos-aarch64.app.tar.gz`、`Lullquill_0.1.9_macos-x64.app.tar.gz`
 - `latest.json`、`SHA256SUMS.txt`（对以上八个包和更新清单）
 
 ```powershell
-gh release view v0.1.8 --repo Blackn-L/Lullquill
-gh release download v0.1.8 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
+gh release view v0.1.9 --repo Blackn-L/Lullquill
+gh release download v0.1.9 --repo Blackn-L/Lullquill --pattern SHA256SUMS.txt --dir .\release-check
 Get-Content .\release-check\SHA256SUMS.txt
 ```
 
@@ -105,27 +105,25 @@ Get-Content .\release-check\SHA256SUMS.txt
 
 本地仍可用 GNU 工具链做 Windows 冒烟：`npm run tauri build -- --debug --bundles nsis`；GNU debug/release 可能打印 `.rsrc merge failure: multiple non-default manifests` 链接警告，属已知资源清单提示且退出码为 0。官方 Release 使用 MSVC 静态链接 WebView2 加载器。`dist/`、`src-tauri/target/`、`scripts/screenshots/`、`docs/node_modules/`、`docs/.vitepress/cache|dist` 与手工 `release/` 均被忽略，不提交二进制或临时验收数据。
 
-## 4. v0.1.8 Release 说明
+## 4. v0.1.9 Release 说明
 
-核对版本和附件后，用 `gh release edit v0.1.8 --notes-file <file>` 更新发布说明。
+核对版本和附件后，用 `gh release edit v0.1.9 --notes-file <file>` 更新发布说明。
 
 ```markdown
-# Lullquill v0.1.8 · PDF 导出预览与多标签打开
+# Lullquill v0.1.9 · Markdown 编辑与保存修复
 
-## 导出前查看分页
+## 直接编辑尖括号里的文字
 
-从“文件 → 导出 PDF…”打开预览，翻页、缩放，检查图片、代码块和跨页表格的位置。调整纸张、方向、页边距或主题后，预览会自动更新。桌面版直接保存预览中的 PDF，按 `Esc` 可取消并回到文稿。
+文稿中的 `<Static>`、`<Data>`、`<字段名>` 和 `List<T>` 现在可以在排版视图里逐字编辑。保存后会保留尖括号，下一行紧接的表格也能正常显示。成对、带属性或自闭合的 HTML 标签保留原文，可按 `Ctrl+/` 修改。
 
-## 多篇文档共用一个窗口
+## 打开、粘贴和保存
 
-再次启动 Lullquill 会唤起已有窗口。一次打开多个文件时，每篇文档各占一个标签。再次打开同一文件会切回原标签，保留未保存的修改。Linux 桌面需要会话 D-Bus 才能转交打开请求。
-
-## 修复与改进
-
-- Windows 上用 `Ctrl+P` 或系统对话框打印长文时，正文可以完整分页，应用菜单和标签栏不会出现在纸面上。
-- 文稿带有 YAML 文件头、脚注、批注或公式时，列表符号、标题写法和表格间距等格式变化更少触发源码保护。转换可能丢失图片外层的链接等内容时，编辑器保留源码。
-- 修复在有序列表、强调文字和 HTML 实体附近切换视图时的选区错位。
-- 精简“当前目录”提示，修复重命名期间打开、另存或关闭文档导致的路径错位。文件名长度按系统规则处理中文和表情符号。
+- 代码示例、普通金额和分隔线后的网址更少触发“排版视图会改写部分 Markdown”的提示。
+- 修复带缩进的代码块、包含反引号的代码示例，以及表格后紧接的标题或列表项在保存后可能丢失的问题。
+- 修复文首链接列表被当作文档元数据、列表中引用后文定义的链接失效，以及换行后的方括号被误识别为公式的问题。
+- 表格里的行内代码会保留竖线、连续空格和制表符。导出时，超出表头列数的表格按原文显示。
+- 修复 HTML 闭合标签被并入表格或列表的问题。含嵌套方括号的 YAML 列表项也能在导出时正确隐藏。
+- 如果转换会丢失表格单元格、无文字的链接或图片外层链接，打开文档时会保留源码，粘贴时会插入原始文字。
 
 ## 升级
 
@@ -133,13 +131,13 @@ Get-Content .\release-check\SHA256SUMS.txt
 
 ## 下载
 
-- Windows 10/11 x64 可选 [安装版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/Lullquill_0.1.8_x64-setup.exe) 或 [便携版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/Lullquill_0.1.8_windows-x64-portable.zip)。
-- macOS 10.15+ 请按处理器选择 [Apple Silicon](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/Lullquill_0.1.8_macos-aarch64.dmg) 或 [Intel](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/Lullquill_0.1.8_macos-x64.dmg)。
-- Linux x86_64 可选 [Debian 包](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/Lullquill_0.1.8_linux-x86_64.deb) 或 [AppImage](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/Lullquill_0.1.8_linux-x86_64.AppImage)。
+- Windows 10/11 x64 可选 [安装版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/Lullquill_0.1.9_x64-setup.exe) 或 [便携版](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/Lullquill_0.1.9_windows-x64-portable.zip)。
+- macOS 10.15+ 请按处理器选择 [Apple Silicon](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/Lullquill_0.1.9_macos-aarch64.dmg) 或 [Intel](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/Lullquill_0.1.9_macos-x64.dmg)。
+- Linux x86_64 可选 [Debian 包](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/Lullquill_0.1.9_linux-x86_64.deb) 或 [AppImage](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/Lullquill_0.1.9_linux-x86_64.AppImage)。
 
-手动下载时建议核对 [SHA-256 校验值](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.8/SHA256SUMS.txt)。Windows 和 Linux 包未签名。macOS 使用 ad-hoc 签名，未经公证，首次打开时可能需要在“隐私与安全性”中允许。
+手动下载时建议核对 [SHA-256 校验值](https://github.com/Blackn-L/Lullquill/releases/download/v0.1.9/SHA256SUMS.txt)。Windows 和 Linux 包未签名。macOS 使用 ad-hoc 签名，未经公证，首次打开时可能需要在“隐私与安全性”中允许。
 
 Windows 便携版在应用内更新时只替换程序。macOS 请先将应用从 DMG 拖至“应用程序”。Linux AppImage 所在目录需可写，Debian 包可能要求系统授权。`latest.json` 和 `.app.tar.gz` 供更新器使用。
 
-[使用指南](https://blackn-l.github.io/Lullquill/) · [完整变更记录](https://github.com/Blackn-L/Lullquill/blob/v0.1.8/CHANGELOG.md) · [反馈问题](https://github.com/Blackn-L/Lullquill/issues)
+[使用指南](https://blackn-l.github.io/Lullquill/) · [完整变更记录](https://github.com/Blackn-L/Lullquill/blob/v0.1.9/CHANGELOG.md) · [反馈问题](https://github.com/Blackn-L/Lullquill/issues)
 ```

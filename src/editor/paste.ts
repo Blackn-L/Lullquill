@@ -3,6 +3,7 @@ import { Fragment, Slice } from '@tiptap/pm/model';
 import { CellSelection, findTable, isInTable, selectedRect, TableMap } from '@tiptap/pm/tables';
 import { isInlineOnlyMarkdown, looksLikeMarkdown } from '../lib/markdown';
 import { dispatchBlockEdit } from './block-edit';
+import { preservedMarkdownFallback } from './preserved-markdown';
 
 /** Bypass HTML, Markdown, link and TSV paste rules. Keep the outer lines inline. */
 export function insertPlainText(editor: Editor, text: string): void {
@@ -116,7 +117,12 @@ export function insertMarkdownFromClipboard(editor: Editor, plainText: string): 
   }
 
   try {
-    const parsed = manager.parse(plainText.replace(/\r\n?/g, '\n'));
+    const raw = plainText.replace(/\r\n?/g, '\n');
+    const parsed = manager.parse(raw);
+    if (preservedMarkdownFallback(raw, manager.serialize(parsed))) {
+      insertPlainText(editor, raw);
+      return true;
+    }
     const blocks: JSONContent[] = parsed.content ?? [];
     if (blocks.length === 0) {
       return false;

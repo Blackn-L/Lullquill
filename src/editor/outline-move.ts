@@ -78,6 +78,7 @@ function richHeadings(doc: PMNode) {
 // document context. Atomic nodes, including images, have no PM textContent.
 function headingText(token: MarkdownToken): string {
   if (token.type === 'text') return decodeHtmlEntities(token.text ?? '');
+  if (token.type === 'angleText') return token.raw ?? '';
   if (token.type === 'codespan' || token.type === 'escape') return token.text ?? '';
   if (token.type === 'image') return '';
   return token.tokens?.map(headingText).join('') ?? '';

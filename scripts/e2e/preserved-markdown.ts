@@ -67,12 +67,16 @@ await section('desktop-preserved-markdown', async () => {
 
     const samplePath = mockRoot + '/identifiers.md';
     const sample = [
-      '<Static>\n| 需求|人|\n|---|---|\n|**<Status>**|data_type|',
+      '<Static>\n| 需求|人|\n|---|---|\n|**<Status>**|data_type|\n|`a  |  b`|END|\n# 表后标题',
+      '<Data>\n| 字段 | 值 |\n| --- | --- |\n| <Input> | <字段名> |',
+      '  ```ts\n  const msg = "<Static>";\n  ```',
+      '正文\n[1] 参考资料\n\n## 中间标题\n\n另见 [2]',
       '示例 `</Static>`，价格 $10 到 $20。', '---\nhttps://example.org', '~~~md\n[样例][ref]\n~~~',
     ].join('\n\n');
     await mock.openFileByDialog(samplePath, sample);
     eq((await mock.state()).mode, 'wysiwyg', 'identifiers, code samples, prices and a rule before a URL open in rich mode');
     eq(await page.locator('.tiptap table strong').textContent(), '<Status>', 'the following table and emphasis are editable');
+    eq(await page.locator('.tiptap table').count(), 2, 'a name shared with HTML also leaves the next table editable');
     await page.locator('.tiptap p').first().click();
     await page.keyboard.press(editKeys.lineEnd);
     await page.keyboard.press('ArrowLeft');
@@ -89,6 +93,15 @@ await section('desktop-preserved-markdown', async () => {
     await mock.waitReady();
     eq((await mock.state()).mode, 'wysiwyg', 'the saved sample reopens in rich mode');
     eq(await mock.markdown(), source, 'reopening preserves the complete Markdown');
+    check(['<Data>', '<Input>', '<字段名>'].every(value => source.includes(value)),
+      'HTML-like and non-ASCII names keep their literal brackets on disk');
+    const cells = await page.locator('.tiptap table').last().locator('td').allTextContents();
+    eq(cells.join(' '), '<Input> <字段名>', 'the second table reopens with both cell values');
+    eq(await page.locator('.tiptap td code').textContent(), 'a  |  b', 'table code retains its pipe and repeated spaces');
+    eq(await page.locator('.tiptap h1').textContent(), '表后标题', 'the table stops before the adjacent heading');
+    eq(await page.locator('.tiptap pre code.language-ts').textContent(), 'const msg = "<Static>";',
+      'an unrelated edit preserves the indented code block on disk');
+    eq(await page.locator('.tiptap h2').textContent(), '中间标题', 'literal brackets do not start a display formula');
   } finally {
     await mock.close();
   }

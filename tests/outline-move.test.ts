@@ -123,6 +123,13 @@ describe('source chapter moves', () => {
     expect(source.selectionStart).toBe(source.value.indexOf('[同名]'));
   });
 
+  it('includes literal angle text in the source outline, including formatted and nested headings', () => {
+    const raw = '# <Static>\n\n## **List<T>** API\n\n> ## [<Type>](./note.md)\n\n# <b>文字</b>';
+    const editor = mount(raw);
+    const titles = sourceOutlineHeadings(editor, raw)!.map(heading => heading.text);
+    expect(titles).toEqual(['<Static>', 'List<T> API', '<Type>', '文字']);
+  });
+
   it('counts nested headings and references in the same order as rich navigation', () => {
     const raw = [
       '## [同名](#开头)', '> **同名**\n> ---', '- ## 列表首段', '- 正文\n  ## [同名](a.md)',

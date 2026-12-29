@@ -324,6 +324,7 @@ describe('suggestedMarkdownFileName', () => {
   });
 
   it('does not mistake leading thematic breaks for YAML front matter', () => {
+    expect(suggestedMarkdownFileName('---\n# 目录\n- [说明](a)\n---\n\n正文')).toBe('目录.md');
     expect(suggestedMarkdownFileName('---\n# 真正的标题\n---\n\n正文')).toBe('真正的标题.md');
     expect(suggestedMarkdownFileName('---\n\n# 标题\n\n正文')).toBe('标题.md');
   });
@@ -348,6 +349,15 @@ describe('suggestedMarkdownFileName', () => {
       '# 真正的标题',
     ].join('\n');
     expect(suggestedMarkdownFileName(markdown)).toBe('真正的标题.md');
+  });
+
+  it('keeps the words of literal identifiers and strips actual HTML in a heading', () => {
+    expect(suggestedMarkdownFileName('# <Static>')).toBe('Static.md');
+    expect(suggestedMarkdownFileName('# List<T> <b>示例</b> <Panel>标题</Panel>')).toBe('List T 示例 标题.md');
+    expect(suggestedMarkdownFileName('# <Data> 和 <Data>示例</Data>')).toBe('Data 和 示例.md');
+    expect(suggestedMarkdownFileName('# <Title> <!-- </Title> -->')).toBe('Title.md');
+    expect(suggestedMarkdownFileName('# <pre> 说明')).toBe('说明.md');
+    expect(suggestedMarkdownFileName('# <script> 说明')).toBe('说明.md');
   });
 
   it('supports setext H1 headings', () => {

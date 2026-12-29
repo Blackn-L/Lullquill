@@ -1,86 +1,130 @@
 import { Mark, type JSONContent, type MarkdownToken } from '@tiptap/core';
 import { MarkdownManager } from '@tiptap/markdown';
+import { HTML_BREAK_RE, isBareIdentifier } from '../lib/markdown';
 
 const grammar = new MarkdownManager().instance;
 const gfm = new grammar.Lexer({ gfm: true }).options.tokenizer!;
 
-// Marked accepts an arbitrary name as an HTML tag. Keep real elements (including
-// common SVG and legacy names) independent of the host WebView's DOM support.
-const elementNames = new Set((
-  'a abbr acronym address applet area article aside audio b base basefont bdi bdo big blockquote body br button ' +
-  'canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed ' +
-  'fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i ' +
-  'iframe img input ins kbd label legend li link main map mark marquee math menu meta meter nav nobr noframes ' +
-  'noscript object ol optgroup option output p param picture plaintext pre progress q rb rp rt rtc ruby s samp ' +
-  'script search section select slot small source span strike strong style sub summary sup table tbody td template ' +
-  'textarea tfoot th thead time title tr track tt u ul var video wbr xmp svg circle clippath defs ellipse ' +
-  'foreignobject g image line lineargradient mask path polygon polyline radialgradient rect stop symbol text tspan use'
-).split(' '));
-
-function identifierName(raw: string): string | undefined {
-  const name = /^<([a-zA-Z]\w*)>$/.exec(raw)?.[1].toLowerCase();
-  return name && !elementNames.has(name) ? name : undefined;
-}
-
 function tagDepth(raw: string, name: string): number {
-  const tag = /^<(\/?)(\w+)(?=[\s>])/.exec(raw);
+  const tag = /^<(\/?)([\w-]+)(?=[\s>])/.exec(raw);
   if (!tag || tag[2].toLowerCase() !== name || raw.endsWith('/>')) return 0;
   return tag[1] ? -1 : 1;
 }
 
-// Look for an actual closing tag in this block. Markup examples inside
-// code and comments must not turn a preceding identifier into an HTML block.
-export function htmlBlockAt(source: string) {
-  const html = gfm.html(source);
-  if (!html) return;
-  const first = /^ {0,3}(<\w+>)[ \t]*(?:\n|$)/.exec(html.raw);
-  const name = first && identifierName(first[1]);
-  if (!name) return html;
-  if (!html.raw.includes('</')) return;
-  const body = grammar.Lexer.lex(html.raw.slice(first[0].length), { gfm: true });
+function matchingClose(raw: string, offset: number, name: string): number | undefined {
+  if (!raw.includes('</', offset)) return;
+  const body: MarkdownToken[] = grammar.Lexer.lex(raw.slice(offset), { gfm: true });
   let depth = 1;
-  grammar.walkTokens(body, token => {
-    if (depth === 0 || token.type !== 'html') return;
-    // An HTML block can contain several tags, including another pair of
-    // the same name. Only a close belonging to the first line counts.
-    const tags = token.block ? grammar.Lexer.lexInline(token.raw, { gfm: true }) : [token];
-    for (const tag of tags) {
-      if (tag.type === 'html') depth += tagDepth(tag.raw, name);
-      if (depth === 0) break;
+  for (const block of body) {
+    let pos = offset;
+    offset += block.raw!.length;
+    // GFM may absorb a standalone closing line as a final table row or a
+    // lazy list continuation. Explicit cells and list items stay local.
+    if (block.type === 'table' || block.type === 'list') {
+      for (const match of block.raw!.matchAll(/^ {0,3}(<\/[a-z][\w-]*[ \t]*>)[ \t]*$/gim)) {
+        depth += tagDepth(match[1], name);
+        if (depth === 0) return pos + match.index + match[0].trimEnd().length;
+      }
+      continue;
     }
-  });
-  return depth === 0 ? html : undefined;
+    // Removing the opener can make the indented body look like a new
+    // code block. A fence is explicit, indentation alone isn't.
+    const rawBody = block.type === 'html' || block.codeBlockStyle === 'indented';
+    if (!rawBody && block.type !== 'paragraph') continue;
+    const tags = rawBody ? grammar.Lexer.lexInline(block.raw!, { gfm: true }) : block.tokens ?? [];
+    for (const tag of tags) {
+      pos += tag.raw!.length;
+      if (tag.type === 'html' && tag.raw) depth += tagDepth(tag.raw, name);
+      if (depth === 0) return pos;
+    }
+  }
+}
+
+// GFM can include thousands of sibling elements in one block. Try just
+// the first plausible boundary and verify it with the same lexer. A nested
+// close, comment or code example may require the full block instead.
+function firstElement(source: string, start: number, name: string) {
+  for (const match of source.slice(start).matchAll(/\n[ \t]*\n|<!|<\/([a-z][\w-]*)[ \t]*>[ \t]*(?=\n)/gi)) {
+    if (!match[1]) break;
+    if (match[1].toLowerCase() !== name) continue;
+    const raw = source.slice(0, start + match.index + match[0].length);
+    const block = gfm.rules.block.html.exec(raw);
+    if (block && !block[1] && block[0] === raw && matchingClose(raw, start, name) === raw.trimEnd().length) {
+      return { raw };
+    }
+    break;
+  }
+}
+
+export function htmlBlockAt(source: string) {
+  if (!/^ {0,3}</.test(source)) return;
+  const tag = gfm.rules.inline.tag.exec(source.trimStart())?.[0] ?? '';
+  const name = /^<([a-z][\w-]*)/i.exec(tag)?.[1].toLowerCase();
+  const start = source.indexOf('<') + tag.length;
+  const standalone = !name || tag.endsWith('/>') || HTML_BREAK_RE.test(tag);
+  if (!standalone) {
+    const first = firstElement(source, start, name);
+    if (first) return first;
+  }
+  const block = gfm.rules.block.html.exec(source);
+  if (!block) return;
+  const raw = block[0];
+  // Keep the grammar's boundaries for raw-text blocks, comments and declarations.
+  if (block[1] || !tag || !/^<\/?[a-z]/i.test(tag)) return { raw };
+
+  const end = standalone ? start : matchingClose(raw, start, name);
+  if (end === undefined && isBareIdentifier(tag)) return;
+
+  // GFM extends even a complete element to the next blank line. Give
+  // Markdown on the next line (e.g. a table) back to the block parser.
+  const boundary = end ?? start;
+  const tail = /^[ \t]*\n/.exec(raw.slice(boundary));
+  if (!tail) return { raw };
+  const next = boundary + tail[0].length;
+  // An unclosed tag with attributes may still wrap raw content. Only
+  // split it from a table with its own header and delimiter row.
+  if (end === undefined && !gfm.rules.block.table.test(raw.slice(next))) return { raw };
+  return { raw: raw.slice(0, next - 1) };
+}
+
+// Only match siblings. A closing tag inside a code sample, link, quotation
+// or table cell belongs to a different token list.
+export function matchingOpener(tokens: MarkdownToken[], tag: string, level: 'inline' | 'block') {
+  const name = /^<\/([a-z][\w-]*)\s*>$/i.exec(tag)?.[1].toLowerCase();
+  if (!name) return;
+  const candidate = level === 'inline' ? AngleText.name : 'paragraph';
+  let depth = 1;
+  for (let index = tokens.length - 1; index >= 0; index--) {
+    const open = tokens[index];
+    if (open.type !== candidate && open.attrs?.kind !== 'html') continue;
+    const raw = open.raw!.trim();
+    // Across paragraphs only standalone tags can delimit Markdown content.
+    if (level === 'block' && gfm.rules.inline.tag.exec(raw)?.[0] !== raw) continue;
+    depth -= tagDepth(raw, name);
+    if (depth === 0) return open.type === candidate ? index : undefined;
+  }
 }
 
 export function inlineHtmlToken(source: string, tokens: MarkdownToken[]): MarkdownToken | undefined {
-  const raw = gfm.rules.inline.tag.exec(source)?.[0];
-  if (!raw || /^<br\s*\/?>$/i.test(raw)) return;
-  if (identifierName(raw)) return { type: AngleText.name, raw };
+  const tag = gfm.rules.inline.tag.exec(source)?.[0];
+  // Non-ASCII identifiers are valid prose but not HTML tag names.
+  const raw = tag ?? /^<[^<>\s]+>/.exec(source)?.[0];
+  if (raw && isBareIdentifier(raw)) return { type: AngleText.name, raw };
+  if (!tag || HTML_BREAK_RE.test(tag)) return;
 
-  // A later closing tag in this same inline context makes the matching
-  // opener markup. At this point the lexer has already skipped code spans.
-  const closing = /^<\/([a-zA-Z]\w*)\s*>$/.exec(raw)?.[1].toLowerCase();
-  if (closing && !elementNames.has(closing)) {
-    let depth = 1;
-    for (let index = tokens.length - 1; index >= 0; index--) {
-      const open = tokens[index];
-      if (open.type !== AngleText.name && open.attrs?.kind !== 'html') continue;
-      depth -= tagDepth(open.raw!, closing);
-      if (depth !== 0) continue;
-      if (open.type === AngleText.name) {
-        open.type = 'preservedInline';
-        open.attrs = { kind: 'html', raw: open.raw };
-      }
-      break;
-    }
+  const index = matchingOpener(tokens, tag, 'inline');
+  if (index !== undefined) {
+    const open = tokens[index];
+    open.type = 'preservedInline';
+    open.attrs = { kind: 'html', raw: open.raw };
   }
-  return { type: 'preservedInline', raw, attrs: { kind: raw.startsWith('<!--') ? 'comment' : 'html', raw } };
+  return { type: 'preservedInline', raw: tag, attrs: { kind: tag.startsWith('<!--') ? 'comment' : 'html', raw: tag } };
 }
 
 function isIdentifierRun(text: string): boolean {
   // ProseMirror coalesces adjacent text with the same mark.
-  const identifiers = text.match(/<\w+>/g);
-  return identifiers?.join('') === text && identifiers.every(identifierName);
+  const identifiers = text.match(/<[^<>\s]+>/g);
+  return identifiers?.join('') === text && identifiers.every(isBareIdentifier);
 }
 
 // A mark keeps the spelling of a literal <Name> distinct from &lt;Name&gt;,
@@ -90,24 +134,44 @@ export const AngleText = Mark.create({
   inclusive: false,
   keepOnSplit: false,
   code: true, // Ask the Markdown serializer to leave the brackets verbatim.
-  renderHTML: () => ['span', 0],
+  parseHTML: () => [{
+    tag: 'span[data-angle-text]',
+    getAttrs: element => isIdentifierRun(element.textContent ?? '') ? {} : false,
+  }],
+  renderHTML: () => ['span', { 'data-angle-text': '' }, 0],
   parseMarkdown: (token, helpers) => helpers.createTextNode(token.raw!, [{ type: 'angleText' }]),
 });
 
-// Edits may turn a placeholder into arbitrary text, even a real HTML tag.
-// Only pass complete, bare identifiers to the verbatim renderer.
-export function checkedIdentifiers(node: JSONContent): JSONContent {
-  if (node.marks?.some(mark => mark.type === AngleText.name) && !isIdentifierRun(node.text ?? '')) {
-    return { ...node, marks: node.marks.filter(mark => mark.type !== AngleText.name) };
+// ProseMirror can merge several names into one marked text node. Editing
+// between them must only remove the verbatim mark from the inserted prose.
+function identifierParts(node: JSONContent): JSONContent[] {
+  const text = node.text ?? '';
+  const marks = node.marks?.filter(mark => mark.type !== AngleText.name);
+  const parts: JSONContent[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/<[^<>\s]+>/g)) {
+    if (!isBareIdentifier(match[0])) continue;
+    if (match.index > start) parts.push({ ...node, marks, text: text.slice(start, match.index) });
+    parts.push({ ...node, text: match[0] });
+    start = match.index + match[0].length;
   }
+  if (start < text.length) parts.push({ ...node, marks, text: text.slice(start) });
+  return parts;
+}
+
+export function checkedIdentifiers(node: JSONContent): JSONContent {
   const children = node.content;
   if (!children) return node;
   let content: JSONContent[] | undefined;
   children.forEach((child, index) => {
+    if (child.marks?.some(mark => mark.type === AngleText.name) && !isIdentifierRun(child.text ?? '')) {
+      content ??= children.slice(0, index);
+      content.push(...identifierParts(child));
+      return;
+    }
     const checked = checkedIdentifiers(child);
-    if (checked === child) return;
-    content ??= children.slice();
-    content[index] = checked;
+    if (checked !== child) content ??= children.slice(0, index);
+    content?.push(checked);
   });
   return content ? { ...node, content } : node;
 }
