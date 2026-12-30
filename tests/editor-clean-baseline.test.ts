@@ -51,12 +51,12 @@ afterEach(() => {
 
 // Every fixture ends with a block that StarterKit's TrailingNode does not
 // treat as a safe final block, so a mounted editor appends a trailing paragraph.
+// A standalone image is not such a block: it is inline inside a paragraph.
 const TRAILING_BLOCK_FIXTURES: Array<{ name: string; markdown: string; lastBlock: string }> = [
   { name: 'heading', markdown: '# 标题\n', lastBlock: 'heading' },
   { name: 'bullet list', markdown: '- 一\n- 二\n', lastBlock: 'bulletList' },
   { name: 'ordered list', markdown: '1. 一\n2. 二\n', lastBlock: 'orderedList' },
   { name: 'task list', markdown: '- [ ] 待办\n- [x] 完成\n', lastBlock: 'taskList' },
-  { name: 'image', markdown: '![图](https://example.com/a.png)\n', lastBlock: 'image' },
   { name: 'code block', markdown: '```js\nconst a = 1;\n```\n', lastBlock: 'codeBlock' },
   { name: 'thematic break', markdown: '---\n', lastBlock: 'horizontalRule' },
   { name: 'table', markdown: '| A | B |\n| --- | --- |\n| 1 | 2 |\n', lastBlock: 'table' },
@@ -101,6 +101,31 @@ describe('clean load baseline with TrailingNode', () => {
       expect(childNames(editor.state.doc)).toEqual(childNames(baselineDoc));
       expect(normalizeMarkdown(editor.getMarkdown())).toBe(canonical);
     }
+  });
+
+  it('keeps a standalone image inside its paragraph, so it ends the document like any paragraph', () => {
+    const markdown = '![图](https://example.com/a.png)\n';
+    const { editor, updates } = makeEditor(markdown);
+    const before = childNames(editor.state.doc);
+    expect(before).toEqual(['paragraph']);
+    const paragraph = editor.state.doc.firstChild!;
+    expect(paragraph.childCount).toBe(1);
+    expect(paragraph.firstChild?.type.name).toBe('image');
+    expect(paragraph.type.validContent(paragraph.content)).toBe(true);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    // A paragraph is already a safe final block: TrailingNode adds nothing,
+    // so no transaction runs and the load stays clean.
+    expect(settleTrailingNode(editor)).toBe(false);
+    expect(childNames(editor.state.doc)).toEqual(['paragraph']);
+    expect(updates()).toBe(0);
+    const tracker = new RevisionTracker();
+    tracker.markSaved(editor.state.doc);
+    editor.commands.focus();
+    editor.view.dispatch(editor.state.tr.setSelection(editor.state.selection));
+    expect(tracker.isDirty(editor.state.doc)).toBe(false);
+    expect(updates()).toBe(0);
+    expect(normalizeMarkdown(editor.getMarkdown())).toBe(markdown);
   });
 
   it('leaves paragraph-ending documents untouched and clean', () => {

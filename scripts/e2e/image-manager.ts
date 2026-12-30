@@ -20,7 +20,7 @@ await section('image-manager-smoke', async () => {
   check(pastePrevented, 'image file paste is intercepted before the rich editor sees it');
   check((await page.locator('.toast').innerText()).includes('浏览器预览模式不支持保存本地图片'), 'image paste without a desktop gateway shows the existing friendly preview notice');
   eq(await markdown(), beforePaste, 'rejected preview image paste leaves the document unchanged');
-  eq(await page.locator('.tiptap img').count(), 0, 'no image node or binary payload is inserted in preview');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'no image node or binary payload is inserted in preview');
   eq(await page.locator('#source-editor').inputValue(), '', 'no Markdown image syntax is inserted in preview');
 
   // Format → 图片资源… opens the manager on an untitled document.

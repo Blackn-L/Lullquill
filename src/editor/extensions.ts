@@ -20,8 +20,9 @@ import { Placeholder } from '@tiptap/extension-placeholder';
 import { TableKit } from '@tiptap/extension-table';
 import { ORDERED_LIST_MARKER_PATTERN, TaskItem, TaskList } from '@tiptap/extension-list';
 import { Markdown } from '@tiptap/markdown';
-import { TextSelection } from '@tiptap/pm/state';
-import type { Node as PMNode } from '@tiptap/pm/model';
+import { NodeSelection, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state';
+import type { Fragment, Node as PMNode, NodeType } from '@tiptap/pm/model';
+import { AddMarkStep, AddNodeMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
 import { localRasterPath } from '../images/image-assets';
@@ -70,7 +71,15 @@ function renderImageMarkdown(node: JSONContent): string {
   const alt = String(node.attrs?.alt ?? '').replace(/([\\[\]])/g, '\\$1');
   const rawTitle = String(node.attrs?.title ?? '');
   const title = rawTitle ? ` "${rawTitle.replace(/["\\]/g, '\\$&')}"` : '';
-  return `![${alt}](${src}${title})`;
+  const image = `![${alt}](${src}${title})`;
+  // Images may only carry the link mark (see ResolvedImage); keep the outer
+  // link in the saved Markdown instead of silently dropping it.
+  const link = node.marks?.find(mark => mark.type === 'link');
+  if (!link) return image;
+  const href = formatMarkdownDestination(String(link.attrs?.href ?? ''));
+  const rawLinkTitle = String(link.attrs?.title ?? '');
+  const linkTitle = rawLinkTitle ? ` "${rawLinkTitle.replace(/["\\]/g, '\\$&')}"` : '';
+  return `[${image}](${href}${linkTitle})`;
 }
 
 function renderLinkMarkdown(node: JSONContent, h: MarkdownRenderHelpers): string {
@@ -84,12 +93,29 @@ function renderLinkMarkdown(node: JSONContent, h: MarkdownRenderHelpers): string
 // parentheses and angle brackets would break the Markdown on the next open, so
 // Lullquill keeps the same nodes but formats their destinations safely.
 const MarkdownLink = Link.extend({
+  parseMarkdown(token, helpers) {
+    const content = helpers.parseInline(token.tokens ?? []);
+    const attrs = { href: token.href, title: token.title || null };
+    // The stock link parser only puts the link mark on text nodes. An image
+    // inside a link is an inline atom and must carry the same link mark so it
+    // stays a link in the editor, DOM and saved Markdown.
+    const linked = content.map(node =>
+      node.type === 'image' ? { ...node, marks: [...(node.marks ?? []), { type: 'link', attrs }] } : node);
+    return helpers.applyMark('link', linked, attrs);
+  },
   renderMarkdown: (node, h) => renderLinkMarkdown(node, h),
 });
 
 // The stock serializer escapes inline marks only. A literal block marker
 // pasted into a paragraph must stay text when the saved file is reopened.
 const orderedPrefix = new RegExp('^( {0,3}(?:' + ORDERED_LIST_MARKER_PATTERN + '))([.)])(?=[ \\t]|$)');
+// The stock Paragraph parser unwraps a lone image token into a block image.
+// Lullquill's image node is inline, so every paragraph stays a paragraph whose
+// inline content is valid for the schema. The remaining stock behaviour (the
+// &nbsp; empty-paragraph marker) is kept below.
+const EMPTY_PARAGRAPH_MARKDOWN = '&nbsp;';
+const NBSP_CHAR = '\u00A0';
+
 const MarkdownParagraph = Paragraph.extend({
   parseMarkdown(token, helpers) {
     // TipTap builds ordered-list paragraphs during block tokenization,
@@ -98,11 +124,30 @@ const MarkdownParagraph = Paragraph.extend({
     if (token.text === undefined && token.raw?.includes('[') && helpers.tokenizeInline) {
       token = { ...token, tokens: helpers.tokenizeInline(token.raw) };
     }
-    return this.parent!(token, helpers);
+    const tokens = token.tokens || [];
+    const content = helpers.parseInline(tokens);
+    // Special case from @tiptap/extension-paragraph: a paragraph containing
+    // only &nbsp; (or a literal NBSP) is an empty paragraph placeholder.
+    const hasExplicitEmptyParagraphMarker = tokens.length === 1 && tokens[0].type === 'text' &&
+      (tokens[0].raw === EMPTY_PARAGRAPH_MARKDOWN || tokens[0].text === EMPTY_PARAGRAPH_MARKDOWN ||
+        tokens[0].raw === NBSP_CHAR || tokens[0].text === NBSP_CHAR);
+    if (hasExplicitEmptyParagraphMarker && content.length === 1 && content[0].type === 'text' &&
+        (content[0].text === EMPTY_PARAGRAPH_MARKDOWN || content[0].text === NBSP_CHAR)) {
+      return helpers.createNode('paragraph', undefined, []);
+    }
+    return helpers.createNode('paragraph', undefined, content);
   },
 
   renderMarkdown(node, helpers, context) {
     let text = this.parent!(node, helpers, context);
+    // A hard break at the very end of a paragraph cannot use the two-space
+    // form: the block serializer trims/joins it away and reopening loses the
+    // break. Inline HTML survives at the end of a block (as in headings).
+    const content = node.content;
+    const last = content?.[content.length - 1];
+    if (last?.type === 'hardBreak' && text.endsWith('  \n')) {
+      text = text.slice(0, -3) + '<br>';
+    }
     // Only escape automatic links and math in plain text. Real links, code
     // and formula nodes have already supplied their own Markdown delimiters.
     const child = node.content?.[0];
@@ -127,7 +172,8 @@ const MarkdownParagraph = Paragraph.extend({
 
 const MarkdownHardBreak = HardBreak.extend({
   renderMarkdown(node, helpers, context) {
-    // A physical newline would end the ATX heading.
+    // A physical newline would end the ATX heading. Paragraphs handle their
+    // trailing hard break in MarkdownParagraph.renderMarkdown.
     return context.parentType === 'heading' ? '<br>' : this.parent!(node, helpers, context);
   },
 });
@@ -152,7 +198,145 @@ const MarkdownCodeBlock = CodeBlockLowlight.extend({
   },
 });
 
+const IMAGE_ALLOWED_MARK = 'link';
+
+function containsMarkedImage(fragment: Fragment, imageType: NodeType): boolean {
+  for (let i = 0; i < fragment.childCount; i += 1) {
+    const child = fragment.child(i);
+    if (child.type === imageType) {
+      if (child.marks.length) return true;
+    } else if (child.content.size && containsMarkedImage(child.content, imageType)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mayAttachImageMarks(transaction: Transaction, imageType: NodeType): boolean {
+  if (!transaction.docChanged) return false;
+  return transaction.steps.some(step => {
+    if (step instanceof AddMarkStep || step instanceof AddNodeMarkStep) return true;
+    if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
+      return containsMarkedImage(step.slice.content, imageType);
+    }
+    return false;
+  });
+}
+
+/** Remove every mark except the semantic link mark from image nodes. */
+function stripDisallowedImageMarks(tr: Transform, doc: PMNode, imageType: NodeType): number {
+  let removed = 0;
+  doc.descendants((node, pos) => {
+    if (node.type !== imageType) return;
+    for (const mark of node.marks) {
+      if (mark.type.name === IMAGE_ALLOWED_MARK) continue;
+      tr.removeMark(pos, pos + node.nodeSize, mark);
+      removed += 1;
+    }
+  });
+  return removed;
+}
+
+function listItemAncestorType(doc: PMNode, pos: number): string | null {
+  const $pos = doc.resolve(pos);
+  for (let depth = $pos.depth; depth >= 1; depth -= 1) {
+    const name = $pos.node(depth).type.name;
+    if (name === 'listItem' || name === 'taskItem') return name;
+  }
+  return null;
+}
+
 const ResolvedImage = Image.extend({
+  // Images only accept the semantic link mark: Markdown serializes it as
+  // [![alt](src)](href). Text marks (bold/italic/strike/code) have no spelling
+  // on an image and are rejected below.
+  marks: 'link',
+  onBeforeCreate() {
+    // Initial HTML content is parsed before any transaction exists, so the
+    // HTML parser's text marks on images (for example <strong><img></strong>)
+    // cannot be cleaned by a transaction plugin. Normalise the initial doc
+    // synchronously as soon as it is created.
+    const editor = this.editor as unknown as { createDoc: () => PMNode };
+    const imageType = this.type;
+    const createDoc = editor.createDoc;
+    editor.createDoc = function createCleanDoc(this: { createDoc: () => PMNode }) {
+      const doc = createDoc.call(this);
+      const tr = new Transform(doc);
+      return stripDisallowedImageMarks(tr, doc, imageType) > 0 ? tr.doc : doc;
+    };
+  },
+  addProseMirrorPlugins() {
+    const imageType = this.type;
+    return [
+      new Plugin({
+        // A transaction that only adds disallowed marks to images has no net
+        // effect once cleaned. Drop it before it can create an empty history
+        // entry, so one undo always reverts the previous real edit.
+        filterTransaction(transaction, state) {
+          if (!mayAttachImageMarks(transaction, imageType)) return true;
+          const cleaned = new Transform(transaction.doc);
+          if (stripDisallowedImageMarks(cleaned, transaction.doc, imageType) === 0) return true;
+          return !cleaned.doc.eq(state.doc);
+        },
+        // Mark steps can still attach text marks to inline leaf nodes when
+        // text and an image are selected together. Strip only those marks;
+        // the link mark on images stays.
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some(transaction => mayAttachImageMarks(transaction, imageType))) return null;
+          const tr = newState.tr;
+          return stripDisallowedImageMarks(tr, newState.doc, imageType) > 0 ? tr : null;
+        },
+      }),
+    ];
+  },
+  addCommands() {
+    return {
+      // Keep the parent Image extension's setImage command.
+      ...this.parent?.(),
+      // `editor.commands.enter()` normally replays keydown through TipTap's
+      // keyboardShortcut capture, which keeps steps but drops a selection set
+      // by a shortcut handler. Handle the selected-image case on the command's
+      // own transaction so the caret lands in the new block for both real key
+      // presses and programmatic enter().
+      enter: () => ({ tr, state, commands }) => {
+        const { selection } = state;
+        if (selection instanceof NodeSelection && selection.node.type === this.type) {
+          tr.setSelection(TextSelection.create(tr.doc, selection.to));
+          // The caret sits right after the image with no inherited text marks.
+          tr.setStoredMarks([]);
+          // Refresh TipTap's chainable state so the split command and its mark
+          // handling read the updated selection, not the old NodeSelection.
+          void state.tr;
+          // Inside a list or task item, behave exactly like Enter with the
+          // caret after the image: the item itself splits into a new sibling.
+          const listType = listItemAncestorType(tr.doc, selection.to);
+          if (listType) return commands.splitListItem(listType);
+          return commands.splitBlock();
+        }
+        return commands.keyboardShortcut('Enter');
+      },
+    };
+  },
+  addKeyboardShortcuts() {
+    const insertHardBreakAfterImage = () => {
+      const { selection } = this.editor.state;
+      if (!(selection instanceof NodeSelection) || selection.node.type !== this.type) return false;
+      // Move the caret after the image first: setHardBreak on a NodeSelection
+      // would delete the selected image and replace it with the break.
+      return this.editor.chain().setTextSelection(selection.to).setHardBreak().run();
+    };
+    return {
+      Enter: () => {
+        const { selection } = this.editor.state;
+        if (!(selection instanceof NodeSelection) || selection.node.type !== this.type) return false;
+        // Put the caret right after the selected inline image before splitting:
+        // the image stays in the upper block and typing continues in the new one.
+        return this.editor.commands.enter();
+      },
+      'Shift-Enter': insertHardBreakAfterImage,
+      'Mod-Enter': insertHardBreakAfterImage,
+    };
+  },
   renderMarkdown: node => renderImageMarkdown(node),
   renderHTML({ HTMLAttributes }) {
     const attrs = { ...HTMLAttributes };
@@ -430,8 +614,11 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
         checkboxLabel: node => `${node.attrs.checked ? '已完成' : '未完成'}：${node.textContent || '任务'}`,
       },
     }),
+    // Markdown images are inline content: a paragraph, heading, list item or
+    // table cell may mix them with text and other inline nodes.
     ResolvedImage.configure({
       allowBase64: true,
+      inline: true,
     }),
     Placeholder.configure({
       placeholder: '开始写作，或直接粘贴 Markdown…',

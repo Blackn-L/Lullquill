@@ -456,6 +456,17 @@
   object-fit: contain;
 }
 
+/* ProseMirror puts an empty helper <img> next to inline leaf nodes for caret
+   placement. It is not content: keep it free of the photo rules above. */
+.tiptap img.ProseMirror-separator {
+  display: inline;
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  vertical-align: baseline;
+}
+
 @media screen {
   /* The pane excludes the tabs, find bar and status bar, including in focus mode. */
   .editor-pane:not(.is-source):has(.tiptap img[src]) {
@@ -467,20 +478,16 @@
   }
 
   /* Allow for the column's top inset, image margins and one caption line.
-     Auto dimensions keep the intrinsic ratio and never stretch a small photo. */
-  .editor-pane .tiptap > img[src],
-  .editor-pane .tiptap :is(blockquote, li, li > div, td, th) > img[src],
+     Auto dimensions keep the intrinsic ratio and never stretch a small photo.
+     Images are inline, so only a text block image that sits alone on its line
+     (markImageLines in ui/image-preview.ts) is fitted to the visible pane;
+     images mixed with text keep their natural inline size. */
   .editor-pane .tiptap img[data-image-line] {
     width: auto;
     max-height: max(1px, calc(100cqh - 48px - 8px - 1lh));
-
-    &:not([data-image-line]) {
-      display: block;
-      margin-inline: auto;
-    }
   }
 
-  .editor-pane .tiptap p:has(> img[data-image-line="only"]) {
+  .editor-pane .tiptap :is(p, h1, h2, h3, h4, h5, h6):has(img[data-image-line="only"]) {
     text-align: center;
   }
 }

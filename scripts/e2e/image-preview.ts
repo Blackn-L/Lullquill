@@ -26,7 +26,8 @@ await section('image-preview', async () => {
       }
       const text = [
         '![竖图](preview-photo.svg)', '图注', image(40, 20), image(3200, 900),
-        `正文${image(900, 2400)}继续`, `${image(900, 2400)}\n紧接图注`,
+        `正文${image(900, 2400)}继续`, `${image(900, 2400)}\n紧接图注`, `## ${image(900, 2400)}`,
+        `[${image(900, 2400)}](https://example.org)`,
       ].join('\n\n');
       window.__lqTest.editor.commands.setContent(text, { contentType: 'markdown' });
     });
@@ -41,9 +42,9 @@ await section('image-preview', async () => {
       const { rect, element } = window.__lqTest;
       const pane = element('#editor-pane');
       pane.scrollTop = 0;
-      const [portrait, small, wide, inline, line] = [...pane.querySelectorAll('.tiptap img[src]')].map(el => rect(el));
+      const [portrait, small, wide, inline, line, heading, linked] = [...pane.querySelectorAll('.tiptap img[src]')].map(el => rect(el));
       return {
-        portrait, small, wide, inline, line, column: rect('.tiptap'),
+        portrait, small, wide, inline, line, heading, linked, column: rect('.tiptap'),
         captionFits: rect('.tiptap p').b <= rect(pane).b + 1,
       };
     });
@@ -53,6 +54,29 @@ await section('image-preview', async () => {
       'landscape image fits the writing column proportionally');
     check(initial.inline.h > initial.portrait.h && initial.line.h === initial.portrait.h,
       'text siblings keep inline sizing while a soft break separates a caption');
+    const headingImage = await page.evaluate(() => {
+      const image = document.querySelector<HTMLImageElement>('.tiptap h2 img[src]');
+      return image ? { line: image.dataset.imageLine, align: getComputedStyle(image.closest('h2')!).textAlign } : null;
+    });
+    // The heading's larger line-height makes its 1lh reserve slightly bigger
+    // than a paragraph's, so compare the fitted height with a small tolerance.
+    check(headingImage?.line === 'only' && headingImage.align === 'center' &&
+      Math.abs(initial.heading.w / initial.heading.h - 900 / 2400) < 0.01 &&
+      initial.heading.h <= initial.line.h + 1 && initial.heading.h >= initial.line.h - 16 &&
+      Math.abs((initial.heading.l + initial.heading.r) / 2 - (initial.column.l + initial.column.r) / 2) <= 1,
+      'a standalone image in a heading is fitted to the pane and centred',
+      JSON.stringify({ heading: initial.heading, line: initial.line, column: initial.column, headingImage }));
+    const linkedImage = await page.evaluate(() => {
+      const image = document.querySelector<HTMLImageElement>('.tiptap p > a > img[src]');
+      const paragraph = image?.closest('p');
+      return image && paragraph ? { line: image.dataset.imageLine, align: getComputedStyle(paragraph).textAlign } : null;
+    });
+    check(linkedImage?.line === 'only' && linkedImage.align === 'center' &&
+      Math.abs(initial.linked.w / initial.linked.h - 900 / 2400) < 0.01 &&
+      initial.linked.h <= initial.line.h + 1 && initial.linked.h >= initial.line.h - 16 &&
+      Math.abs((initial.linked.l + initial.linked.r) / 2 - (initial.column.l + initial.column.r) / 2) <= 1,
+      'a standalone linked image is fitted to the pane and centred',
+      JSON.stringify({ linked: initial.linked, line: initial.line, column: initial.column, linkedImage }));
     await press('ControlOrMeta+f');
     await page.waitForSelector('#find-query');
     const withFind = await layout();
@@ -205,8 +229,58 @@ await section('image-preview', async () => {
     await dialog.waitFor({ state: 'hidden' });
     eq(requests, editorLoads, 'double-click after remount uses the new editor image without reloading');
     await photo.click();
+    const imageCount = await images.count();
     await press('Enter');
-    check(await dialog.isHidden() && (await state()).revision > revision, 'plain Enter still edits the selected image block');
+    const afterEnter = await page.evaluate(() => {
+      const editor = window.__lqTest.editor;
+      const { doc, selection } = editor.state;
+      const first = doc.child(0);
+      const second = doc.child(1);
+      return {
+        firstType: first.type.name,
+        firstChildren: Array.from({ length: first.childCount }, (_, i) => first.child(i).type.name),
+        secondType: second.type.name,
+        secondEmpty: second.content.size === 0,
+        selectionParent: selection.$from.parent.type.name,
+        selectionText: selection.$from.parent.textContent,
+        selectionOffset: selection.$from.parentOffset,
+        selectionEmpty: selection.empty,
+        markdown: window.__lqTest.api.getMarkdown(),
+      };
+    });
+    check(await dialog.isHidden() && afterEnter.firstType === 'paragraph' &&
+      JSON.stringify(afterEnter.firstChildren) === JSON.stringify(['image']) &&
+      afterEnter.secondType === 'paragraph' && afterEnter.secondEmpty &&
+      afterEnter.selectionEmpty && afterEnter.selectionParent === 'paragraph' &&
+      afterEnter.selectionText === '' && afterEnter.selectionOffset === 0,
+      'plain Enter keeps the image and opens a new paragraph below for the caret', JSON.stringify(afterEnter));
+    eq(await images.count(), imageCount, 'plain Enter keeps every image on the page');
+    eq(afterEnter.markdown, before, 'plain Enter preserves the normalized Markdown and the image syntax');
+
+    const breakState = () => page.evaluate(() => {
+      const editor = window.__lqTest.editor;
+      const { doc, selection } = editor.state;
+      const first = doc.child(0);
+      return {
+        firstType: first.type.name,
+        firstChildren: Array.from({ length: first.childCount }, (_, i) => first.child(i).type.name),
+        selectionEmpty: selection.empty,
+        selectionParent: selection.$from.parent.type.name,
+        markdown: window.__lqTest.api.getMarkdown(),
+      };
+    });
+    const expectedBreakMarkdown = before.replace('![竖图](preview-photo.svg)\n', '![竖图](preview-photo.svg)<br>\n');
+    for (const [label, shortcut] of [['Shift+Enter', 'Shift+Enter'], ['Mod-Enter', 'ControlOrMeta+Enter']]) {
+      await press('ControlOrMeta+z');
+      await photo.click();
+      await press(shortcut);
+      const state = await breakState();
+      check(JSON.stringify(state.firstChildren) === JSON.stringify(['image', 'hardBreak']) &&
+        state.selectionEmpty && state.selectionParent === 'paragraph',
+        `${label} on a selected image inserts a hard break after it and keeps the image`, JSON.stringify(state));
+      eq(await images.count(), imageCount, `${label} keeps every image on the page`);
+      eq(state.markdown, expectedBreakMarkdown, `${label} keeps the image syntax followed by a Markdown hard break`);
+    }
   } finally {
     await page.unroute(resource);
     await page.setViewportSize(viewport);

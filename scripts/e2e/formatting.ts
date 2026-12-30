@@ -200,9 +200,11 @@ await section('links-and-images', async () => {
   await page.screenshot({ path: path.join(shots, '61-image-modal-1180.png') });
   await press('Enter');
   await sleep(200);
+  // Inline images render with ProseMirror's empty caret-separator <img> (no src)
+  // in front of them, so target the real image element.
   const imageInfo = await page.evaluate(() => ({
-    src: document.querySelector('.tiptap img')?.getAttribute('src'),
-    alt: document.querySelector('.tiptap img')?.getAttribute('alt'),
+    src: document.querySelector('.tiptap img[src]')?.getAttribute('src'),
+    alt: document.querySelector('.tiptap img[src]')?.getAttribute('alt'),
     md: window.__lqTest.api.getMarkdown(),
   }));
   check(imageInfo.src === 'assets/demo.png' && imageInfo.alt === '示意图', 'image inserted with relative src and alt', JSON.stringify(imageInfo));

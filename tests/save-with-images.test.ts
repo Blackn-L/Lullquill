@@ -1,13 +1,20 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Editor } from '@tiptap/core';
+import { closeHistory } from '@tiptap/pm/history';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { desktop } from '../src/bridge';
 import { EditorSession } from '../src/editor/editor-session';
+import { createEditorExtensions } from '../src/editor/extensions';
 import { localImageDestinations, localRasterPath, renameRichImageReferences } from '../src/images/image-assets';
 import { rewriteImagePaths } from '../src/images/save-with-images';
 import type { FileSessionController } from '../src/lib/file-session-controller';
+import { normalizeMarkdown } from '../src/lib/markdown';
 import { SaveController } from '../src/lib/save-controller';
 import { createTab } from '../src/lib/workspace';
 import { WorkspaceController } from '../src/lib/workspace-controller';
 import { ModalHost, preloadModalRuntime } from '../src/ui/modal';
+import { typeText } from './helpers/tiptap-input';
 
 describe('跨目录图片引用', () => {
   it('仅改写实际图片目标，同一引用定义只改一次，保留标题、后缀和原文', () => {
@@ -139,7 +146,7 @@ describe('连同图片另存', () => {
     expect(tab.baselineMarkdown).toBe(session.getCurrentMarkdown());
     expect(session.getCurrentMarkdown()).toContain('![图](assets/a-1.png)');
     expect(session.isDirty()).toBe(false);
-    expect(container.querySelector('img')?.src).toBe('asset://localhost/new/assets/a-1.png');
+    expect(container.querySelector<HTMLImageElement>('img[src]')?.src).toBe('asset://localhost/new/assets/a-1.png');
     session.editor!.commands.setImage({ src: 'assets/next.png' });
     expect(container.querySelector('img[src$="next.png"]')?.getAttribute('src')).toBe('asset://localhost/new/assets/next.png');
   });
@@ -151,7 +158,7 @@ describe('连同图片另存', () => {
     expect(await done).toBe(true);
     expect(plain).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalled();
-    expect(container.querySelector('img')?.src).toBe('asset://localhost/new/assets/a.png');
+    expect(container.querySelector<HTMLImageElement>('img[src]')?.src).toBe('asset://localhost/new/assets/a.png');
   });
 
   it('同步富文本中的引用式图片、HTML 和受保护的定义', async () => {
@@ -252,10 +259,10 @@ describe('连同图片另存', () => {
     expect(tab.draftMarkdown).toContain('assets/a-1.png');
     expect(tab.isDirty).toBe(false);
     expect(session.getCurrentMarkdown()).toContain(original);
-    expect(container.querySelector('img')?.src).toBe('asset://localhost/other/assets/a.png');
+    expect(container.querySelector<HTMLImageElement>('img[src]')?.src).toBe('asset://localhost/other/assets/a.png');
     workspace.activate(tab);
     session.mount(tab, null);
-    expect(container.querySelector('img')?.src).toBe('asset://localhost/new/assets/a-1.png');
+    expect(container.querySelector<HTMLImageElement>('img[src]')?.src).toBe('asset://localhost/new/assets/a-1.png');
     expect(session.isDirty()).toBe(false);
     session.forgetTab(other);
   });
@@ -278,5 +285,732 @@ describe('连同图片另存', () => {
     expect(background.baselineMarkdown).toBe(raw.replace('a.png', 'a-1.png'));
     expect(background.isDirty).toBe(false);
     expect(session.getCurrentMarkdown()).toContain(original);
+  });
+});
+
+// Shapes that used to parse as paragraph[text, image(block), text] and made
+// every validating transaction throw "Invalid content for node paragraph".
+const INLINE_IMAGE_SHAPES = [
+  {
+    name: '图片与文字同段',
+    markdown: '前 ![图](assets/a.png) 后\n',
+    context: ['paragraph'],
+    afterDelete: '前 改 后',
+  },
+  {
+    name: '列表项',
+    markdown: '- 项 ![图](assets/a.png) 尾\n',
+    context: ['bulletList', 'listItem', 'paragraph'],
+    afterDelete: '项 改 尾',
+  },
+  {
+    name: '表格单元格',
+    markdown: '| A | B |\n| --- | --- |\n| 前 ![图](assets/a.png) 后 | 单元格 |\n',
+    context: ['table', 'tableRow', 'tableCell', 'paragraph'],
+    afterDelete: '前 改 后',
+    siblingCell: '单元格',
+  },
+  {
+    name: '标题',
+    markdown: '## 标题 ![图](assets/a.png) 尾\n',
+    context: ['heading'],
+    afterDelete: '标题 改 尾',
+  },
+];
+
+function imageLocations(editor: NonNullable<EditorSession['editor']>) {
+  const found: Array<{ src: string; ancestors: string[] }> = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== 'image') return true;
+    const $pos = editor.state.doc.resolve(pos);
+    const ancestors: string[] = [];
+    for (let depth = $pos.depth; depth >= 1; depth -= 1) ancestors.unshift($pos.node(depth).type.name);
+    found.push({ src: String(node.attrs.src), ancestors });
+    return true;
+  });
+  return found;
+}
+
+/** Compact node tree: text as strings, images as image:<src>, leaves as their type name. */
+function shape(node: ProseMirrorNode): unknown {
+  if (node.isText) return node.text;
+  if (node.type.name === 'image') return `image:${String(node.attrs.src)}`;
+  const children: unknown[] = [];
+  node.forEach(child => { children.push(shape(child)); });
+  return children.length ? { [node.type.name]: children } : node.type.name;
+}
+
+function imagePositionsIn(doc: ProseMirrorNode): number[] {
+  const positions: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'image') positions.push(pos);
+  });
+  return positions;
+}
+
+function selectImage(editor: NonNullable<EditorSession['editor']>, which = 0): number {
+  const pos = imagePositionsIn(editor.state.doc)[which];
+  expect(pos).toBeGreaterThan(0);
+  editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)));
+  return pos;
+}
+
+/** Deliver a key through the real ProseMirror keymap, like a browser keydown. */
+function pressKey(editor: NonNullable<EditorSession['editor']>, key: string): void {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+  editor.view.someProp('handleKeyDown', handler => handler(editor.view, event));
+}
+
+function imageMarks(editor: NonNullable<EditorSession['editor']>): string[] {
+  let marks: string[] = [];
+  editor.state.doc.descendants(node => {
+    if (node.type.name === 'image') marks = node.marks.map(mark => mark.type.name);
+  });
+  return marks;
+}
+
+describe('行内图片模型', () => {
+  it('schema 把 image 定义为行内节点，单独一张图片仍留在段落内', () => {
+    const { session } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    expect(editor.schema.nodes.image.isInline).toBe(true);
+    expect(editor.schema.nodes.image.spec.group).toBe('inline');
+    expect(editor.schema.nodes.image.spec.marks).toBe('link');
+
+    const { doc } = editor.state;
+    expect(doc.childCount).toBe(1);
+    const paragraph = doc.firstChild!;
+    expect(paragraph.type.name).toBe('paragraph');
+    expect(paragraph.childCount).toBe(1);
+    expect(paragraph.firstChild?.type.name).toBe('image');
+    expect(paragraph.type.validContent(paragraph.content)).toBe(true);
+    expect(() => doc.check()).not.toThrow();
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+  });
+
+  it.each(INLINE_IMAGE_SHAPES)('$name中的图片可与文字一起继续输入和删除', ({ markdown, context, afterDelete, siblingCell }) => {
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    const imagePosition = () => {
+      let found = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (found < 0 && node.type.name === 'image') found = pos;
+      });
+      return found;
+    };
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: context }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    // Typing right after the image and deleting the image used to throw
+    // TransformError on this paragraph shape.
+    const first = imagePosition();
+    expect(first).toBeGreaterThan(0);
+    expect(() => editor.commands.insertContentAt(first + 1, '改')).not.toThrow();
+    expect(session.isDirty()).toBe(true);
+    expect(session.getCurrentMarkdown()).toContain('![图](assets/a.png)改');
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: context }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    const second = imagePosition();
+    expect(() => editor.commands.deleteRange({ from: second, to: second + 1 })).not.toThrow();
+    expect(session.getCurrentMarkdown()).not.toContain('assets/a.png');
+    expect(imageLocations(editor)).toEqual([]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    // Deleting removes only the image: the inserted text, the original
+    // surrounding text and the container all remain.
+    const remaining = session.getCurrentMarkdown();
+    expect(remaining).toContain(afterDelete);
+    if (siblingCell) expect(remaining).toContain(siblingCell);
+    const holders: Array<{ type: string; text: string; ancestors: string[] }> = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isTextblock || node.textContent !== afterDelete) return true;
+      const $pos = editor.state.doc.resolve(pos + 1);
+      const ancestors: string[] = [];
+      for (let depth = $pos.depth; depth >= 1; depth -= 1) ancestors.unshift($pos.node(depth).type.name);
+      holders.push({ type: node.type.name, text: node.textContent, ancestors });
+      return false;
+    });
+    expect(holders).toEqual([{ type: context[context.length - 1], text: afterDelete, ancestors: context }]);
+  });
+
+  it.each(INLINE_IMAGE_SHAPES)('$name中的图片连同图片另存成功且文档干净', async ({ markdown, context }) => {
+    const { saves, session, tab, container, invoke, plain, actions } = setup(markdown);
+    const editor = session.editor!;
+    const before = session.getCurrentMarkdown();
+    expect(before).toContain('![图](assets/a.png)');
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: context }]);
+
+    const done = saves.saveActive(true);
+    await choose('连同图片另存');
+    expect(await done).toBe(true);
+
+    expect(plain).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith('write_markdown_with_images_checked', expect.objectContaining({
+      sourcePath, path, content: expect.stringContaining('![图](assets/a.png)'),
+      references: [expect.objectContaining({ relativePath: 'assets/a.png' })],
+    }), undefined);
+    expect(actions.toast).toHaveBeenCalledWith('已保存', 'success');
+    expect(actions.toast).not.toHaveBeenCalledWith(expect.stringContaining('保存失败'), 'error');
+
+    // Only the copied destination changed; the image stays inline where it was.
+    const after = session.getCurrentMarkdown();
+    expect(after).toContain('![图](assets/a-1.png)');
+    expect(after).not.toContain('assets/a.png');
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a-1.png', ancestors: context }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+    expect(container.querySelector<HTMLImageElement>('img[src]')?.src).toBe('asset://localhost/new/assets/a-1.png');
+
+    // The saved Markdown is the new clean baseline: nothing is left dirty.
+    // (Table cells are re-padded to the new column width in the live editor,
+    // so the written text and the live serialization only match structurally.)
+    expect(tab.path).toBe(path);
+    expect(tab.baselineMarkdown).toBe(before.replace('assets/a.png', 'assets/a-1.png'));
+    expect(tab.draftMarkdown).toBe(after);
+    expect(tab.isDirty).toBe(false);
+    expect(session.isDirty()).toBe(false);
+  });
+});
+
+describe('行内图片键盘与标记行为', () => {
+  it('选中独立图片按 Enter 在下方另起段落，继续输入不会替换图片', () => {
+    const { session } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    pressKey(editor, 'Enter');
+
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png'] }, 'paragraph'],
+    });
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    const $cursor = editor.state.selection.$from;
+    expect($cursor.parent.type.name).toBe('paragraph');
+    expect($cursor.parent.textContent).toBe('');
+    expect($cursor.parentOffset).toBe(0);
+    expect(() => editor.state.doc.check()).not.toThrow();
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+
+    // The first typed characters land in the new paragraph below the image.
+    editor.commands.insertContent('继续写');
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png'] }, { paragraph: ['继续写'] }],
+    });
+    const saved = session.getCurrentMarkdown();
+    expect(saved).toBe('![图](assets/a.png)\n\n继续写\n');
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    // Saving and reopening the Markdown yields the same document shape.
+    const reopened = editor.schema.nodeFromJSON(editor.markdown!.parse(saved));
+    expect(reopened.toJSON()).toEqual(editor.state.doc.toJSON());
+    expect(normalizeMarkdown(editor.markdown!.serialize(reopened.toJSON()))).toBe(saved);
+  });
+
+  it('通过 editor.commands.enter() 触发时同样保留图片并在下方段落放置光标', () => {
+    const { session } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    expect(editor.commands.enter()).toBe(true);
+
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png'] }, 'paragraph'],
+    });
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph');
+    expect(editor.state.selection.$from.parentOffset).toBe(0);
+    editor.commands.insertContent('继续写');
+    expect(session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n\n继续写\n');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('选中独立图片按 Enter 后可撤销与重做', () => {
+    const { session } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    pressKey(editor, 'Enter');
+    const split = editor.state.doc.toJSON();
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n');
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.redo()).toBe(true);
+    expect(editor.state.doc.toJSON()).toEqual(split);
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    expect(editor.state.selection.$from.parent.textContent).toBe('');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    {
+      name: '混排段落',
+      markdown: '前 ![图](assets/a.png) 后\n',
+      expected: {
+        doc: [
+          { paragraph: ['前 ', 'image:assets/a.png'] },
+          { paragraph: [' 后'] },
+        ],
+      },
+      cursorText: ' 后',
+      context: ['paragraph'],
+    },
+    {
+      name: '标题',
+      markdown: '## ![图](assets/a.png)\n',
+      expected: {
+        doc: [{ heading: ['image:assets/a.png'] }, 'paragraph', 'paragraph'],
+      },
+      cursorText: '',
+      context: ['heading'],
+    },
+    {
+      name: '无序列表项',
+      markdown: '- 前 ![图](assets/a.png) 后\n',
+      expected: {
+        doc: [
+          {
+            bulletList: [
+              { listItem: [{ paragraph: ['前 ', 'image:assets/a.png'] }] },
+              { listItem: [{ paragraph: [' 后'] }] },
+            ],
+          },
+          'paragraph',
+        ],
+      },
+      cursorText: ' 后',
+      context: ['bulletList', 'listItem', 'paragraph'],
+    },
+    {
+      name: '有序列表项',
+      markdown: '1. 前 ![图](assets/a.png) 后\n',
+      expected: {
+        doc: [
+          {
+            orderedList: [
+              { listItem: [{ paragraph: ['前 ', 'image:assets/a.png'] }] },
+              { listItem: [{ paragraph: [' 后'] }] },
+            ],
+          },
+          'paragraph',
+        ],
+      },
+      cursorText: ' 后',
+      context: ['orderedList', 'listItem', 'paragraph'],
+    },
+    {
+      name: '任务项',
+      markdown: '- [ ] 前 ![图](assets/a.png) 后\n',
+      expected: {
+        doc: [
+          {
+            taskList: [
+              { taskItem: [{ paragraph: ['前 ', 'image:assets/a.png'] }] },
+              { taskItem: [{ paragraph: [' 后'] }] },
+            ],
+          },
+          'paragraph',
+        ],
+      },
+      cursorText: ' 后',
+      context: ['taskList', 'taskItem', 'paragraph'],
+    },
+    {
+      name: '引用块',
+      markdown: '> 前 ![图](assets/a.png) 后\n',
+      expected: {
+        doc: [
+          { blockquote: [{ paragraph: ['前 ', 'image:assets/a.png'] }, { paragraph: [' 后'] }] },
+          'paragraph',
+        ],
+      },
+      cursorText: ' 后',
+      context: ['blockquote', 'paragraph'],
+    },
+    {
+      name: '表格单元格',
+      markdown: '| A | B |\n| --- | --- |\n| 前 ![图](assets/a.png) 后 | 单元格 |\n',
+      expected: {
+        doc: [
+          {
+            table: [
+              { tableRow: [{ tableHeader: [{ paragraph: ['A'] }] }, { tableHeader: [{ paragraph: ['B'] }] }] },
+              {
+                tableRow: [
+                  { tableCell: [{ paragraph: ['前 ', 'image:assets/a.png'] }, { paragraph: [' 后'] }] },
+                  { tableCell: [{ paragraph: ['单元格'] }] },
+                ],
+              },
+            ],
+          },
+          'paragraph',
+        ],
+      },
+      cursorText: ' 后',
+      context: ['table', 'tableRow', 'tableCell', 'paragraph'],
+    },
+  ])('$name中选中图片按 Enter 的结果与光标位于图片后一致，图片保留', ({ name, markdown, expected, cursorText, context }) => {
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    selectImage(editor);
+    pressKey(editor, 'Enter');
+
+    expect(shape(editor.state.doc)).toEqual(expected);
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    const $cursor = editor.state.selection.$from;
+    expect($cursor.parent.type.name).toBe('paragraph');
+    expect($cursor.parent.textContent).toBe(cursorText);
+    expect($cursor.parentOffset).toBe(0);
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: context }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+    if (name === '任务项') {
+      const tasks = editor.state.doc.firstChild!;
+      expect(tasks.type.name).toBe('taskList');
+      expect(tasks.childCount).toBe(2);
+      expect(tasks.child(0).attrs.checked).toBe(false);
+      expect(tasks.child(1).attrs.checked).toBe(false);
+    }
+  });
+
+  it.each([
+    ['- ![图](assets/a.png)\n', 'bulletList', 'listItem'],
+    ['- [ ] ![图](assets/a.png)\n', 'taskList', 'taskItem'],
+  ])('列表项只有一张图片时选中图片按 Enter 也会生成新的同级项', (markdown, listName, itemName) => {
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    selectImage(editor);
+    pressKey(editor, 'Enter');
+
+    const list = editor.state.doc.firstChild!;
+    expect(list.type.name).toBe(listName);
+    expect(list.childCount).toBe(2);
+    expect(list.child(0).type.name).toBe(itemName);
+    expect(list.child(1).type.name).toBe(itemName);
+    expect(shape(list.child(0))).toEqual({ [itemName]: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(shape(list.child(1))).toEqual({ [itemName]: ['paragraph'] });
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph');
+    expect(editor.state.selection.$from.parent.textContent).toBe('');
+    expect(editor.state.selection.$from.parentOffset).toBe(0);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    ['Delete', '前 ![图](assets/a.png) 后\n', '前  后\n'],
+    ['Backspace', '前 ![图](assets/a.png) 后\n', '前  后\n'],
+  ])('选中图片按 %s 删除图片并保留周边文字', (key, markdown, expectedMarkdown) => {
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    const imagePos = selectImage(editor);
+    pressKey(editor, key);
+
+    expect(imageLocations(editor)).toEqual([]);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前  后'] }] });
+    expect(session.getCurrentMarkdown()).toBe(expectedMarkdown);
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    expect(editor.state.selection.from).toBe(imagePos);
+    expect(editor.state.selection.$from.parent.textContent).toBe('前  后');
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+    expect(editor.commands.redo()).toBe(true);
+    expect(imageLocations(editor)).toEqual([]);
+    expect(session.getCurrentMarkdown()).toBe(expectedMarkdown);
+  });
+
+  it('选中独立图片按 Delete 删除后只剩空段落，可撤销重做', () => {
+    const { session } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    pressKey(editor, 'Delete');
+
+    expect(imageLocations(editor)).toEqual([]);
+    expect(shape(editor.state.doc)).toEqual({ doc: ['paragraph'] });
+    expect(session.getCurrentMarkdown()).toBe('');
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    expect(editor.state.selection.from).toBe(1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n');
+    expect(editor.commands.redo()).toBe(true);
+    expect(imageLocations(editor)).toEqual([]);
+  });
+
+  it.each([
+    ['加粗', 'toggleBold', 'strong'],
+    ['斜体', 'toggleItalic', 'em'],
+    ['删除线', 'toggleStrike', 's'],
+    ['行内代码', 'toggleCode', 'code'],
+  ])('选中图片执行%s不会产生标记，DOM 与 Markdown 保持一致', (_name, command, tag) => {
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    const { session, container } = setup(markdown);
+    const editor = session.editor!;
+    selectImage(editor);
+    const run = (editor.commands as unknown as Record<string, () => boolean>)[command];
+    expect(run()).toBe(true);
+
+    expect(imageMarks(editor)).toEqual([]);
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(container.querySelector(`.tiptap ${tag}`)).toBeNull();
+    expect(container.querySelector('.tiptap img[src]')).not.toBeNull();
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+    expect(session.isDirty()).toBe(false);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('事务给图片添加链接标记会被保留，DOM 与 Markdown 均带链接', () => {
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    const { session, container } = setup(markdown);
+    const editor = session.editor!;
+    const imagePos = selectImage(editor);
+    const link = editor.schema.marks.link.create({ href: 'https://example.org' });
+    editor.view.dispatch(editor.state.tr.addMark(imagePos, imagePos + 1, link));
+
+    expect(imageMarks(editor)).toEqual(['link']);
+    expect(container.querySelector('.tiptap a img[src]')).not.toBeNull();
+    expect(container.querySelector('.tiptap a')?.getAttribute('href')).toBe('https://example.org');
+    expect(session.getCurrentMarkdown()).toBe('前 [![图](assets/a.png)](https://example.org) 后\n');
+    expect(session.isDirty()).toBe(true);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('同时选中文字和图片加粗时只给文字加标记', () => {
+    const { session, container } = setup('前 ![图](assets/a.png) 后\n');
+    const editor = session.editor!;
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    expect(editor.commands.toggleBold()).toBe(true);
+
+    expect(session.getCurrentMarkdown()).toBe('**前** ![图](assets/a.png) **后**\n');
+    expect(imageMarks(editor)).toEqual([]);
+    const image = container.querySelector<HTMLImageElement>('.tiptap img[src]')!;
+    expect(image.closest('strong')).toBeNull();
+    expect(container.querySelectorAll('.tiptap strong')).toHaveLength(2);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    ['Shift-Enter', { shiftKey: true }],
+    ['Mod-Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }],
+  ])('选中独立图片按 %s 在图片后插入硬换行并保留图片', (_key, modifiers) => {
+    const { session, container } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...modifiers });
+    editor.view.someProp('handleKeyDown', handler => handler(editor.view, event));
+
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png', 'hardBreak'] }],
+    });
+    const saved = session.getCurrentMarkdown();
+    expect(saved).toBe('![图](assets/a.png)<br>\n');
+    const reopened = editor.schema.nodeFromJSON(editor.markdown!.parse(saved));
+    expect(shape(reopened)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png', 'hardBreak'] }],
+    });
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(container.querySelectorAll('.tiptap img[src]')).toHaveLength(1);
+    expect(container.querySelector('.tiptap br')).not.toBeNull();
+    expect(editor.state.selection).toBeInstanceOf(TextSelection);
+    expect(editor.state.selection.$from.parent.textContent).toBe('');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('带链接的独立图片 Shift-Enter 后保存再打开仍保留链接与硬换行', () => {
+    const { session } = setup('[![图](assets/a.png)](https://example.org)\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    const event = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    editor.view.someProp('handleKeyDown', handler => handler(editor.view, event));
+
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png', 'hardBreak'] }],
+    });
+    expect(imageMarks(editor)).toEqual(['link']);
+    const saved = session.getCurrentMarkdown();
+    expect(saved).toBe('[![图](assets/a.png)](https://example.org)<br>\n');
+    const reopened = editor.schema.nodeFromJSON(editor.markdown!.parse(saved));
+    expect(shape(reopened)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png', 'hardBreak'] }],
+    });
+    let reopenedMarks: string[] = [];
+    reopened.descendants(node => {
+      if (node.type.name === 'image') reopenedMarks = node.marks.map(mark => mark.type.name);
+    });
+    expect(reopenedMarks).toEqual(['link']);
+    expect(normalizeMarkdown(editor.markdown!.serialize(reopened.toJSON()))).toBe(saved);
+  });
+
+  it('普通文本段尾硬换行用 <br> 往返，段中硬换行保持两空格加换行', () => {
+    const tail = setup('text\n');
+    const tailEditor = tail.session.editor!;
+    tailEditor.commands.setTextSelection(tailEditor.state.doc.content.size - 1);
+    const tailEvent = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    tailEditor.view.someProp('handleKeyDown', handler => handler(tailEditor.view, tailEvent));
+    expect(shape(tailEditor.state.doc)).toEqual({
+      doc: [{ paragraph: ['text', 'hardBreak'] }],
+    });
+    const tailSaved = tail.session.getCurrentMarkdown();
+    expect(tailSaved).toBe('text<br>\n');
+    const tailReopened = tailEditor.schema.nodeFromJSON(tailEditor.markdown!.parse(tailSaved));
+    expect(shape(tailReopened)).toEqual({
+      doc: [{ paragraph: ['text', 'hardBreak'] }],
+    });
+    tail.session.editor?.destroy();
+
+    const middle = setup('before  \nafter\n');
+    expect(shape(middle.session.editor!.state.doc)).toEqual({
+      doc: [{ paragraph: ['before', 'hardBreak', 'after'] }],
+    });
+    const middleSaved = middle.session.getCurrentMarkdown();
+    expect(middleSaved).toBe('before  \nafter\n');
+    const middleReopened = middle.session.editor!.schema.nodeFromJSON(middle.session.editor!.markdown!.parse(middleSaved));
+    expect(shape(middleReopened)).toEqual({
+      doc: [{ paragraph: ['before', 'hardBreak', 'after'] }],
+    });
+  });
+
+  it('混排段落中选中图片按 Shift-Enter 在图片后换行，前后文字与图片都保留', () => {
+    const { session, container } = setup('before ![图](assets/a.png) after\n');
+    const editor = session.editor!;
+    selectImage(editor);
+    const event = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    editor.view.someProp('handleKeyDown', handler => handler(editor.view, event));
+
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['before ', 'image:assets/a.png', 'hardBreak', ' after'] }],
+    });
+    expect(session.getCurrentMarkdown()).toBe('before ![图](assets/a.png)  \n after\n');
+    expect(container.querySelectorAll('.tiptap img[src]')).toHaveLength(1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    ['加粗', '**bold**![图](assets/a.png)\n'],
+    ['斜体', '*ital*![图](assets/a.png)\n'],
+    ['删除线', '~~del~~![图](assets/a.png)\n'],
+  ])('图片前有%s文字时选中图片按 Enter，新段落不继承文字标记', (_name, markdown) => {
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    selectImage(editor);
+    pressKey(editor, 'Enter');
+    editor.commands.insertContent('X');
+
+    const prefix = markdown.replace('![图](assets/a.png)\n', '![图](assets/a.png)\n\nX\n');
+    expect(session.getCurrentMarkdown()).toBe(prefix);
+    expect(session.getCurrentMarkdown()).not.toContain('**X**');
+    expect(session.getCurrentMarkdown()).not.toContain('*X*');
+    expect(session.getCurrentMarkdown()).not.toContain('~~X~~');
+    let typedMarks: string[] = [];
+    editor.state.doc.descendants(node => {
+      if (node.isText && node.text?.includes('X')) typedMarks = node.marks.map(mark => mark.type.name);
+    });
+    expect(typedMarks).toEqual([]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('先输入文字再选中图片加粗，一次撤销就撤销真实输入', () => {
+    const { session } = setup('![图](assets/a.png)\n');
+    const editor = session.editor!;
+    editor.commands.setTextSelection(1);
+    typeText(editor, 'A');
+    editor.view.dispatch(closeHistory(editor.state.tr));
+    expect(session.getCurrentMarkdown()).toBe('A![图](assets/a.png)\n');
+
+    selectImage(editor);
+    expect(editor.commands.toggleBold()).toBe(true);
+    expect(imageMarks(editor)).toEqual([]);
+    expect(session.getCurrentMarkdown()).toBe('A![图](assets/a.png)\n');
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n');
+    expect(editor.commands.redo()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('A![图](assets/a.png)\n');
+  });
+
+  it('AddNodeMarkStep 给图片添加的非 link 标记会被清除', () => {
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    const { session, container } = setup(markdown);
+    const editor = session.editor!;
+    const imagePos = selectImage(editor);
+    const bold = editor.schema.marks.bold.create();
+    editor.view.dispatch(editor.state.tr.addNodeMark(imagePos, bold));
+
+    expect(imageMarks(editor)).toEqual([]);
+    expect(container.querySelector('.tiptap strong')).toBeNull();
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+    expect(session.isDirty()).toBe(false);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('HTML 粘贴的链接图片保留 link 标记与 DOM 链接，Markdown 往返后链接仍在', () => {
+    const { session, container } = setup('');
+    const editor = session.editor!;
+    editor.view.pasteHTML('<p><a href="https://example.org"><img src="a.png" alt="img"></a>tail</p>');
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:a.png', 'tail'] }],
+    });
+    expect(imageMarks(editor)).toEqual(['link']);
+    const anchor = container.querySelector<HTMLAnchorElement>('.tiptap a');
+    expect(anchor?.getAttribute('href')).toBe('https://example.org');
+    const linkedImage = anchor?.querySelector('img[src]');
+    expect(linkedImage).not.toBeNull();
+    expect(linkedImage?.getAttribute('src')).toContain('a.png');
+    expect(session.getCurrentMarkdown()).toBe('[![img](a.png)](https://example.org)tail\n');
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    // Saving and reopening the Markdown keeps the link mark and DOM anchor.
+    const reopened = new Editor({
+      element: document.createElement('div'),
+      extensions: createEditorExtensions(),
+      content: session.getCurrentMarkdown(),
+      contentType: 'markdown',
+    });
+    try {
+      let reopenedMarks: string[] = [];
+      reopened.state.doc.descendants(node => {
+        if (node.type.name === 'image') reopenedMarks = node.marks.map(mark => mark.type.name);
+      });
+      expect(reopenedMarks).toEqual(['link']);
+      expect(reopened.getHTML()).toContain('<a ');
+      expect(reopened.getHTML()).toContain('href="https://example.org"');
+      expect(normalizeMarkdown(reopened.getMarkdown())).toBe('[![img](a.png)](https://example.org)tail\n');
+    } finally {
+      reopened.destroy();
+    }
+  });
+
+  it('用 HTML 构造初始内容时，图片只保留 link 标记，其它标记被同步清理', () => {
+    const element = document.createElement('div');
+    document.body.appendChild(element);
+    let updates = 0;
+    const editor = new Editor({
+      element,
+      extensions: createEditorExtensions(),
+      content: '<p><a href="https://example.org"><img src="a.png" alt="img"></a><strong><img src="b.png" alt="b"></strong><em><img src="c.png" alt="c"></em></p>',
+      onUpdate: () => { updates += 1; },
+    });
+    try {
+      const marks: string[][] = [];
+      editor.state.doc.descendants(node => {
+        if (node.type.name === 'image') marks.push(node.marks.map(mark => mark.type.name));
+      });
+      expect(marks).toEqual([['link'], [], []]);
+      const html = editor.getHTML();
+      expect(html).toContain('<a ');
+      expect(html).toContain('href="https://example.org"');
+      expect(html).not.toContain('<strong>');
+      expect(html).not.toContain('<em>');
+      expect(normalizeMarkdown(editor.getMarkdown())).toBe('[![img](a.png)](https://example.org)![b](b.png)![c](c.png)\n');
+      expect(updates).toBe(0);
+      expect(() => editor.state.doc.check()).not.toThrow();
+    } finally {
+      editor.destroy();
+      element.remove();
+    }
   });
 });

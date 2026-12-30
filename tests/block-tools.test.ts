@@ -81,7 +81,6 @@ describe('Markdown clipboard', () => {
     '| 需求|人|\n|---|---|\n|A|B|<Static>|',
     '- 普通\n- [ ] <T>\n      |A|B|\n      |---|---|\n      |1|2|丢失|',
     '**正文** [](notes.md)',
-    '[![许可](badge.png)](LICENSE)',
   ])('keeps all text if converting %s would lose content', raw => {
     const editor = makeEditor();
     const before = editor.state.doc;
@@ -90,6 +89,20 @@ describe('Markdown clipboard', () => {
     expect(reopened.state.doc.children.map(node => node.textContent).join('\n')).toBe(raw);
     expect(editor.commands.undo()).toBe(true);
     expect(editor.state.doc.eq(before)).toBe(true);
+  });
+
+  it('converts a linked image and keeps its outer link across a save', () => {
+    const raw = '[![许可](badge.png)](LICENSE)';
+    const editor = makeEditor();
+    expect(insertMarkdownFromClipboard(editor, raw)).toBe(true);
+    const images: string[][] = [];
+    editor.state.doc.descendants(node => {
+      if (node.type.name === 'image') images.push(node.marks.map(mark => mark.type.name));
+    });
+    expect(images).toEqual([['link']]);
+    expect(editor.getMarkdown().trim()).toBe(raw);
+    const reopened = makeEditor(editor.getMarkdown());
+    expect(reopened.state.doc.toJSON()).toEqual(editor.state.doc.toJSON());
   });
 
   it('still converts tables with a code pipe and an identifier', () => {
