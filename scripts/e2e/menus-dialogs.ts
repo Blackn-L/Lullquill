@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { applyThemeViaMenu, contrastOn, opaqueBackdrop, overOpaque } from './colors.ts';
 import {
   check, createNativeDesktop, eq, insert, isWindows, markdown, menuItem, openMenu, page, press, resetClean, section,
   nativeDeferred, shots, sleep, state, url,
@@ -148,6 +149,48 @@ await section('menus-and-dialogs', async () => {
   check((await page.locator('.toast').innerText()).includes('无法关闭窗口'), 'close in browser preview shows friendly toast');
   eq((await state()).isDirty, false, 'browser preview close leaves doc intact');
   await page.screenshot({ path: path.join(shots, '25-toast-browser-fallback-1180.png') });
+
+  // Toast copy sits on the inverse (dark) surface in every theme. Selected
+  // toast text must keep the card's light ink instead of the global dark
+  // ::selection ink, and the highlight must stay distinct from the card.
+  const readToastSelection = () => page.evaluate(() => {
+    const toast = window.__lqTest.element('.toast');
+    const text = toast.querySelector('.toast__text');
+    if (!(text instanceof HTMLElement)) throw new Error('Toast message element is missing');
+    const toastStyle = getComputedStyle(toast);
+    const selection = getComputedStyle(text, '::selection');
+    return {
+      theme: document.documentElement.dataset.theme ?? '',
+      toastColor: toastStyle.color,
+      toastBg: toastStyle.backgroundColor,
+      textColor: getComputedStyle(text).color,
+      selectionColor: selection.color,
+      selectionBg: selection.backgroundColor,
+    };
+  });
+  const checkToastSelection = async (themeId: string) => {
+    const sample = await readToastSelection();
+    eq(sample.theme, themeId, `${themeId}: toast selection is sampled under its own theme`);
+    eq(sample.textColor, sample.toastColor, `${themeId}: toast message inherits the toast text colour`);
+    eq(sample.selectionColor, sample.toastColor, `${themeId}: selected toast text keeps the toast text colour`);
+    const surface = opaqueBackdrop(sample.toastBg);
+    const highlight = overOpaque(sample.selectionBg, surface);
+    const ratio = contrastOn(sample.selectionColor, highlight);
+    check(ratio >= 4.5, `${themeId}: selected toast text stays >=4.5:1 on its highlight (${ratio.toFixed(2)}:1)`, `${sample.selectionColor} on ${sample.selectionBg} over ${sample.toastBg}`);
+    const shift = Math.max(...highlight.map((channel, index) => Math.abs(channel - surface[index])));
+    check(shift >= 8, `${themeId}: toast selection highlight differs from the toast background (max channel shift ${shift.toFixed(1)})`, `highlight rgb(${highlight.map(value => value.toFixed(1)).join(', ')}) vs surface rgb(${surface.join(', ')})`);
+  };
+
+  // Each theme re-triggers the same browser-fallback notice, so every sample
+  // is read from a live toast painted with that theme's tokens.
+  for (const themeId of ['github-light', 'github-dark', 'paper'] as const) {
+    await applyThemeViaMenu(themeId);
+    await closeWindow();
+    await page.locator('.toast').filter({ hasText: '无法关闭窗口' }).waitFor();
+    await checkToastSelection(themeId);
+  }
+  await applyThemeViaMenu('github-light');
+
   // Sonner starts its exit animation after the 2.4 s notice timer expires.
   await page.locator('.toast').waitFor({ state: 'detached', timeout: 3500 });
   eq(await page.locator('.toast').count(), 0, 'toast auto-dismisses');
