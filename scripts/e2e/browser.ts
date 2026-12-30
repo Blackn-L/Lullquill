@@ -9,13 +9,16 @@ export const contextOptions: BrowserContextOptions = {
   locale: 'zh-CN',
 };
 
-export function launchBrowser(extraArgs: string[] = []) {
+export function launchBrowser(extraArgs: string[] = [], options: { ignoreDefaultArgs?: string[] } = {}) {
   const defaultEdge = process.platform === 'darwin'
     ? '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
     : 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
   return chromium.launch({
     executablePath: process.env.EDGE_PATH || defaultEdge,
     headless: true,
+    // Headless Chromium hides native scrollbars by default; the outline
+    // scrollbar-resize test opts out so its thumb is painted and hit-testable.
+    ignoreDefaultArgs: options.ignoreDefaultArgs,
     args: ['--disable-features=msEdgeSidebarV2', '--force-device-scale-factor=1', ...extraArgs],
   });
 }

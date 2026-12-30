@@ -73,6 +73,7 @@ import { MenuBar, type MenuItemState } from './ui/menubar';
 import { ModalHost, preloadModalRuntime } from './ui/modal';
 import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition, trackReadingPosition } from './ui/mode-view';
 import { OutlineActions } from './ui/outline-actions';
+import { installOutlineResizer } from './ui/outline-resizer';
 import { installOutlineSort, type OutlineSortSession } from './ui/outline-sort';
 import { measureSourceHeadings } from './ui/source-layout';
 import { TableTools } from './ui/table-tools';
@@ -875,6 +876,10 @@ export class LullquillApp {
   <div id="find-host"></div>
   <main class="workspace">
     <aside class="outline" id="outline" aria-label="大纲" aria-hidden="true" inert>
+      <!-- Before the inner panel in DOM order so the row of outline links
+           stays the last tab stop before the editor; z-index keeps the strip
+           on top of the sliding panel. -->
+      <div class="outline__resizer" role="separator" aria-orientation="vertical" aria-label="调整大纲宽度" aria-valuemin="180" aria-valuemax="560" aria-valuenow="268" tabindex="0"></div>
       <div class="outline__inner">
         <div class="outline__header">
           <h2 class="outline__title">大纲</h2>
@@ -1388,12 +1393,25 @@ export class LullquillApp {
 
   private bindEvents(): void {
     this.disposers.push(installOutlineSort(this.outlineList, this.outlineNav, () => this.outlineActions.beginSort()));
-    this.on(window, 'keydown', this.onGlobalKeyDown, true);
-    this.on(window, 'resize', () => {
-      this.scheduleTableUpdate();
+    // Relayout after any geometry change: window resize and outline resizing.
+    // Dragging the outline asks for an immediate table update so tools follow
+    // the same frame; everything else keeps the scheduled path.
+    const refreshLayout = (immediate = false): void => {
+      if (immediate) {
+        if (this.tableRaf) {
+          window.cancelAnimationFrame(this.tableRaf);
+          this.tableRaf = 0;
+        }
+        this.tableTools.update();
+      } else {
+        this.scheduleTableUpdate();
+      }
       this.layoutTabClosers();
       this.revealActiveTab();
-    });
+    };
+    this.disposers.push(installOutlineResizer(this.outlineEl, refreshLayout));
+    this.on(window, 'keydown', this.onGlobalKeyDown, true);
+    this.on(window, 'resize', () => refreshLayout());
     // The "+" control lives in the static shell template outside role=tablist,
     // so renderTabs no longer owns it. A native button click covers real mouse
     // and keyboard Enter/Space activation; newDocument() keeps the same clean-

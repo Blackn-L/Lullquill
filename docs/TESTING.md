@@ -117,6 +117,7 @@ Windows 基础配置仍为无边框 NSIS；v0.1.3 断言 `installMode=currentUse
 - `tests/export-render.test.ts` 覆盖双模式内容提取、选区、代码高亮、表格、任务列表、图片及链接过滤、HTML 转义和剪贴板双格式。
 - `tests/pdf-dialog.test.ts` 覆盖纸张、方向、边距、主题、内容开关、平台提示、预览翻页、旧预览失效、失败重试和取消清理。
 - `tests/focus-mode.test.ts` 覆盖专注布局切换、退出按钮、选区、滚动及标签切换。
+- `tests/outline-resize.test.ts`（12 项）：大纲宽度纯函数——停靠模式 `min(560px, workspace - 360px)` 上限、180px 下限与 920/919px 交界，取整（`.4`/`.49`/`.5`），NaN、±Infinity、非数字及非法工作区宽度兜底；浮层模式 `min(560px, viewport)` 上限（600px → 560px 而非停靠 240px）、视口低于 180px 时的下限兜底及取整夹紧。拖拽会话状态、rAF 布局刷新、ARIA 同步和存储隔离由下方 `outline-resize.ts` E2E 覆盖。
 - `tests/folder.test.ts` 和 `tests/images.test.ts` 还覆盖文件名筛选、路径去重、混合拖放和交互阻断。
 
 ### 编辑器与工作区回归
@@ -190,6 +191,7 @@ node scripts/e2e-check.ts document-output
 | `folder-*.ts`、`workspace.ts` | 当前目录文案/计数/单文件提示、文件名搜索、组合输入、键盘与子菜单焦点、过期读取、打开文件位置、复制文件路径、重命名对话框与重名错误、右键/`F2`、最近文件、自动恢复和连续输入的最大保存间隔 |
 | `layout.ts`、`mode-switch.ts` | 1180/1920/2560 编辑列宽度与大纲居中、无横向溢出；排版与源码切换保留光标、选区和当前可见段落，包括开头含 `[!NOTE]` 实体转义提示块的文档 |
 | `focus-mode.ts` | 两种模式下的切换、选区和滚动、大纲偏好、查找栏的 Esc 优先级与窄屏退出 |
+| `outline-resize.ts` | 独立 `BrowserContext`（`finally` 关闭、`captureErrors` 计入报告）：停靠大纲默认 268px、拖拽/极限/双击复位/键盘与 ARIA、本地存储与 sessionStorage 完整快照不变、同一会话关闭重开保留与重载复位、停靠与浮层各自边界及窗口往返偏好、默认宽度在 240px 浮层的临时夹紧、长大纲滚动条与滚轮不被 8px 命中条遮挡（701/700 的 gutter 断点配对；粗指针用 CDP 触摸仿真进入 `pointer: coarse`，断言 24px 命中与 26px gutter（留 1px 间隙且 nav 右缘不越过命中条左缘）、视觉线仍 2px、浮层不变、关闭按钮右缘内侧 8px 命中按钮并可点击关闭、关闭按钮区右内边距 28px）、1920px 拖拽单次移动后的下一帧与松手时表格操作按钮即贴住表格左缘（`refreshLayout(true)` 取消挂起的表格 rAF 并立即更新，不额外等待后续帧）、拖拽不跨越窗口 resize（窗口变化会先按当前状态结束拖拽并释放指针捕获，再按保留的偏好或 CSS 默认宽度重新夹紧；(i)–(vii) 固定夹紧后回宽恢复偏好、窗口变化时已夹紧的拖拽停在当前夹紧宽度、未移动按下保持默认或恢复偏好、无可见变化的 1px 移动不改偏好、拖拽中键盘被忽略）、键盘在夹紧上限的空操作不改偏好、隐藏或跨入浮层时立即结束拖拽、专注模式往返与 `ResizeObserver` 重同步、`pointercancel`/`lostpointercapture`/`blur` 取消及迟到 `pointerup`、真实 Tab 顺序 |
 | `document-drop.ts` | 模拟原生多文件和混合拖放，检查标签复用、未保存草稿与慢读期间的输入 |
 | `document-output.ts`、`long-document-output.ts` | 双模式选区复制、HTML 内嵌图片、PDF 预览与实际页数、翻页、缩放、设置更新、取消清理、模拟 WebView2 在 `window.print()` 返回前触发 `afterprint`、校验 Edge A4 纵向和 A5 横向的图片、跨页表头及文末标记、草稿保护 |
 | `find-*.ts`、`image-manager.ts` | 富文本和源码查找替换、撤销、换行定位、命中对比度、图片管理 |
@@ -230,6 +232,7 @@ node scripts/e2e-check.ts document-output
 3. 断网打开导出的 HTML，确认相对路径图片可见，远程图片显示替代文字。向富文本和纯文本应用分别粘贴选区与全文。
 4. 从文件管理器拖入多篇文档和图片。用系统中文输入法搜索文件名，确认选词时不会打开文件。切换专注布局并检查窗口控件与退出焦点。
 5. 在 Windows 上执行 `npm run tauri -- build --no-bundle`，用新构建的 exe 打开含中文、图片、代码块和跨页表格的长文。先用“文件 → 打印…”进入预览，再独立用 `Ctrl+P` 打开预览。两个入口都要核对页数。分别从 WebView2 预览和“使用系统对话框打印…”选择 Microsoft Print to PDF。核对图片、代码块结尾、重复表头、表格末行和文末标记，确认页面没有应用控件、日期、窗口标题或 `tauri.localhost`。依次取消两种对话框并立即重试打印和 PDF 导出。
+6. 展开大纲后拖拽右侧分隔条调整宽度并双击恢复默认；同一会话内关闭再展开大纲保留拖拽宽度，关闭并重新打开应用后恢复默认宽度。长大纲下用鼠标拖动滚动条滑块与滚轮滚动大纲，确认均不受分隔条影响。
 
 #### 候选版本检查
 
