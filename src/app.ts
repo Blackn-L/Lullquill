@@ -190,6 +190,14 @@ export class LullquillApp {
   private readonly winMin?: HTMLButtonElement;
   private readonly winMax?: HTMLButtonElement;
   private readonly winClose?: HTMLButtonElement;
+  /**
+   * Whether the previous primary-button press was accepted on draggable
+   * Windows caption surface. Chromium counts consecutive presses by position,
+   * time and button only, never by DOM target, so `detail === 2` alone cannot
+   * tell a caption double-click from a press on caption area newly uncovered
+   * by a control that received the previous press.
+   */
+  private captionPressAccepted = false;
   private readonly outlineEl: HTMLElement;
   private readonly outlineClose: HTMLButtonElement;
   private readonly outlineNav: HTMLElement;
@@ -1398,27 +1406,52 @@ export class LullquillApp {
     // Custom caption dragging/maximizing belongs to the borderless Windows
     // shell only. macOS overlays its native titlebar controls (dragging is
     // delegated to Tauri's drag-region attribute); Linux keeps its native frame.
+    // Double-clicking the caption is detected on `mousedown` via `event.detail`
+    // rather than on `dblclick`: start_drag enters Windows' modal caption-drag
+    // loop, so the webview never receives the matching mouseup and the DOM
+    // never dispatches `dblclick`. The press still carries its click count, so
+    // the second press toggles maximize/restore instead of dragging again.
+    //
+    // `detail` counts consecutive presses by position, time and button; it does
+    // not look at the DOM target. A press on a control inside the caption can
+    // therefore be followed by a `detail === 2` press on caption surface newly
+    // revealed underneath it (for example the brand mark after the focus-mode
+    // exit button disappears). `captionPressAccepted` remembers whether the
+    // previous primary press was accepted as draggable caption surface, so only
+    // a real caption double-click toggles; an unpaired `detail === 2` press
+    // after a control or an outside press starts a fresh drag instead.
     if (PLATFORM === 'windows') {
+      this.on(document, 'mousedown', event => {
+        if (event.button !== 0) {
+          return;
+        }
+        if (event.target instanceof Node && this.titlebar.contains(event.target)) {
+          return;
+        }
+        this.captionPressAccepted = false;
+      }, true);
       this.on(this.titlebar, 'mousedown', event => {
-        if (event.button !== 0 || event.defaultPrevented) {
+        if (event.button !== 0) {
           return;
         }
         const target = event.target as Element | null;
-        if (target?.closest('button, a, input, textarea, nav, [role="menu"]')) {
+        if (event.defaultPrevented || target?.closest('button, a, input, textarea, nav, [role="menu"]')) {
+          this.captionPressAccepted = false;
           return;
         }
+        if (event.detail === 2 && this.captionPressAccepted) {
+          void this.toggleMaximize();
+          return;
+        }
+        if (event.detail !== 1 && event.detail !== 2) {
+          return;
+        }
+        this.captionPressAccepted = true;
         if (desktop.isTauri) {
           desktop.startDrag().catch(() => {
             // Dragging is best-effort; never surface an unhandled rejection.
           });
         }
-      });
-      this.on(this.titlebar, 'dblclick', event => {
-        const target = event.target as Element | null;
-        if (target?.closest('button, a, input, textarea, nav, [role="menu"]')) {
-          return;
-        }
-        void this.toggleMaximize();
       });
     }
 
