@@ -127,6 +127,13 @@ export function confirmUnsaved(host: ModalHost, title: string): Promise<UnsavedC
 export interface LinkDialogValues {
   text: string;
   href: string;
+  /**
+   * Whether the raw text field differed from its initial value when submitted.
+   * Callers that must not replace non-text inline content (for example a
+   * selection containing images) cannot compare the trimmed `text` above,
+   * because trimming and the empty-text fallback hide untouched whitespace.
+   */
+  textEdited: boolean;
 }
 
 export interface LinkDialogOptions {
@@ -172,6 +179,7 @@ function LinkDialog({
       values: {
         text: displayText || normalized.value,
         href: normalized.value,
+        textEdited: text !== options.initialText,
       },
     });
   };

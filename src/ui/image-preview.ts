@@ -34,8 +34,17 @@ function markImageLines(block: Element): void {
     if (node instanceof Element) return !node.matches('.ProseMirror-separator, .ProseMirror-trailingBreak');
     return node instanceof Text && /[^ \t]/.test(node.data);
   }).map(node => ({ node, image: imageOf(node) }));
-  for (const [index, { image }] of nodes.entries()) {
-    if (!image) continue;
+  for (const [index, { node, image }] of nodes.entries()) {
+    if (!image) {
+      if (node instanceof Element) {
+        // The wrapper is no longer a lone-image wrapper (for example
+        // <a><img>文字</a>). Its image is inline content now: drop the stale
+        // line marker so centring only follows real clicks/raw markup.
+        if (node instanceof HTMLImageElement) node.removeAttribute('data-image-line');
+        node.querySelectorAll('img[data-image-line]').forEach(img => img.removeAttribute('data-image-line'));
+      }
+      continue;
+    }
     const before = nodes[index - 1]?.node;
     const after = nodes[index + 1]?.node;
     const startsLine = !before || before instanceof HTMLBRElement ||

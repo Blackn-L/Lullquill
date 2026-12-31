@@ -1,11 +1,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Editor } from '@tiptap/core';
-import { closeHistory } from '@tiptap/pm/history';
+import { Editor, type JSONContent } from '@tiptap/core';
+import { closeHistory, undoDepth } from '@tiptap/pm/history';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { desktop } from '../src/bridge';
 import { EditorSession } from '../src/editor/editor-session';
-import { createEditorExtensions } from '../src/editor/extensions';
+import {
+  codeBlockConversionBlockedByImage,
+  createEditorExtensions,
+  isMarkActiveIgnoringImages,
+} from '../src/editor/extensions';
 import { localImageDestinations, localRasterPath, renameRichImageReferences } from '../src/images/image-assets';
 import { rewriteImagePaths } from '../src/images/save-with-images';
 import type { FileSessionController } from '../src/lib/file-session-controller';
@@ -353,6 +357,23 @@ function selectImage(editor: NonNullable<EditorSession['editor']>, which = 0): n
   expect(pos).toBeGreaterThan(0);
   editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)));
   return pos;
+}
+
+/**
+ * ProseMirror resolves `Mod-` from `navigator.platform` (see the `mac` test in
+ * prosemirror-view/src/browser.ts and prosemirror-keymap), not from Node's
+ * process.platform. happy-dom derives navigator.platform from its user agent,
+ * which is "X11; Darwin arm64" on macOS hosts: /Mac/ is false there and
+ * ProseMirror itself binds Mod to Ctrl. Mirror that rule so the dispatched
+ * event carries whichever modifier the editor is actually listening for.
+ */
+function modKeyModifiers(): { metaKey?: boolean; ctrlKey?: boolean } {
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const agent = (nav && nav.userAgent) || '';
+  const ios = !!nav && /Apple Computer/.test(nav.vendor) &&
+    (/Mobile\/\w+/.test(agent) || nav.maxTouchPoints > 2);
+  const mac = ios || (nav ? /Mac/.test(nav.platform) : false);
+  return mac ? { metaKey: true } : { ctrlKey: true };
 }
 
 /** Deliver a key through the real ProseMirror keymap, like a browser keydown. */
@@ -745,13 +766,15 @@ describe('行内图片键盘与标记行为', () => {
     ['斜体', 'toggleItalic', 'em'],
     ['删除线', 'toggleStrike', 's'],
     ['行内代码', 'toggleCode', 'code'],
-  ])('选中图片执行%s不会产生标记，DOM 与 Markdown 保持一致', (_name, command, tag) => {
+  ])('选中图片执行%s返回 false，不产生标记，DOM 与 Markdown 保持一致', (_name, command, tag) => {
     const markdown = '前 ![图](assets/a.png) 后\n';
     const { session, container } = setup(markdown);
     const editor = session.editor!;
     selectImage(editor);
     const run = (editor.commands as unknown as Record<string, () => boolean>)[command];
-    expect(run()).toBe(true);
+    // The image is the whole selection and takes no non-link marks: the
+    // command reports that it did not apply and leaves no transaction steps.
+    expect(run()).toBe(false);
 
     expect(imageMarks(editor)).toEqual([]);
     expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
@@ -794,7 +817,7 @@ describe('行内图片键盘与标记行为', () => {
 
   it.each([
     ['Shift-Enter', { shiftKey: true }],
-    ['Mod-Enter', process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }],
+    ['Mod-Enter', modKeyModifiers()],
   ])('选中独立图片按 %s 在图片后插入硬换行并保留图片', (_key, modifiers) => {
     const { session, container } = setup('![图](assets/a.png)\n');
     const editor = session.editor!;
@@ -921,7 +944,7 @@ describe('行内图片键盘与标记行为', () => {
     expect(session.getCurrentMarkdown()).toBe('A![图](assets/a.png)\n');
 
     selectImage(editor);
-    expect(editor.commands.toggleBold()).toBe(true);
+    expect(editor.commands.toggleBold()).toBe(false);
     expect(imageMarks(editor)).toEqual([]);
     expect(session.getCurrentMarkdown()).toBe('A![图](assets/a.png)\n');
 
@@ -1011,6 +1034,514 @@ describe('行内图片键盘与标记行为', () => {
     } finally {
       editor.destroy();
       element.remove();
+    }
+  });
+});
+
+describe('图片段落转换为代码块的守卫', () => {
+  type SessionEditor = NonNullable<EditorSession['editor']>;
+  const selectImageNode = (editor: SessionEditor, pos: number) => {
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)));
+  };
+
+  it.each([
+    {
+      name: '独立图片且选中图片',
+      markdown: '![图](assets/a.png)\n',
+      select: (editor: SessionEditor, pos: number) => selectImageNode(editor, pos),
+      expected: { doc: [{ paragraph: ['image:assets/a.png'] }] },
+    },
+    {
+      name: '独立图片且只有光标',
+      markdown: '![图](assets/a.png)\n',
+      select: (editor: SessionEditor) => { editor.commands.setTextSelection(1); },
+      expected: { doc: [{ paragraph: ['image:assets/a.png'] }] },
+    },
+    {
+      name: '图片与文字同段且选中图片',
+      markdown: '前 ![图](assets/a.png) 后\n',
+      select: (editor: SessionEditor, pos: number) => selectImageNode(editor, pos),
+      expected: { doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] },
+    },
+    {
+      name: '图片与文字同段且文本选区覆盖图片',
+      markdown: '前 ![图](assets/a.png) 后\n',
+      select: (editor: SessionEditor) => {
+        editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+      },
+      expected: { doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] },
+    },
+    {
+      name: '图片与文字同段且只有光标',
+      markdown: '前 ![图](assets/a.png) 后\n',
+      select: (editor: SessionEditor) => { editor.commands.setTextSelection(1); },
+      expected: { doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] },
+    },
+  ])('$name：toggleCodeBlock 返回 false，图片、DOM 与 Markdown 都不变', ({ markdown, select, expected }) => {
+    const { session, container } = setup(markdown);
+    const editor = session.editor!;
+    const pos = imagePositionsIn(editor.state.doc)[0];
+    select(editor, pos);
+    const historyBefore = undoDepth(editor.state);
+
+    expect(codeBlockConversionBlockedByImage(editor)).toBe(true);
+    expect(editor.commands.toggleCodeBlock()).toBe(false);
+    expect(editor.chain().focus().toggleCodeBlock().run()).toBe(false);
+
+    expect(shape(editor.state.doc)).toEqual(expected);
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(container.querySelectorAll('.tiptap img[src]')).toHaveLength(1);
+    expect(container.querySelector('.tiptap pre')).toBeNull();
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+    expect(session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('setCodeBlock 与跨段选区同样受守卫保护', () => {
+    const markdown = '前 ![图](assets/a.png) 后\n\n普通段落\n';
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    selectImage(editor);
+    expect(editor.commands.setCodeBlock()).toBe(false);
+    expect(editor.chain().focus().setCodeBlock({ language: 'js' }).run()).toBe(false);
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+
+    // A selection that spans a plain paragraph as well as the image paragraph
+    // must not convert either block: the image would be cleared from its own.
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    expect(editor.commands.toggleCodeBlock()).toBe(false);
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('不含图片的普通段落仍可切换为代码块并切回', () => {
+    const { session } = setup('正文\n');
+    const editor = session.editor!;
+    editor.commands.setTextSelection(1);
+    expect(codeBlockConversionBlockedByImage(editor)).toBe(false);
+    expect(editor.commands.toggleCodeBlock()).toBe(true);
+    // StarterKit's trailing node keeps an empty paragraph after a code block.
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ codeBlock: ['正文'] }, 'paragraph'] });
+    expect(session.getCurrentMarkdown()).toBe('```\n正文\n```\n');
+    expect(editor.commands.toggleCodeBlock()).toBe(true);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['正文'] }, 'paragraph'] });
+    expect(session.getCurrentMarkdown()).toBe('正文\n');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('代码围栏输入规则不会借转换段落清掉图片，普通段落仍按规则转换', () => {
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    const { session } = setup(markdown);
+    const editor = session.editor!;
+    // Typing the fence before the image keeps the paragraph and its image.
+    editor.commands.setTextSelection(1);
+    typeText(editor, '```js ');
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
+    expect(imageLocations(editor)).toEqual([{ src: 'assets/a.png', ancestors: ['paragraph'] }]);
+    expect(session.getCurrentMarkdown()).toContain('![图](assets/a.png)');
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    const plain = setup('正文\n');
+    const plainEditor = plain.session.editor!;
+    plainEditor.commands.setTextSelection(1);
+    typeText(plainEditor, '```js ');
+    expect(plainEditor.state.doc.firstChild?.type.name).toBe('codeBlock');
+    expect(plainEditor.state.doc.firstChild?.attrs.language).toBe('js');
+    expect(plainEditor.state.doc.firstChild?.textContent).toBe('正文');
+  });
+});
+
+describe('带链接图片的标记命令', () => {
+  const linkedImage = '[![图](assets/a.png)](https://example.org)\n';
+
+  it.each([
+    ['行内代码', 'toggleCode'],
+    ['加粗', 'toggleBold'],
+    ['斜体', 'toggleItalic'],
+    ['删除线', 'toggleStrike'],
+  ])('选中带链接的独立图片执行%s：返回 false，图片、链接、DOM 与历史都不变', (_name, command) => {
+    const { session, container } = setup(linkedImage);
+    const editor = session.editor!;
+    selectImage(editor);
+    const before = editor.state.doc.toJSON();
+    const historyBefore = undoDepth(editor.state);
+    const run = (editor.commands as unknown as Record<string, () => boolean>)[command];
+    const chained = (editor.chain().focus() as unknown as Record<string, () => { run(): boolean }>)[command];
+
+    expect(run()).toBe(false);
+    expect(chained().run()).toBe(false);
+
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:assets/a.png'] }],
+    });
+    expect(imageMarks(editor)).toEqual(['link']);
+    const anchor = container.querySelector<HTMLAnchorElement>('.tiptap a');
+    expect(anchor?.getAttribute('href')).toBe('https://example.org');
+    expect(anchor?.querySelector('img[src]')).not.toBeNull();
+    expect(container.querySelector('.tiptap strong, .tiptap em, .tiptap code, .tiptap s')).toBeNull();
+    expect(session.getCurrentMarkdown()).toBe(linkedImage);
+    expect(session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('文字与带链接图片混选时连按两次加粗能取消加粗，图片链接始终保留', () => {
+    const markdown = '前 [![图](assets/a.png)](https://example.org) 后\n';
+    const { session, container } = setup(markdown);
+    const editor = session.editor!;
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+
+    expect(editor.commands.toggleBold()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('**前** [![图](assets/a.png)](https://example.org) **后**\n');
+    expect(editor.isActive('bold')).toBe(true);
+    expect(isMarkActiveIgnoringImages(editor.state, 'bold')).toBe(true);
+    expect(editor.isActive('italic')).toBe(false);
+    expect(imageMarks(editor)).toEqual(['link']);
+    expect(container.querySelector('.tiptap img[src]')?.closest('strong')).toBeNull();
+    expect(container.querySelector('.tiptap a img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.toggleBold()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe(markdown);
+    expect(editor.isActive('bold')).toBe(false);
+    expect(isMarkActiveIgnoringImages(editor.state, 'bold')).toBe(false);
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }],
+    });
+    expect(imageMarks(editor)).toEqual(['link']);
+    expect(container.querySelector('.tiptap strong')).toBeNull();
+    expect(container.querySelector('.tiptap p > a > img[src]')).not.toBeNull();
+    expect(session.isDirty()).toBe(false);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('公开的 editor.isActive 与导出 helper 对含图片选区采用同一口径', () => {
+    const markdown = '前 [![图](assets/a.png)](https://example.org) 后\n';
+    const mixed = setup(markdown);
+    const editor = mixed.session.editor!;
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    expect(editor.isActive('bold')).toBe(false);
+    expect(isMarkActiveIgnoringImages(editor.state, 'bold')).toBe(false);
+
+    expect(editor.commands.toggleBold()).toBe(true);
+    expect(editor.isActive('bold')).toBe(true);
+    expect(isMarkActiveIgnoringImages(editor.state, 'bold')).toBe(true);
+    expect(editor.isActive('italic')).toBe(false);
+    expect(isMarkActiveIgnoringImages(editor.state, 'italic')).toBe(false);
+    expect(editor.isActive('bold', {})).toBe(true);
+    expect(editor.isActive('paragraph')).toBe(true);
+
+    // A selection made only of a linked image takes no non-link marks; the
+    // link query still counts the image as the stock implementation does.
+    const linked = setup('[![图](assets/a.png)](https://example.org)\n');
+    const linkedEditor = linked.session.editor!;
+    selectImage(linkedEditor);
+    expect(linkedEditor.isActive('bold')).toBe(false);
+    expect(linkedEditor.isActive('code')).toBe(false);
+    expect(isMarkActiveIgnoringImages(linkedEditor.state, 'bold')).toBe(false);
+    expect(linkedEditor.isActive('link')).toBe(true);
+    expect(linkedEditor.isActive('link', { href: 'https://example.org' })).toBe(true);
+    expect(linkedEditor.isActive('link', { href: 'https://other.example' })).toBe(false);
+  });
+
+  it('纯文字选区的加粗、斜体、删除线、行内代码保持原有切换行为', () => {
+    const { session } = setup('文字\n');
+    const editor = session.editor!;
+    editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    expect(editor.commands.toggleBold()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('**文字**\n');
+    expect(editor.isActive('bold')).toBe(true);
+    expect(editor.commands.toggleBold()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('文字\n');
+    expect(editor.isActive('bold')).toBe(false);
+
+    expect(editor.commands.toggleItalic()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('*文字*\n');
+    expect(editor.commands.toggleItalic()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('文字\n');
+
+    expect(editor.commands.toggleStrike()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('~~文字~~\n');
+    expect(editor.commands.toggleStrike()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('文字\n');
+
+    expect(editor.commands.toggleCode()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('`文字`\n');
+    expect(editor.commands.toggleCode()).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe('文字\n');
+  });
+});
+
+describe('仅含硬换行的段落往返', () => {
+  function paragraph(...content: JSONContent[]): JSONContent {
+    return { type: 'doc', content: [{ type: 'paragraph', content }] };
+  }
+
+  function expectRoundTrip(doc: JSONContent, expected: string) {
+    const first = new Editor({
+      element: document.createElement('div'),
+      extensions: createEditorExtensions(),
+      content: doc,
+    });
+    try {
+      expect(shape(first.state.doc)).toEqual(shape(first.schema.nodeFromJSON(doc)));
+      const saved = first.getMarkdown();
+      expect(saved).toBe(expected);
+
+      const reopened = new Editor({
+        element: document.createElement('div'),
+        extensions: createEditorExtensions(),
+        content: saved,
+        contentType: 'markdown',
+      });
+      try {
+        expect(reopened.state.doc.toJSON()).toEqual(first.state.doc.toJSON());
+        let preservedBlocks = 0;
+        reopened.state.doc.descendants(node => {
+          if (node.type.name === 'preservedBlock') preservedBlocks += 1;
+        });
+        expect(preservedBlocks).toBe(0);
+        expect(reopened.getMarkdown()).toBe(saved);
+        expect(() => reopened.state.doc.check()).not.toThrow();
+      } finally {
+        reopened.destroy();
+      }
+    } finally {
+      first.destroy();
+    }
+  }
+
+  it('paragraph[hardBreak] 输出 &nbsp;<br>，重新打开仍是同一段落的硬换行', () => {
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }),
+      '&nbsp;<br>',
+    );
+  });
+
+  it('paragraph[hardBreak, hardBreak] 输出 &nbsp;<br><br>，重新打开后硬换行数量不变', () => {
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'hardBreak' }),
+      '&nbsp;<br><br>',
+    );
+  });
+
+  it('带链接的独立图片加硬换行保持带链接图片，不产生额外文本', () => {
+    expectRoundTrip(
+      paragraph(
+        {
+          type: 'image',
+          attrs: { src: 'assets/a.png', alt: '图' },
+          marks: [{ type: 'link', attrs: { href: 'https://example.org' } }],
+        },
+        { type: 'hardBreak' },
+      ),
+      '[![图](assets/a.png)](https://example.org)<br>',
+    );
+  });
+
+  it('普通文字段尾硬换行维持 text<br>，段中硬换行仍用两空格加换行', () => {
+    expectRoundTrip(
+      paragraph({ type: 'text', text: 'text' }, { type: 'hardBreak' }),
+      'text<br>',
+    );
+    expectRoundTrip(
+      paragraph({ type: 'text', text: 'before' }, { type: 'hardBreak' }, { type: 'text', text: 'after' }),
+      'before  \nafter',
+    );
+  });
+
+  it('从空段落用 Shift-Enter 生成的仅硬换行段落可稳定保存再打开', () => {
+    const { session } = setup('\n');
+    const editor = session.editor!;
+    editor.commands.setTextSelection(1);
+    const event = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    editor.view.someProp('handleKeyDown', handler => handler(editor.view, event));
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['hardBreak'] }] });
+    const saved = session.getCurrentMarkdown();
+    expect(saved).toBe('&nbsp;<br>\n');
+    const reopened = editor.schema.nodeFromJSON(editor.markdown!.parse(saved));
+    expect(shape(reopened)).toEqual({ doc: [{ paragraph: ['hardBreak'] }] });
+    expect(normalizeMarkdown(editor.markdown!.serialize(reopened.toJSON()))).toBe(saved);
+  });
+
+  it('无序列表、有序列表、任务项、引用块中的仅硬换行段落往返后 doc 相等且二次保存不变', () => {
+    const hardBreakParagraph = [{ type: 'paragraph', content: [{ type: 'hardBreak' }] }];
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: hardBreakParagraph }] }] },
+      '- &nbsp;<br>',
+    );
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'hardBreak' }, { type: 'hardBreak' }] }] }] }] },
+      '- &nbsp;<br><br>',
+    );
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'orderedList', content: [{ type: 'listItem', content: hardBreakParagraph }] }] },
+      '1. &nbsp;<br>',
+    );
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [{
+          type: 'taskList',
+          content: [{ type: 'taskItem', attrs: { checked: false }, content: hardBreakParagraph }],
+        }],
+      },
+      '- [ ] &nbsp;<br>',
+    );
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'blockquote', content: hardBreakParagraph }] },
+      '> &nbsp;<br>',
+    );
+  });
+
+  it('表格单元格与表头中的仅硬换行段落往返后 doc 相等且二次保存不变', () => {
+    const tableDoc = (cellContent: JSONContent[]) => ({
+      type: 'doc',
+      content: [{
+        type: 'table',
+        content: [
+          { type: 'tableRow', content: [{ type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }] }] },
+          { type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: cellContent }] }] },
+        ],
+      }],
+    });
+    expectRoundTrip(tableDoc([{ type: 'hardBreak' }]), '\n| A          |\n| ---------- |\n| &nbsp;<br> |\n');
+    // A header cell goes through the same wrapped parseInline path.
+    const headerBreak: JSONContent = {
+      type: 'doc',
+      content: [{
+        type: 'table',
+        content: [
+          { type: 'tableRow', content: [{ type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'hardBreak' }] }] }] },
+          { type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'B' }] }] }] },
+        ],
+      }],
+    };
+    expectRoundTrip(headerBreak, '\n| &nbsp;<br> |\n| ---------- |\n| B          |\n');
+  });
+
+  it('用户输入字面 &nbsp; 加硬换行后往返保留六个字面字符', () => {
+    expectRoundTrip(
+      paragraph({ type: 'text', text: '&nbsp;' }, { type: 'hardBreak' }),
+      '&amp;nbsp;<br>',
+    );
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '&nbsp;' }, { type: 'hardBreak' }] }] }] }] },
+      '- &amp;nbsp;<br>',
+    );
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [
+          { type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '&nbsp;' }, { type: 'hardBreak' }] }] }] },
+        ],
+      },
+      '- [ ] &amp;nbsp;<br>',
+    );
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [{
+          type: 'table',
+          content: [
+            { type: 'tableRow', content: [{ type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }] }] },
+            { type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '&nbsp;' }, { type: 'hardBreak' }] }] }] },
+          ],
+        }],
+      },
+      '\n| A              |\n| -------------- |\n| &amp;nbsp;<br> |\n',
+    );
+  });
+
+  it('用户输入真实 NBSP 加硬换行后往返不丢字：顶层、无序列表、引用块', () => {
+    const nbspBreakParagraph = () => [{
+      type: 'paragraph',
+      content: [{ type: 'text', text: '\u00A0' }, { type: 'hardBreak' }],
+    }];
+    expectRoundTrip(paragraph({ type: 'text', text: '\u00A0' }, { type: 'hardBreak' }), '\u00A0<br>');
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: nbspBreakParagraph() }] }] },
+      '- \u00A0<br>',
+    );
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'blockquote', content: nbspBreakParagraph() }] },
+      '> \u00A0<br>',
+    );
+  });
+
+  it('段首硬换行用 <br> 保存并在重新打开后保留，连续多个段首硬换行全部转换', () => {
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'text', text: 'after' }),
+      '<br>after',
+    );
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'hardBreak' }, { type: 'text', text: 'after' }),
+      '<br><br>after',
+    );
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'hardBreak' }, { type: 'image', attrs: { src: 'assets/a.png', alt: '图' } }),
+      '<br><br>![图](assets/a.png)',
+    );
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'hardBreak' }, { type: 'text', text: 'after' }, { type: 'hardBreak' }),
+      '<br><br>after<br>',
+    );
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'text', text: 'after' }, { type: 'hardBreak' }),
+      '<br>after<br>',
+    );
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'image', attrs: { src: 'assets/a.png', alt: '图' } }),
+      '<br>![图](assets/a.png)',
+    );
+  });
+
+  it('列表与表格单元格里的连续段首硬换行同样全部转为 <br> 并稳定往返', () => {
+    const twoLeading = [{ type: 'paragraph', content: [{ type: 'hardBreak' }, { type: 'hardBreak' }, { type: 'text', text: 'after' }] }];
+    expectRoundTrip(
+      { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: twoLeading }] }] },
+      '- <br><br>after',
+    );
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [{
+          type: 'table',
+          content: [
+            { type: 'tableRow', content: [{ type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }] }] },
+            { type: 'tableRow', content: [{ type: 'tableCell', content: twoLeading }] },
+          ],
+        }],
+      },
+      '\n| A             |\n| ------------- |\n| <br><br>after |\n',
+    );
+  });
+
+  // TipTap's ordered-list and task-item tokenizers and marked's table cell splitter
+  // trim item and cell edges with String.prototype.trim(), which removes a real U+00A0.
+  // Protecting it during lexing changed emphasis, autolink and checkbox parsing, so
+  // this stays a known gap instead.
+  it.todo('真实 NBSP 加硬换行在有序列表、任务项、表格单元格中仍会被分词器裁剪');
+
+  it('纯文本及字面 &nbsp; 仍按原规则解析，不被当作硬换行占位符', () => {
+    // Raw-token detection must leave escaped entities and real NBSP as text.
+    const first = new Editor({
+      element: document.createElement('div'),
+      extensions: createEditorExtensions(),
+      content: '&amp;nbsp;<br>\n',
+      contentType: 'markdown',
+    });
+    try {
+      expect(shape(first.state.doc)).toEqual({ doc: [{ paragraph: ['&nbsp;', 'hardBreak'] }] });
+      expect(first.getMarkdown()).toBe('&amp;nbsp;<br>');
+    } finally {
+      first.destroy();
     }
   });
 });

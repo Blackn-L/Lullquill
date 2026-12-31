@@ -281,6 +281,79 @@ await section('image-preview', async () => {
       eq(await images.count(), imageCount, `${label} keeps every image on the page`);
       eq(state.markdown, expectedBreakMarkdown, `${label} keeps the image syntax followed by a Markdown hard break`);
     }
+
+    // A standalone linked image is centred while it is a lone-image wrapper.
+    // Typing inside the link after the image turns <a><img></a> into
+    // <a><img>文字</a>, which is ordinary inline content: the stale line marker
+    // must be removed while editing and stay absent after reopening.
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => {
+      function image(width: number, height: number) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`;
+        return `![图](data:image/svg+xml;base64,${btoa(svg)})`;
+      }
+      window.__lqTest.editor.commands.setContent(`[${image(900, 2400)}](https://example.org)`, { contentType: 'markdown' });
+    });
+    await page.waitForFunction(() => {
+      const linked = document.querySelector<HTMLImageElement>('.tiptap p img[src]');
+      return linked?.complete && linked.naturalWidth > 0 && linked.dataset.imageLine === 'only';
+    }, undefined, { timeout: 5000 });
+    const linkedLineState = () => page.evaluate(() => {
+      const linked = document.querySelector<HTMLImageElement>('.tiptap p img[src]');
+      const anchor = linked?.closest('a');
+      const paragraph = linked?.closest('p');
+      return linked && anchor && paragraph ? {
+        line: linked.getAttribute('data-image-line'),
+        align: getComputedStyle(paragraph).textAlign,
+        anchorText: anchor.textContent,
+        anchorHasImage: Boolean(anchor.querySelector('img[src]')),
+        imageCount: document.querySelectorAll('.tiptap img[src]').length,
+      } : null;
+    });
+    const linkedBefore = await linkedLineState();
+    check(linkedBefore?.line === 'only' && linkedBefore.align === 'center' && linkedBefore.anchorText === '',
+      'a standalone linked image starts as a centred lone-image line', JSON.stringify(linkedBefore));
+    const typedAfterImage = await page.evaluate(() => {
+      const editor = window.__lqTest.editor;
+      let position = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') position = pos;
+      });
+      if (position < 0) throw new Error('linked image is missing');
+      editor.chain().focus().setTextSelection(position + 1).run();
+      return editor.state.selection.$from.marks().map((mark: { type: { name: string } }) => mark.type.name);
+    });
+    check(typedAfterImage.includes('link'), 'the caret after the linked image keeps the link mark before typing', JSON.stringify(typedAfterImage));
+    await page.keyboard.type('文字');
+    await page.waitForFunction(() => {
+      const linked = document.querySelector('.tiptap p img[src]');
+      return linked?.closest('a')?.textContent === '文字' && !linked.hasAttribute('data-image-line');
+    }, undefined, { timeout: 5000 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const linkedAfterTyping = await linkedLineState();
+    check(linkedAfterTyping?.line === null && linkedAfterTyping.align !== 'center' &&
+      linkedAfterTyping.anchorText === '文字' && linkedAfterTyping.anchorHasImage && linkedAfterTyping.imageCount === 1,
+      'typing text inside a linked image wrapper removes the stale line marker and centring', JSON.stringify(linkedAfterTyping));
+    const linkedTypedMarkdown = await markdown();
+    check(/\]\(https:\/\/example\.org\)(?:文字|\[文字\]\(https:\/\/example\.org\))$/.test(linkedTypedMarkdown.trimEnd()),
+      'typing after the linked image keeps the image link and puts the text in the link', linkedTypedMarkdown);
+
+    await press('ControlOrMeta+/');
+    await page.locator('#source-editor').waitFor();
+    await press('ControlOrMeta+/');
+    await page.locator('.tiptap').waitFor();
+    await page.waitForFunction(() => {
+      const linked = document.querySelector<HTMLImageElement>('.tiptap p img[src]');
+      return linked?.complete && linked.naturalWidth > 0;
+    }, undefined, { timeout: 5000 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const linkedReopened = await linkedLineState();
+    check(linkedReopened?.line === null && linkedReopened.anchorText === '文字' &&
+      linkedReopened.anchorHasImage && linkedReopened.imageCount === 1 &&
+      JSON.stringify(linkedReopened) === JSON.stringify(linkedAfterTyping),
+      'reopening a linked image with text keeps the same inline layout without a line marker',
+      JSON.stringify({ typed: linkedAfterTyping, reopened: linkedReopened }));
+    eq(await markdown(), linkedTypedMarkdown, 'reopening keeps the linked image text and Markdown unchanged');
   } finally {
     await page.unroute(resource);
     await page.setViewportSize(viewport);

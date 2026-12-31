@@ -7,6 +7,7 @@ import {
   type RecoverySnapshot,
 } from './bridge';
 import { EditorSession, type DocumentState } from './editor/editor-session';
+import { codeBlockConversionBlockedByImage } from './editor/extensions';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
 import { moveOutlineSection, outlineMoveTarget, sourceHeadingCaret } from './editor/outline-move';
 import { insertMarkdownFromClipboard, insertPlainText, readPlainPaste } from './editor/paste';
@@ -90,6 +91,45 @@ interface ActiveLinkInfo {
   to: number;
   href: string;
   text: string;
+}
+
+interface SelectedInlineContent {
+  imagePositions: number[];
+  hasOtherContent: boolean;
+}
+
+/**
+ * Inspect the inline content covered by a non-empty selection. Block wrappers
+ * are ignored; images are recorded by position and any other inline node
+ * (text, hard break, inline math, ...) marks the selection as mixed.
+ */
+function inspectSelectedInlineContent(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): SelectedInlineContent {
+  const imagePositions: number[] = [];
+  let hasOtherContent = false;
+  if (from >= to) return { imagePositions, hasOtherContent };
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name === 'image') {
+      imagePositions.push(pos);
+      return false;
+    }
+    if (node.isInline) {
+      if (node.isText) {
+        // Spaces, tabs, newlines and NBSP between images are layout only.
+        // Visible text is what makes a selection mixed text+image.
+        if (!/^\s*$/u.test(node.text ?? '')) hasOtherContent = true;
+      } else if (node.type.name !== 'hardBreak') {
+        // Hard breaks between images are layout too; inline formulas and
+        // other inline atoms are real content alongside the images.
+        hasOtherContent = true;
+      }
+    }
+    return true;
+  });
+  return { imagePositions, hasOtherContent };
 }
 
 interface WorkspaceStateSnapshot {
@@ -3379,9 +3419,13 @@ export class LullquillApp {
       case 'paragraph.quote':
         chain().toggleBlockquote().run();
         break;
-      case 'paragraph.codeBlock':
-        chain().toggleCodeBlock().run();
+      case 'paragraph.codeBlock': {
+        const blockedByImage = codeBlockConversionBlockedByImage(editor);
+        if (!chain().toggleCodeBlock().run() && blockedByImage) {
+          this.toast('包含图片的段落不能转换为代码块', 'info');
+        }
         break;
+      }
       case 'paragraph.orderedList':
         chain().toggleOrderedList().run();
         break;
@@ -3679,9 +3723,27 @@ export class LullquillApp {
     }
     // Capture the target before awaiting the lazy chunk: opening the dialog may
     // otherwise let a caret/selection change retarget the link afterwards.
-    const existing = this.findActiveLink();
-    const { from, to, empty } = editor.state.selection;
-    const selectedText = empty ? '' : editor.state.doc.textBetween(from, to, ' ', ' ');
+    const selection = editor.state.selection;
+    const { from, to, empty } = selection;
+    // Inline images are leaves: a selection may cover them as a NodeSelection,
+    // an AllSelection (Ctrl/Cmd+A) or a plain TextSelection. Classify by the
+    // content the ranges actually cover instead of by selection class.
+    const selectedInline = empty
+      ? { imagePositions: [], hasOtherContent: false }
+      : inspectSelectedInlineContent(editor.state.doc, from, to);
+    const imageOnlySelection = !empty && selectedInline.imagePositions.length > 0 && !selectedInline.hasOtherContent;
+    const mixedImageSelection = !empty && selectedInline.imagePositions.length > 0 && selectedInline.hasOtherContent;
+    const firstImage = imageOnlySelection
+      ? editor.state.doc.nodeAt(selectedInline.imagePositions[0])
+      : null;
+    const imageLink = firstImage?.type.name === 'image'
+      ? firstImage.marks.find(mark => mark.type.name === 'link') ?? null
+      : null;
+    const imageHref = imageLink ? String(imageLink.attrs.href ?? '') : '';
+    const existing: ActiveLinkInfo | null = imageOnlySelection
+      ? imageHref ? { from, to, href: imageHref, text: '' } : null
+      : this.findActiveLink();
+    const selectedText = imageOnlySelection || empty ? '' : editor.state.doc.textBetween(from, to, ' ', ' ');
     const docAtOpen = editor.state.doc;
     const dialogs = await this.dialogsOrNotify();
     if (!dialogs) {
@@ -3714,6 +3776,22 @@ export class LullquillApp {
       return;
     }
     if (result.action === 'remove') {
+      if (imageOnlySelection) {
+        if (existing) {
+          currentEditor
+            .chain()
+            .focus()
+            .command(({ tr }) => {
+              tr.setSelection(selection);
+              return true;
+            })
+            .unsetLink()
+            .run();
+        } else {
+          currentEditor.commands.focus();
+        }
+        return;
+      }
       if (existing) {
         currentEditor
           .chain()
@@ -3734,8 +3812,54 @@ export class LullquillApp {
       return;
     }
 
-    const range = existing ? { from: existing.from, to: existing.to } : { from, to };
+    // The dialog trims its text field and substitutes the URL when it is
+    // empty, so comparing `text` with the raw selected text misjudges
+    // untouched selections with leading/trailing whitespace or image leaves.
+    // Prefer the explicit flag; older injected dialog results fall back to the
+    // previous comparison.
     const originalText = existing ? existing.text : selectedText;
+    const textEdited = typeof result.values.textEdited === 'boolean'
+      ? result.values.textEdited
+      : text !== originalText;
+
+    if (imageOnlySelection) {
+      // Ignore the dialog's text field: restore the exact original selection
+      // (NodeSelection / TextSelection / AllSelection) and only touch the link
+      // marks of the images it covers, never their content.
+      currentEditor
+        .chain()
+        .focus()
+        .command(({ tr }) => {
+          tr.setSelection(selection);
+          return true;
+        })
+        .setLink({ href })
+        .run();
+      this.scheduleTableUpdate();
+      return;
+    }
+
+    const range = existing ? { from: existing.from, to: existing.to } : { from, to };
+    if (mixedImageSelection) {
+      if (textEdited) {
+        // Replacing a mixed text+image range would delete the images, so refuse
+        // the text edit and leave the document exactly as it was.
+        this.toast('选区包含图片，无法替换为链接文字', 'info');
+        currentEditor.commands.focus();
+        return;
+      }
+      // Untouched text next to images keeps the original markup and only
+      // receives the link mark.
+      currentEditor
+        .chain()
+        .focus()
+        .setTextSelection({ from: range.from, to: range.to })
+        .setLink({ href })
+        .run();
+      this.scheduleTableUpdate();
+      return;
+    }
+
     const keepMarkup = (existing !== null || !empty) && text === originalText;
 
     if (keepMarkup) {
@@ -4054,10 +4178,14 @@ export class LullquillApp {
           event.preventDefault();
           editor.chain().focus().toggleBlockquote().run();
           return;
-        case 'KeyK':
+        case 'KeyK': {
           event.preventDefault();
-          editor.chain().focus().toggleCodeBlock().run();
+          const blockedByImage = codeBlockConversionBlockedByImage(editor);
+          if (!editor.chain().focus().toggleCodeBlock().run() && blockedByImage) {
+            this.toast('包含图片的段落不能转换为代码块', 'info');
+          }
           return;
+        }
         case 'KeyX':
           event.preventDefault();
           editor.chain().focus().toggleTaskList().run();

@@ -1,5 +1,6 @@
 import type { MarkdownToken } from '@tiptap/core';
 import { escapeTableCellPipes, preprocessTablePipes, Table } from '@tiptap/extension-table';
+import { withHardBreakPlaceholderStripped } from './hard-break-placeholder';
 import { gfmBlockRules } from '../lib/markdown';
 
 // A single aligned column may have a colon and no pipe. A bare line
@@ -15,7 +16,9 @@ export const MarkdownTable = Table.extend({
     if (hasSurplusCells(token)) {
       return helpers.createNode('codeBlock', {}, [helpers.createTextNode(token.raw!.replace(/\n+$/, ''))]);
     }
-    return this.parent!(token, helpers);
+    // The stock table parser builds each cell paragraph directly from inline
+    // tokens. Use the same raw-token hard-break placeholder rule as paragraphs.
+    return this.parent!(token, withHardBreakPlaceholderStripped(helpers));
   },
 
   renderMarkdown(node, helpers, context) {

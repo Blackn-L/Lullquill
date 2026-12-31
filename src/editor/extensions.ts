@@ -1,7 +1,14 @@
 import {
+  commands as coreCommands,
   Extension,
+  getMarkAttributes,
+  getMarkType,
+  getNodeType,
   InputRule,
+  isMarkActive,
+  isTextSelection,
   mergeAttributes,
+  objectIncludes,
   type Editor,
   type Extensions,
   type JSONContent,
@@ -18,10 +25,17 @@ import { Link } from '@tiptap/extension-link';
 import { Paragraph } from '@tiptap/extension-paragraph';
 import { Placeholder } from '@tiptap/extension-placeholder';
 import { TableKit } from '@tiptap/extension-table';
-import { ORDERED_LIST_MARKER_PATTERN, TaskItem, TaskList } from '@tiptap/extension-list';
+import { ORDERED_LIST_MARKER_PATTERN, ListItem, TaskItem, TaskList } from '@tiptap/extension-list';
 import { Markdown } from '@tiptap/markdown';
-import { NodeSelection, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state';
-import type { Fragment, Node as PMNode, NodeType } from '@tiptap/pm/model';
+import {
+  NodeSelection,
+  Plugin,
+  TextSelection,
+  type EditorState,
+  type Selection,
+  type Transaction,
+} from '@tiptap/pm/state';
+import type { Fragment, Mark, MarkType, Node as PMNode, NodeType, ResolvedPos } from '@tiptap/pm/model';
 import { AddMarkStep, AddNodeMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
@@ -32,6 +46,11 @@ import {
   isSafeEditorHref,
 } from '../lib/url';
 import { CodeWrapping } from './code-block-actions';
+import {
+  EMPTY_PARAGRAPH_MARKDOWN,
+  stripHardBreakPlaceholder,
+  withHardBreakPlaceholderStripped,
+} from './hard-break-placeholder';
 import { MarkdownTable } from './markdown-table';
 import { createMathExtensions } from './math';
 import { LullquillOrderedListMarkdown, resolveNestedTaskTail } from './ordered-list-markdown';
@@ -113,7 +132,6 @@ const orderedPrefix = new RegExp('^( {0,3}(?:' + ORDERED_LIST_MARKER_PATTERN + '
 // Lullquill's image node is inline, so every paragraph stays a paragraph whose
 // inline content is valid for the schema. The remaining stock behaviour (the
 // &nbsp; empty-paragraph marker) is kept below.
-const EMPTY_PARAGRAPH_MARKDOWN = '&nbsp;';
 const NBSP_CHAR = '\u00A0';
 
 const MarkdownParagraph = Paragraph.extend({
@@ -124,7 +142,10 @@ const MarkdownParagraph = Paragraph.extend({
     if (token.text === undefined && token.raw?.includes('[') && helpers.tokenizeInline) {
       token = { ...token, tokens: helpers.tokenizeInline(token.raw) };
     }
-    const tokens = token.tokens || [];
+    // renderMarkdown writes a paragraph made only of hard breaks as
+    // `&nbsp;<br>...`. The raw token decides whether the first `&nbsp;` is
+    // our placeholder or user content (`&amp;nbsp;` / a real NBSP stay).
+    const tokens = stripHardBreakPlaceholder(token.tokens || []);
     const content = helpers.parseInline(tokens);
     // Special case from @tiptap/extension-paragraph: a paragraph containing
     // only &nbsp; (or a literal NBSP) is an empty paragraph placeholder.
@@ -139,11 +160,31 @@ const MarkdownParagraph = Paragraph.extend({
   },
 
   renderMarkdown(node, helpers, context) {
+    const content = node.content;
+    // A paragraph holding nothing but hard breaks has no text to anchor the
+    // breaks. Left to the stock serializer it becomes a line starting with
+    // `<br>`, which reopens as a preserved block-level HTML block. Prefix the
+    // breaks with the empty-paragraph placeholder instead; the raw-token
+    // parser above strips it again, so save/reopen stays stable.
+    if (content && content.length > 0 && content.every(child => child.type === 'hardBreak')) {
+      return EMPTY_PARAGRAPH_MARKDOWN + '<br>'.repeat(content.length);
+    }
     let text = this.parent!(node, helpers, context);
+    // Hard breaks at the very start have the same two-space form; a leading
+    // two-space line break is trimmed away on reopen, so write each leading
+    // break as inline HTML. Count them on the node: the parent renders every
+    // leading break as its own `"  \n"` prefix.
+    let leadingHardBreaks = 0;
+    while (content?.[leadingHardBreaks]?.type === 'hardBreak') leadingHardBreaks += 1;
+    let leadingHtml = '';
+    for (let index = 0; index < leadingHardBreaks && text.startsWith('  \n'); index += 1) {
+      leadingHtml += '<br>';
+      text = text.slice(3);
+    }
+    text = leadingHtml + text;
     // A hard break at the very end of a paragraph cannot use the two-space
     // form: the block serializer trims/joins it away and reopening loses the
     // break. Inline HTML survives at the end of a block (as in headings).
-    const content = node.content;
     const last = content?.[content.length - 1];
     if (last?.type === 'hardBreak' && text.endsWith('  \n')) {
       text = text.slice(0, -3) + '<br>';
@@ -183,6 +224,29 @@ const MarkdownCodeBlock = CodeBlockLowlight.extend({
     // Marked has already identified the fence and dedented the body. TipTap
     // tests the opening marker at offset zero, even inside a list or quote.
     return this.parent!({ ...token, raw: token.raw?.trimStart() }, helpers);
+  },
+
+  addInputRules() {
+    const rules: InputRule[] = this.parent?.() ?? [];
+    const targetType = this.type;
+    // The code-block input rules (` ``` ` / `~~~`) run setBlockType straight
+    // on the transaction, bypassing the setNode command guard in ResolvedImage.
+    // A paragraph that still holds an image must stay a paragraph: converting
+    // it would clear the image, even when the caret is beside rather than on it.
+    return rules.map(rule => new InputRule({
+      find: rule.find,
+      undoable: rule.undoable,
+      handler: props => {
+        const imageType = targetType.schema.nodes.image;
+        if (imageType) {
+          const block = props.state.doc.resolve(props.range.from).parent;
+          if (block.isTextblock && !targetType.contentMatch.matchType(imageType) && containsImage(block, imageType)) {
+            return null;
+          }
+        }
+        return rule.handler(props);
+      },
+    }));
   },
 
   renderMarkdown(node, helpers) {
@@ -246,6 +310,170 @@ function listItemAncestorType(doc: PMNode, pos: number): string | null {
   return null;
 }
 
+/** True when `node` is an image or contains one anywhere in its subtree. */
+function containsImage(node: PMNode, imageType: NodeType): boolean {
+  if (node.type === imageType) return true;
+  let found = false;
+  node.descendants(child => {
+    if (found) return false;
+    if (child.type === imageType) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+/**
+ * Whether converting the text blocks touched by `selection` to `targetType`
+ * would drop an inline image. Blocks such as codeBlock only accept text, and
+ * ProseMirror's setBlockType clears content the new type cannot hold, so the
+ * conversion must be refused before any step is created.
+ */
+function selectionBlocksTypeChange(
+  doc: PMNode,
+  selection: Selection,
+  targetType: NodeType,
+  imageType: NodeType,
+): boolean {
+  if (targetType.contentMatch.matchType(imageType)) return false;
+  let blocked = false;
+  for (const range of selection.ranges) {
+    doc.nodesBetween(range.$from.pos, range.$to.pos, node => {
+      if (blocked) return false;
+      // Inspect the whole text block, not just the selected part: setBlockType
+      // replaces the entire paragraph even when the caret sits beside an image.
+      if (node.isTextblock && containsImage(node, imageType)) {
+        blocked = true;
+        return false;
+      }
+      return !blocked;
+    });
+    if (blocked) return true;
+  }
+  return false;
+}
+
+/**
+ * True when the current selection touches a text block that contains an
+ * inline image and converting those blocks to codeBlock would clear it. The
+ * editor's setNode guard uses the same check; UI callers use this exported
+ * predicate to tell an image refusal apart from other command failures.
+ */
+export function codeBlockConversionBlockedByImage(editor: Editor): boolean {
+  const targetType = editor.schema.nodes.codeBlock;
+  const imageType = editor.schema.nodes.image;
+  if (!targetType || !imageType) return false;
+  return selectionBlocksTypeChange(editor.state.doc, editor.state.selection, targetType, imageType);
+}
+
+/** True when any inline image is covered by the selection ranges. */
+function selectionTouchesImages(doc: PMNode, selection: Selection, imageType: NodeType): boolean {
+  for (const range of selection.ranges) {
+    let found = false;
+    doc.nodesBetween(range.$from.pos, range.$to.pos, node => {
+      if (node.type === imageType) {
+        found = true;
+        return false;
+      }
+      return !found;
+    });
+    if (found) return true;
+  }
+  return false;
+}
+
+/**
+ * TipTap's `isMarkActive` counts every inline node that carries marks, so an
+ * image linked to a URL contributes to the selection range when checking a
+ * text mark such as bold. That makes bold look inactive on a mixed selection
+ * and a second toggle can never switch it off. For non-link marks only text
+ * nodes (and other non-image inline content) decide whether the mark is
+ * active; image marks are ignored entirely.
+ */
+export function isMarkActiveIgnoringImages(
+  state: EditorState,
+  typeOrName: MarkType | string,
+  attributes: Record<string, any> = {},
+  imageType: NodeType | null | undefined = state.schema.nodes.image,
+): boolean {
+  const type = getMarkType(typeOrName, state.schema);
+  const { empty, ranges } = state.selection;
+  if (empty || !imageType) return isMarkActive(state, type, attributes);
+  let selectionRange = 0;
+  const markRanges: Array<{ mark: Mark; from: number; to: number }> = [];
+  ranges.forEach(({ $from, $to }) => {
+    const from = $from.pos;
+    const to = $to.pos;
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      // Ignore selected text inside nodes whose schema disallows this mark type.
+      if (node.inlineContent && !node.type.allowsMarkType(type)) return false;
+      if (node.type === imageType) return;
+      if (!node.isText && !node.marks.length) return;
+      const relativeFrom = Math.max(from, pos);
+      const relativeTo = Math.min(to, pos + node.nodeSize);
+      const range = relativeTo - relativeFrom;
+      selectionRange += range;
+      markRanges.push(...node.marks.map(mark => ({ mark, from: relativeFrom, to: relativeTo })));
+    });
+  });
+  if (selectionRange === 0) return false;
+  const matchedRange = markRanges
+    .filter(markRange => type.name === markRange.mark.type.name)
+    .filter(markRange => objectIncludes(markRange.mark.attrs, attributes, { strict: false }))
+    .reduce((sum, markRange) => sum + markRange.to - markRange.from, 0);
+  // `code` excludes every other mark; content carrying such a mark cannot
+  // also be active for `type`.
+  const excludedRange = markRanges
+    .filter(markRange => markRange.mark.type !== type && markRange.mark.type.excludes(type))
+    .reduce((sum, markRange) => sum + markRange.to - markRange.from, 0);
+  const range = matchedRange > 0 ? matchedRange + excludedRange : matchedRange;
+  return range >= selectionRange;
+}
+
+/**
+ * The applicability check from TipTap's `setMark`, with image nodes skipped:
+ * images never take part in non-link marks and must not keep the command
+ * "applicable" when nothing else in the selection can hold the mark.
+ */
+function canSetMarkWithoutImages(
+  state: EditorState,
+  tr: Transaction,
+  newMarkType: MarkType,
+  imageType: NodeType,
+): boolean {
+  const { selection } = tr;
+  let cursor: ResolvedPos | null = null;
+  if (isTextSelection(selection)) cursor = selection.$cursor;
+  if (cursor) {
+    const currentMarks = state.storedMarks ?? cursor.marks();
+    const parentAllowsMarkType = cursor.parent.type.allowsMarkType(newMarkType);
+    return (
+      parentAllowsMarkType &&
+      (!!newMarkType.isInSet(currentMarks) ||
+        !currentMarks.some(mark => mark.type.excludes(newMarkType)))
+    );
+  }
+  const { ranges } = selection;
+  return ranges.some(({ $from, $to }) => {
+    let someNodeSupportsMark = $from.depth === 0
+      ? state.doc.inlineContent && state.doc.type.allowsMarkType(newMarkType)
+      : false;
+    state.doc.nodesBetween($from.pos, $to.pos, (node, _pos, parent) => {
+      if (someNodeSupportsMark) return false;
+      if (node.isInline && node.type !== imageType) {
+        const parentAllowsMarkType = !parent || parent.type.allowsMarkType(newMarkType);
+        const currentMarksAllowMarkType = !!newMarkType.isInSet(node.marks) ||
+          !node.marks.some(otherMark => otherMark.type.excludes(newMarkType));
+        someNodeSupportsMark = parentAllowsMarkType && currentMarksAllowMarkType;
+      }
+      return !someNodeSupportsMark;
+    });
+    return someNodeSupportsMark;
+  });
+}
+
 const ResolvedImage = Image.extend({
   // Images only accept the semantic link mark: Markdown serializes it as
   // [![alt](src)](href). Text marks (bold/italic/strike/code) have no spelling
@@ -256,13 +484,43 @@ const ResolvedImage = Image.extend({
     // HTML parser's text marks on images (for example <strong><img></strong>)
     // cannot be cleaned by a transaction plugin. Normalise the initial doc
     // synchronously as soon as it is created.
-    const editor = this.editor as unknown as { createDoc: () => PMNode };
+    type ImageAwareEditor = {
+      createDoc: () => PMNode;
+      state: EditorState;
+      isActive: (
+        nameOrAttributes: string | Record<string, any>,
+        attributesOrUndefined?: Record<string, any>,
+      ) => boolean;
+    };
+    const editor = this.editor as unknown as ImageAwareEditor;
     const imageType = this.type;
     const createDoc = editor.createDoc;
     editor.createDoc = function createCleanDoc(this: { createDoc: () => PMNode }) {
       const doc = createDoc.call(this);
       const tr = new Transform(doc);
       return stripDisallowedImageMarks(tr, doc, imageType) > 0 ? tr.doc : doc;
+    };
+    // `editor.isActive('bold')` delegates to TipTap's stock isMarkActive,
+    // which counts a linked image as unmarked content and therefore reports
+    // false for a mixed selection that toggleMark treats as bold. Route mark
+    // queries through the same image-ignoring helper as the toggle command.
+    // Node queries, link queries and attribute-only queries keep stock logic.
+    const originalIsActive = editor.isActive;
+    editor.isActive = function isImageAwareActive(
+      this: typeof editor,
+      nameOrAttributes: string | Record<string, any>,
+      attributesOrUndefined?: Record<string, any>,
+    ): boolean {
+      const name = typeof nameOrAttributes === 'string' ? nameOrAttributes : null;
+      const attributes = typeof nameOrAttributes === 'string' ? attributesOrUndefined ?? {} : nameOrAttributes;
+      const state = this.state;
+      if (name && name !== IMAGE_ALLOWED_MARK) {
+        const markType = state.schema.marks[name];
+        if (markType && selectionTouchesImages(state.doc, state.selection, imageType)) {
+          return isMarkActiveIgnoringImages(state, markType, attributes, imageType);
+        }
+      }
+      return originalIsActive.call(this, nameOrAttributes, attributesOrUndefined);
     };
   },
   addProseMirrorPlugins() {
@@ -293,6 +551,86 @@ const ResolvedImage = Image.extend({
     return {
       // Keep the parent Image extension's setImage command.
       ...this.parent?.(),
+      // Text blocks such as codeBlock cannot hold inline images. Converting a
+      // block that still contains one would make ProseMirror's setBlockType
+      // clear the image, so refuse the conversion before any step is created.
+      // This guards toggleCodeBlock/setCodeBlock/setNode and every shortcut or
+      // menu entry that goes through them.
+      setNode: (typeOrName, attributes = {}) => props => {
+        const targetType = getNodeType(typeOrName, props.state.schema);
+        if (
+          targetType.isTextblock &&
+          selectionBlocksTypeChange(props.tr.doc, props.tr.selection, targetType, this.type)
+        ) {
+          return false;
+        }
+        return coreCommands.setNode(typeOrName, attributes)(props);
+      },
+      // The stock setMark hands the mark to every inline node, images
+      // included. A mark such as `code` excludes `link`, so applying it to an
+      // image would first drop the image's link before the cleanup plugins
+      // strip the mark again. Apply non-link marks to the other inline nodes
+      // only; link marks still go through the stock command unchanged.
+      setMark: (typeOrName, attributes = {}) => props => {
+        const { tr, state, dispatch } = props;
+        const type = getMarkType(typeOrName, state.schema);
+        const imageType = this.type;
+        if (type.name === IMAGE_ALLOWED_MARK || !selectionTouchesImages(tr.doc, tr.selection, imageType)) {
+          return coreCommands.setMark(typeOrName, attributes)(props);
+        }
+        const { selection } = tr;
+        const { empty, ranges } = selection;
+        if (dispatch) {
+          if (empty) {
+            const oldAttributes = getMarkAttributes(state, type);
+            tr.addStoredMark(type.create({ ...oldAttributes, ...attributes }));
+          } else {
+            const doc = tr.doc;
+            ranges.forEach(range => {
+              const from = range.$from.pos;
+              const to = range.$to.pos;
+              doc.nodesBetween(from, to, (node, pos) => {
+                if (!node.isInline || node.type === imageType) return;
+                const trimmedFrom = Math.max(pos, from);
+                const trimmedTo = Math.min(pos + node.nodeSize, to);
+                const someHasMark = node.marks.find(mark => mark.type === type);
+                if (someHasMark) {
+                  node.marks.forEach(mark => {
+                    if (type === mark.type) {
+                      tr.addMark(trimmedFrom, trimmedTo, type.create({ ...mark.attrs, ...attributes }));
+                    }
+                  });
+                } else {
+                  tr.addMark(trimmedFrom, trimmedTo, type.create(attributes));
+                }
+              });
+            });
+          }
+        }
+        return canSetMarkWithoutImages(state, tr, type, imageType);
+      },
+      // TipTap's toggleMark asks isMarkActive whether the mark is active over
+      // the whole selection. A linked image counts as marked content there,
+      // so bold on "text + linked image" never reads as active and a second
+      // toggle adds bold again instead of removing it. When images are in the
+      // selection, only non-image content decides for text marks; the link
+      // mark still counts images as usual.
+      toggleMark: (typeOrName, attributes = {}, options = {}) => props => {
+        const { tr, state, commands } = props;
+        const imageType = this.type;
+        if (!selectionTouchesImages(tr.doc, tr.selection, imageType)) {
+          return coreCommands.toggleMark(typeOrName, attributes, options)(props);
+        }
+        const type = getMarkType(typeOrName, state.schema);
+        const { extendEmptyMarkRange = false } = options;
+        const isActive = type.name === IMAGE_ALLOWED_MARK
+          ? isMarkActive(state, type, attributes)
+          : isMarkActiveIgnoringImages(state, type, attributes, imageType);
+        if (isActive) {
+          return commands.unsetMark(type, { extendEmptyMarkRange });
+        }
+        return commands.setMark(type, attributes);
+      },
       // `editor.commands.enter()` normally replays keydown through TipTap's
       // keyboardShortcut capture, which keeps steps but drops a selection set
       // by a shortcut handler. Handle the selected-image case on the command's
@@ -355,6 +693,16 @@ const ResolvedImage = Image.extend({
   },
 });
 
+// Compact list items build their opening paragraph straight from inline
+// tokens instead of routing it through MarkdownParagraph. Wrap the stock
+// parser's helpers so the hard-break placeholder follows the same raw-token
+// rule there; loose items already go through MarkdownParagraph.
+const MarkdownListItem = ListItem.extend({
+  parseMarkdown(token, helpers) {
+    return this.parent!(token, withHardBreakPlaceholderStripped(helpers));
+  },
+});
+
 // Marked offers the entire remaining document at every block. Reuse TipTap's
 // anchored marker check before parseIndentedBlocks splits it into lines.
 const taskListTokenizer = TaskList.config.markdownTokenizer!;
@@ -379,7 +727,9 @@ const TaskItemWithoutBuiltInRule = TaskItem.extend({
     if (token.text?.includes('[') && helpers.tokenizeInline) {
       token = { ...token, tokens: helpers.tokenizeInline(token.text) };
     }
-    return this.parent!(resolveNestedTaskTail(token), helpers);
+    // Task items build their paragraph from inline tokens directly as well;
+    // strip the hard-break placeholder with the same raw-token rule.
+    return this.parent!(resolveNestedTaskTail(token), withHardBreakPlaceholderStripped(helpers));
   },
 
   addInputRules() {
@@ -574,11 +924,13 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       paragraph: false,
       codeBlock: false,
       hardBreak: false,
+      listItem: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: false,
     }),
     MarkdownParagraph,
+    MarkdownListItem,
     MarkdownHardBreak,
     MarkdownLink.configure({
       openOnClick: false,

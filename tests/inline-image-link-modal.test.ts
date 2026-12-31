@@ -1,0 +1,962 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Editor } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { AllSelection, NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { loadDialogs } from '../src/ui/lazy-dialogs';
+
+type AppRecord = Record<string, any>;
+let LullquillApp: typeof import('../src/app').LullquillApp;
+let app: AppRecord | null = null;
+let appRoot: HTMLElement | null = null;
+let toast: ReturnType<typeof vi.fn>;
+
+beforeAll(async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    invoke: vi.fn(),
+    convertFileSrc: (file: string) => `asset://localhost${file}`,
+  });
+  // Load the lazy dialog chunk once so React/happy-dom setup time stays out of the first button wait.
+  await loadDialogs();
+  ({ LullquillApp } = await import('../src/app'));
+});
+
+afterEach(() => {
+  if (app) {
+    try {
+      if (app.modalHost?.isOpen) app.modalHost.cancel(false);
+    } catch {
+      // The dialog host may already be torn down.
+    }
+    for (const dispose of app.disposers ?? []) {
+      try {
+        dispose();
+      } catch {
+        // Continue releasing the remaining listeners.
+      }
+    }
+    try {
+      app.session?.editor?.destroy?.();
+    } catch {
+      // The editor may already be destroyed.
+    }
+    app = null;
+  }
+  appRoot?.remove();
+  appRoot = null;
+  vi.restoreAllMocks();
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
+
+function mountApp(): AppRecord {
+  localStorage.clear();
+  appRoot = document.createElement('div');
+  appRoot.dataset.testAppRoot = '';
+  document.body.append(appRoot);
+  app = new LullquillApp(appRoot) as unknown as AppRecord;
+  // The shell normally receives writing stats from the analysis pass; this
+  // test drives the editor commands directly, so keep the status renderer inert.
+  app.renderWordStats = () => {};
+  toast = vi.fn();
+  vi.spyOn(app, 'toast').mockImplementation(toast);
+  return app;
+}
+
+function shape(node: ProseMirrorNode): unknown {
+  if (node.isText) return node.text;
+  if (node.type.name === 'image') return `image:${String(node.attrs.src)}`;
+  const children: unknown[] = [];
+  node.forEach(child => { children.push(shape(child)); });
+  return children.length ? { [node.type.name]: children } : node.type.name;
+}
+
+function imageInfo(editor: Editor): Array<{ src: string; marks: string[]; href: string | null }> {
+  const images: Array<{ src: string; marks: string[]; href: string | null }> = [];
+  editor.state.doc.descendants(node => {
+    if (node.type.name !== 'image') return;
+    const link = node.marks.find(mark => mark.type.name === 'link');
+    images.push({
+      src: String(node.attrs.src),
+      marks: node.marks.map(mark => mark.type.name),
+      href: link ? String(link.attrs.href) : null,
+    });
+  });
+  return images;
+}
+
+function setContent(editor: Editor, markdown: string): void {
+  editor.commands.setContent(markdown, { contentType: 'markdown' });
+}
+
+function setGeneratedDoc(editor: Editor, doc: Record<string, unknown>): void {
+  editor.commands.setContent(doc as never);
+}
+
+function selectImage(editor: Editor): number {
+  let found = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (found < 0 && node.type.name === 'image') found = pos;
+  });
+  expect(found).toBeGreaterThan(0);
+  const select = () => editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, found)));
+  select();
+  // The first selection transaction after mounting can be reconciled from the
+  // DOM selection; repeating it leaves the inline image as a NodeSelection.
+  if (!(editor.state.selection instanceof NodeSelection)) select();
+  expect(editor.state.selection).toBeInstanceOf(NodeSelection);
+  expect(editor.state.selection.from).toBe(found);
+  return found;
+}
+
+function selectAll(editor: Editor): void {
+  const select = () => editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
+  select();
+  if (!(editor.state.selection instanceof AllSelection)) select();
+  expect(editor.state.selection).toBeInstanceOf(AllSelection);
+}
+
+function selectTextRange(editor: Editor, from: number, to: number): void {
+  const select = () => editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)));
+  select();
+  // As with selectImage, the first selection transaction after mounting can be
+  // reconciled from the DOM selection; repeating it keeps the plain TextSelection.
+  if (!(editor.state.selection instanceof TextSelection)) select();
+  expect(editor.state.selection).toBeInstanceOf(TextSelection);
+  expect(editor.state.selection.from).toBe(from);
+  expect(editor.state.selection.to).toBe(to);
+}
+
+function dialogInput(id: string): HTMLInputElement {
+  const field = document.querySelector<HTMLInputElement>(`[role="dialog"] #${id}`);
+  if (!field) throw new Error(`Missing link dialog input ${id}`);
+  return field;
+}
+
+function enterValue(field: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+    .find(item => item.textContent === label);
+  if (!button) throw new Error(`Missing dialog button ${label}`);
+  return button;
+}
+
+function startOpenLinkModal(): Promise<void> {
+  return app!.openLinkModal() as Promise<void>;
+}
+
+async function waitForLinkDialog(): Promise<void> {
+  await vi.waitFor(() => expect(dialogInput('link-href')).toBeInstanceOf(HTMLInputElement), { timeout: 4000 });
+}
+
+async function setField(id: string, value: string): Promise<void> {
+  enterValue(dialogInput(id), value);
+  await vi.waitFor(() => expect(dialogInput(id).value).toBe(value));
+}
+
+describe('图片选区的链接弹窗', () => {
+  it('带链接图片只改地址：保留图片节点，更新链接标记，忽略文字字段', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    selectImage(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-href').value).toBe('https://example.org');
+    // The image leaf has no display text; it must not surface a placeholder space.
+    expect(dialogInput('link-text').value).toBe('');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('编辑链接');
+    await setField('link-text', '不应替换图片的文字');
+    await setField('link-href', 'https://example.com/new?x=1');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/new?x=1' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/new?x=1)\n');
+    expect(mounted.session.getCurrentMarkdown()).not.toContain('不应替换图片的文字');
+    expect(editor.view.dom.querySelector('a')?.getAttribute('href')).toBe('https://example.com/new?x=1');
+    expect(editor.view.dom.querySelector('a img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('无链接图片只添加链接标记，弹窗文字字段不会替换图片', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '![图](assets/a.png)\n');
+    selectImage(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-href').value).toBe('');
+    expect(dialogInput('link-text').value).toBe('');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('超链接');
+    await setField('link-text', '替换文字');
+    await setField('link-href', 'https://example.com/pic');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/pic' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/pic)\n');
+    expect(editor.view.dom.querySelector('a img[src]')).not.toBeNull();
+    expect(editor.view.dom.querySelector('a')?.textContent).toBe('');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('移除链接只去掉图片上的 link 标记，图片节点保留', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    selectImage(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('移除链接');
+    dialogButton('移除链接').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n');
+    expect(editor.view.dom.querySelector('a')).toBeNull();
+    expect(editor.view.dom.querySelector('img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('不安全的地址仍被拒绝，图片与原有链接保持不变', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    selectImage(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', 'mailto:');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith('无法添加此链接：仅支持 http、https、mailto 或相对地址', 'error');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.org' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.org)\n');
+  });
+
+  it('打开链接沿用图片自己的地址，不修改文档', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    selectImage(editor);
+    const openLink = vi.spyOn(mounted, 'openLink').mockResolvedValue(undefined);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    dialogButton('打开链接').click();
+    await pending;
+
+    expect(openLink).toHaveBeenCalledWith('https://example.org');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.org' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.org)\n');
+  });
+
+  it('非图片选区的文字链接仍按原逻辑只改地址', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[链接](https://example.org)\n');
+    // Select the two visible characters ("链接").
+    editor.commands.setTextSelection({ from: 1, to: 3 });
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-text').value).toBe('链接');
+    expect(dialogInput('link-href').value).toBe('https://example.org');
+    await setField('link-href', 'https://example.com/text');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(mounted.session.getCurrentMarkdown()).toBe('[链接](https://example.com/text)\n');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['链接'] }] });
+  });
+
+  it('Ctrl+A（AllSelection）只覆盖单张图片时只添加图片链接，不替换为网址文字', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '![图](assets/a.png)\n');
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-href').value).toBe('');
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-text', '不应出现的网址文字');
+    await setField('link-href', 'https://example.com/pic');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/pic' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/pic)\n');
+    expect(mounted.session.getCurrentMarkdown()).not.toContain('不应出现的网址文字');
+    expect(mounted.session.getCurrentMarkdown()).not.toContain('[https://example.com/pic]');
+    expect(editor.view.dom.querySelector('a img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('TextSelection {from:1,to:2} 只覆盖图片时只添加图片链接，不替换图片', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '![图](assets/a.png)\n');
+    selectTextRange(editor, 1, 2);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-href').value).toBe('');
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-text', '替换文字');
+    await setField('link-href', 'https://example.com/text-selection');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{
+      src: 'assets/a.png', marks: ['link'], href: 'https://example.com/text-selection',
+    }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/text-selection)\n');
+    expect(mounted.session.getCurrentMarkdown()).not.toContain('替换文字');
+    expect(editor.view.dom.querySelector('a img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    ['AllSelection（Ctrl+A）', selectAll],
+    ['TextSelection {from:1,to:2}', (editor: Editor) => selectTextRange(editor, 1, 2)],
+  ])('%s 覆盖带链接图片时只改地址，图片与新链接都保留', async (_name, applySelection) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    applySelection(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-href').value).toBe('https://example.org');
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-href', 'https://example.com/updated');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/updated' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/updated)\n');
+    expect(editor.view.dom.querySelector('a')?.getAttribute('href')).toBe('https://example.com/updated');
+    expect(editor.view.dom.querySelector('a img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('AllSelection 覆盖带链接图片时移除链接只去掉标记，图片保留', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    dialogButton('移除链接').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n');
+    expect(editor.view.dom.querySelector('img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  const mixedSelections: Array<[string, (editor: Editor) => void]> = [
+    ['TextSelection', editor => selectTextRange(editor, 1, editor.state.doc.content.size - 1)],
+    ['AllSelection（Ctrl+A）', selectAll],
+  ];
+
+  it.each(mixedSelections)('%s 混选文字与图片且文字未改：走 setLink 保留文字和图片', async (_name, applySelection) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    setContent(editor, markdown);
+    applySelection(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    const initialText = dialogInput('link-text').value;
+    expect(initialText).toContain('前');
+    expect(initialText).toContain('后');
+    await setField('link-href', 'https://example.com/mixed');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/mixed' }]);
+    const paragraph = editor.state.doc.firstChild!;
+    const inline: Array<{ kind: string; marks: string[] }> = [];
+    paragraph.forEach(child => {
+      inline.push({ kind: child.isText ? child.text ?? '' : child.type.name, marks: child.marks.map(mark => mark.type.name) });
+    });
+    expect(inline).toEqual([
+      { kind: '前 ', marks: ['link'] },
+      { kind: 'image', marks: ['link'] },
+      { kind: ' 后', marks: ['link'] },
+    ]);
+    const saved = mounted.session.getCurrentMarkdown();
+    expect(saved).toContain('![图](assets/a.png)');
+    expect(saved).not.toContain('[https://example.com/mixed]');
+    expect(saved).toMatch(/\]\(https:\/\/example\.com\/mixed\)\s*$/);
+    expect(editor.view.dom.querySelector('img[src]')).not.toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each(mixedSelections)('%s 混选文字与图片且文字被改：拒绝替换并提示 info，文档不变', async (_name, applySelection) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    setContent(editor, markdown);
+    applySelection(editor);
+    const before = editor.state.doc.toJSON();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    await setField('link-text', '新的链接文字');
+    await setField('link-href', 'https://example.com/changed');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('无法添加此链接'), 'error');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(markdown);
+    expect(mounted.session.getCurrentMarkdown()).not.toContain('新的链接文字');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('连续两次打开链接弹窗修改同一张带链接图片：两次都只更新地址', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![图](assets/a.png)](https://example.org)\n');
+    selectImage(editor);
+
+    const first = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('https://example.org');
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-href', 'https://example.com/first');
+    dialogButton('确定').click();
+    await first;
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/first' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/first)\n');
+
+    const second = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('https://example.com/first');
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-href', 'https://example.com/second');
+    dialogButton('确定').click();
+    await second;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/second' }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('[![图](assets/a.png)](https://example.com/second)\n');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+});
+
+describe('多图选区的链接弹窗', () => {
+  const twoLinkedImages = '[![甲](a.png)](https://first.example) [![乙](b.png)](https://second.example)\n';
+
+  it('空格分隔的两张带链接图片 Ctrl+A：预填第一张的链接，可改址且两张图片与空格都保留', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, twoLinkedImages);
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-href').value).toBe('https://first.example');
+    expect(dialogInput('link-text').value).toBe('');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('编辑链接');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('移除链接');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:a.png', ' ', 'image:b.png'] }],
+    });
+    expect(imageInfo(editor)).toEqual([
+      { src: 'a.png', marks: ['link'], href: 'https://new.example' },
+      { src: 'b.png', marks: ['link'], href: 'https://new.example' },
+    ]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(
+      '[![甲](a.png)](https://new.example) [![乙](b.png)](https://new.example)\n',
+    );
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('空格分隔的两张带链接图片 Ctrl+A：移除链接后两张图片都保留且不再带链接', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, twoLinkedImages);
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('移除链接');
+    dialogButton('移除链接').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:a.png', ' ', 'image:b.png'] }],
+    });
+    expect(imageInfo(editor)).toEqual([
+      { src: 'a.png', marks: [], href: null },
+      { src: 'b.png', marks: [], href: null },
+    ]);
+    expect(mounted.session.getCurrentMarkdown()).toBe('![甲](a.png) ![乙](b.png)\n');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    ['软换行空白文本', { type: 'text', text: '\n' }],
+    ['硬换行', { type: 'hardBreak' }],
+  ])('%s分隔的两张带链接图片按纯图片选区处理，改址不丢分隔也不丢图片', async (_name, separator) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setGeneratedDoc(editor, {
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          { type: 'image', attrs: { src: 'a.png', alt: '甲' }, marks: [{ type: 'link', attrs: { href: 'https://first.example' } }] },
+          separator,
+          { type: 'image', attrs: { src: 'b.png', alt: '乙' }, marks: [{ type: 'link', attrs: { href: 'https://second.example' } }] },
+        ],
+      }],
+    });
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('https://first.example');
+    await setField('link-href', 'https://changed.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:a.png', separator.type === 'hardBreak' ? 'hardBreak' : '\n', 'image:b.png'] }],
+    });
+    expect(imageInfo(editor)).toEqual([
+      { src: 'a.png', marks: ['link'], href: 'https://changed.example' },
+      { src: 'b.png', marks: ['link'], href: 'https://changed.example' },
+    ]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('跨段的两张带链接图片 Ctrl+A：按纯图片选区处理并更新两张图片的链接', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![甲](a.png)](https://first.example)\n\n[![乙](b.png)](https://second.example)\n');
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('https://first.example');
+    await setField('link-href', 'https://changed.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['image:a.png'] }, { paragraph: ['image:b.png'] }],
+    });
+    expect(imageInfo(editor)).toEqual([
+      { src: 'a.png', marks: ['link'], href: 'https://changed.example' },
+      { src: 'b.png', marks: ['link'], href: 'https://changed.example' },
+    ]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(
+      '[![甲](a.png)](https://changed.example)\n\n[![乙](b.png)](https://changed.example)\n',
+    );
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('部分有链接部分没有：第一张有链接时预填第一张，改址后两张都带新链接', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![甲](a.png)](https://first.example) ![乙](b.png)\n');
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('https://first.example');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('移除链接');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:a.png', ' ', 'image:b.png'] }] });
+    expect(imageInfo(editor)).toEqual([
+      { src: 'a.png', marks: ['link'], href: 'https://new.example' },
+      { src: 'b.png', marks: ['link'], href: 'https://new.example' },
+    ]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(
+      '[![甲](a.png)](https://new.example) [![乙](b.png)](https://new.example)\n',
+    );
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('部分有链接部分没有：第一张无链接时不预填第二张的链接，确定后两张都带新链接', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '![甲](a.png) [![乙](b.png)](https://second.example)\n');
+    selectAll(editor);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('');
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('移除链接');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:a.png', ' ', 'image:b.png'] }] });
+    expect(imageInfo(editor)).toEqual([
+      { src: 'a.png', marks: ['link'], href: 'https://new.example' },
+      { src: 'b.png', marks: ['link'], href: 'https://new.example' },
+    ]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(
+      '[![甲](a.png)](https://new.example) [![乙](b.png)](https://new.example)\n',
+    );
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+});
+
+describe('混选链接弹窗的 textEdited 判定', () => {
+  const rejectMessage = '选区包含图片，无法替换为链接文字';
+
+  function inlineChildren(editor: Editor): Array<{ kind: string; marks: string[]; hrefs: Array<string | null> }> {
+    const result: Array<{ kind: string; marks: string[]; hrefs: Array<string | null> }> = [];
+    editor.state.doc.firstChild?.forEach(child => {
+      result.push({
+        kind: child.isText ? child.text ?? '' : child.type.name,
+        marks: child.marks.map(mark => mark.type.name),
+        hrefs: child.marks.map(mark => mark.type.name === 'link' ? String(mark.attrs.href) : null),
+      });
+    });
+    return result;
+  }
+
+  it('图片在段首：只填地址不改文字，混选走 setLink 不拒绝且内容全部保留', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '![图](assets/a.png) 后\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value).toContain('后');
+    await setField('link-href', 'https://example.com/first-image');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png', ' 后'] }] });
+    expect(inlineChildren(editor)).toEqual([
+      { kind: 'image', marks: ['link'], hrefs: ['https://example.com/first-image'] },
+      { kind: ' 后', marks: ['link'], hrefs: ['https://example.com/first-image'] },
+    ]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('图片在段尾：只填地址不改文字，混选走 setLink 不拒绝且内容全部保留', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '前 ![图](assets/a.png)\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value).toContain('前');
+    await setField('link-href', 'https://example.com/last-image');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前 ', 'image:assets/a.png'] }] });
+    expect(inlineChildren(editor)).toEqual([
+      { kind: '前 ', marks: ['link'], hrefs: ['https://example.com/last-image'] },
+      { kind: 'image', marks: ['link'], hrefs: ['https://example.com/last-image'] },
+    ]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('选区首尾带空白：弹窗 trim 了显示文字但原始输入未改，不判为已编辑', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setGeneratedDoc(editor, {
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: '  前 ' },
+          { type: 'image', attrs: { src: 'assets/a.png', alt: '图' } },
+          { type: 'text', text: ' 后  ' },
+        ],
+      }],
+    });
+    const size = editor.state.doc.content.size;
+    selectTextRange(editor, 1, size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value.startsWith(' ')).toBe(true);
+    expect(dialogInput('link-text').value.endsWith(' ')).toBe(true);
+    await setField('link-href', 'https://example.com/whitespace');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(shape(editor.state.doc)).toEqual({
+      doc: [{ paragraph: ['  前 ', 'image:assets/a.png', ' 后  '] }],
+    });
+    expect(inlineChildren(editor)).toEqual([
+      { kind: '  前 ', marks: ['link'], hrefs: ['https://example.com/whitespace'] },
+      { kind: 'image', marks: ['link'], hrefs: ['https://example.com/whitespace'] },
+      { kind: ' 后  ', marks: ['link'], hrefs: ['https://example.com/whitespace'] },
+    ]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('已有链接的混选：只改地址不编辑文字时更新整段链接并保留图片和文字', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[![甲](a.png) 乙](https://old.example)\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe('https://old.example');
+    expect(dialogInput('link-text').value).toContain('乙');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:a.png', ' 乙'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'a.png', marks: ['link'], href: 'https://new.example' }]);
+    expect(inlineChildren(editor)).toEqual([
+      { kind: 'image', marks: ['link'], hrefs: ['https://new.example'] },
+      { kind: ' 乙', marks: ['link'], hrefs: ['https://new.example'] },
+    ]);
+    // Image and text marks serialize as adjacent links with the same href.
+    expect(mounted.session.getCurrentMarkdown()).toBe(
+      '[![甲](a.png)](https://new.example) [乙](https://new.example)\n',
+    );
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('图片在段首且真正改了文字：拒绝替换并提示 info，文档不变', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const markdown = '![图](assets/a.png) 后\n';
+    setContent(editor, markdown);
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const before = editor.state.doc.toJSON();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-text', '新文字');
+    await setField('link-href', 'https://example.com/rejected');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png', ' 后'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(markdown);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  async function openWithInjectedDialog(
+    mounted: AppRecord,
+    respond: (options: Record<string, any>) => unknown,
+  ): Promise<ReturnType<typeof vi.fn>> {
+    const openLinkDialog = vi.fn((_host: unknown, options: Record<string, any>) => Promise.resolve(respond(options)));
+    vi.spyOn(mounted, 'dialogsOrNotify').mockResolvedValue({ openLinkDialog });
+    await startOpenLinkModal();
+    expect(openLinkDialog).toHaveBeenCalledTimes(1);
+    return openLinkDialog;
+  }
+
+  it('注入结果 textEdited=false：即使返回的 text 与原文不同也按未编辑处理，保留图文', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '前 ![图](assets/a.png) 后\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    await openWithInjectedDialog(mounted, () => ({
+      action: 'submit',
+      values: { text: '完全不同的显示文字', href: 'https://example.com/flag-false', textEdited: false },
+    }));
+
+    expect(toast).not.toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/flag-false' }]);
+  });
+
+  it('注入结果 textEdited=true：即使返回的 text 恰好等于原文也拒绝替换', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '前 ![图](assets/a.png) 后\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const before = editor.state.doc.toJSON();
+    await openWithInjectedDialog(mounted, options => ({
+      action: 'submit',
+      values: { text: options.initialText, href: 'https://example.com/flag-true', textEdited: true },
+    }));
+
+    expect(toast).toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+  });
+
+  it('缺少 textEdited 的旧结果兼容回退：文字与原文不同时仍拒绝', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '前 ![图](assets/a.png) 后\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const before = editor.state.doc.toJSON();
+    await openWithInjectedDialog(mounted, () => ({
+      action: 'submit',
+      values: { text: '新的链接文字', href: 'https://example.com/legacy-changed' },
+    }));
+
+    expect(toast).toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+  });
+
+  it('缺少 textEdited 的旧结果兼容回退：文字与原文相同时仍按未编辑走 setLink', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '前 ![图](assets/a.png) 后\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    await openWithInjectedDialog(mounted, options => ({
+      action: 'submit',
+      values: { text: options.initialText, href: 'https://example.com/legacy-same' },
+    }));
+
+    expect(toast).not.toHaveBeenCalledWith(rejectMessage, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: 'https://example.com/legacy-same' }]);
+  });
+});
+
+describe('图片段落转换为代码块的应用层提示', () => {
+  const message = '包含图片的段落不能转换为代码块';
+
+  it('段落菜单的代码块动作被守卫拒绝时给出 info 提示且不丢图片', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const markdown = '前 ![图](assets/a.png) 后\n';
+    setContent(editor, markdown);
+    selectImage(editor);
+    toast.mockClear();
+
+    await mounted.handleRichAction('paragraph.codeBlock');
+
+    expect(toast).toHaveBeenCalledWith(message, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['前 ', 'image:assets/a.png', ' 后'] }] });
+    expect(mounted.session.getCurrentMarkdown()).toBe(markdown);
+    expect(editor.view.dom.querySelector('pre')).toBeNull();
+  });
+
+  it('Ctrl+Shift+K 切换代码块被拒绝时给出 info 提示且保留图片', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const markdown = '![图](assets/a.png)\n';
+    setContent(editor, markdown);
+    selectImage(editor);
+    toast.mockClear();
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    });
+    window.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(toast).toHaveBeenCalledWith(message, 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(mounted.session.getCurrentMarkdown()).toBe(markdown);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('不含图片的普通段落通过菜单切换代码块不弹提示', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '正文\n');
+    editor.commands.setTextSelection(1);
+    toast.mockClear();
+
+    await mounted.handleRichAction('paragraph.codeBlock');
+
+    expect(toast).not.toHaveBeenCalledWith(message, 'info');
+    expect(editor.state.doc.firstChild?.type.name).toBe('codeBlock');
+    expect(editor.state.doc.firstChild?.textContent).toBe('正文');
+  });
+
+  function selectNonConvertibleBlock(editor: Editor, typeName: string): void {
+    let found = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (found < 0 && node.type.name === typeName) found = pos;
+    });
+    expect(found).toBeGreaterThanOrEqual(0);
+    const select = () => editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, found)));
+    select();
+    if (!(editor.state.selection instanceof NodeSelection)) select();
+    expect(editor.state.selection).toBeInstanceOf(NodeSelection);
+    expect((editor.state.selection as NodeSelection).node.type.name).toBe(typeName);
+  }
+
+  const nonConvertibleBlocks: Array<[string, string]> = [
+    ['mathBlock', '$$\nx + 1\n$$\n'],
+    ['horizontalRule', '---\n'],
+  ];
+
+  it.each(nonConvertibleBlocks)('选中无图片的 %s 执行段落菜单代码块动作：不误报图片提示且文档不变', async (typeName, markdown) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, markdown);
+    selectNonConvertibleBlock(editor, typeName);
+    const before = editor.state.doc.toJSON();
+    toast.mockClear();
+
+    await mounted.handleRichAction('paragraph.codeBlock');
+
+    expect(toast).not.toHaveBeenCalledWith(message, 'info');
+    expect(toast).not.toHaveBeenCalled();
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(editor.state.doc.firstChild?.type.name).toBe(typeName);
+  });
+
+  it.each(nonConvertibleBlocks)('选中无图片的 %s 按 Ctrl+Shift+K：不误报图片提示且文档不变', (typeName, markdown) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, markdown);
+    selectNonConvertibleBlock(editor, typeName);
+    const before = editor.state.doc.toJSON();
+    toast.mockClear();
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    });
+    window.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(toast).not.toHaveBeenCalledWith(message, 'info');
+    expect(toast).not.toHaveBeenCalled();
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(editor.state.doc.firstChild?.type.name).toBe(typeName);
+  });
+});

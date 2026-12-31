@@ -1100,6 +1100,9 @@ await section('outline-resize-scrollbar', async () => {
         x, y, thumbHeight,
         left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height,
         scrollTop: nav.scrollTop, scrollHeight: nav.scrollHeight, clientHeight: nav.clientHeight,
+        // Layout width taken by the vertical scrollbar. Classic scrollbars are
+        // thicker than 0; macOS overlay scrollbars do not reserve any space.
+        scrollbarWidth: nav.offsetWidth - nav.clientWidth,
         marginRight: getComputedStyle(nav).marginRight,
         hitIsResizer: hit === resizer,
         hitInsideNav: hit === nav || (hit !== null && nav.contains(hit)),
@@ -1115,30 +1118,38 @@ await section('outline-resize-scrollbar', async () => {
     eq(navInfo.scrollTop, 0, 'outline nav starts scrolled to the top');
     const storageBaseline = await snapshotStorage(resizePage);
 
-    // Real mouse drag on the scrollbar thumb center.
-    await resizePage.mouse.move(navInfo.x, navInfo.y);
-    await resizePage.mouse.down();
-    const pressed = await readState(resizePage);
-    eq(pressed.resizing, false, 'pressing the scrollbar thumb does not start an outline resize');
-    eq(pressed.inline, '', 'pressing the scrollbar thumb writes no inline width');
-    await resizePage.mouse.move(navInfo.x, navInfo.y + 120, { steps: 12 });
-    const draggingThumb = await readState(resizePage);
-    eq(draggingThumb.resizing, false, 'dragging the scrollbar thumb never adds the resizing class');
-    eq(draggingThumb.inline, '', 'dragging the scrollbar thumb never writes an inline width');
-    await resizePage.mouse.up();
-    await resizePage.waitForFunction(() => {
-      const nav = document.getElementById('outline-nav');
-      return nav instanceof HTMLElement && nav.scrollTop > 0;
-    }, undefined, { timeout: 5000 });
-    const afterThumbDrag = await readState(resizePage);
-    const thumbScrollTop = afterThumbDrag.navScrollTop;
-    check(thumbScrollTop > 0, 'dragging the scrollbar thumb down scrolls the outline nav', JSON.stringify({ before: navInfo.scrollTop, after: thumbScrollTop }));
-    eq(afterThumbDrag.inline, '', 'scrollbar thumb drag leaves the inline width empty');
-    eq(afterThumbDrag.outerW, before.outerW, 'scrollbar thumb drag leaves the outline width unchanged');
-    eq(afterThumbDrag.innerW, before.innerW, 'scrollbar thumb drag leaves the inner panel width unchanged');
-    eq(afterThumbDrag.now, '268', 'scrollbar thumb drag leaves aria-valuenow at the default');
-    eq(afterThumbDrag.resizing, false, 'scrollbar thumb drag ends without the resizing class');
-    await expectStorageUnchanged(resizePage, storageBaseline, 'scrollbar thumb drag leaves both storages unchanged');
+    if (navInfo.scrollbarWidth === 0) {
+      // Overlay scrollbars (the macOS default) paint over the content and are
+      // not hit-tested at a fixed thumb position, so the real mouse drag below
+      // cannot target them. Everything that does not depend on a laid-out
+      // scrollbar gutter was still asserted above and the wheel check below.
+      console.log('  SKIP  覆盖式滚动条不占布局宽度（offsetWidth - clientWidth = 0），已跳过真实滚动条拖拽断言');
+    } else {
+      // Real mouse drag on the scrollbar thumb center.
+      await resizePage.mouse.move(navInfo.x, navInfo.y);
+      await resizePage.mouse.down();
+      const pressed = await readState(resizePage);
+      eq(pressed.resizing, false, 'pressing the scrollbar thumb does not start an outline resize');
+      eq(pressed.inline, '', 'pressing the scrollbar thumb writes no inline width');
+      await resizePage.mouse.move(navInfo.x, navInfo.y + 120, { steps: 12 });
+      const draggingThumb = await readState(resizePage);
+      eq(draggingThumb.resizing, false, 'dragging the scrollbar thumb never adds the resizing class');
+      eq(draggingThumb.inline, '', 'dragging the scrollbar thumb never writes an inline width');
+      await resizePage.mouse.up();
+      await resizePage.waitForFunction(() => {
+        const nav = document.getElementById('outline-nav');
+        return nav instanceof HTMLElement && nav.scrollTop > 0;
+      }, undefined, { timeout: 5000 });
+      const afterThumbDrag = await readState(resizePage);
+      const thumbScrollTop = afterThumbDrag.navScrollTop;
+      check(thumbScrollTop > 0, 'dragging the scrollbar thumb down scrolls the outline nav', JSON.stringify({ before: navInfo.scrollTop, after: thumbScrollTop }));
+      eq(afterThumbDrag.inline, '', 'scrollbar thumb drag leaves the inline width empty');
+      eq(afterThumbDrag.outerW, before.outerW, 'scrollbar thumb drag leaves the outline width unchanged');
+      eq(afterThumbDrag.innerW, before.innerW, 'scrollbar thumb drag leaves the inner panel width unchanged');
+      eq(afterThumbDrag.now, '268', 'scrollbar thumb drag leaves aria-valuenow at the default');
+      eq(afterThumbDrag.resizing, false, 'scrollbar thumb drag ends without the resizing class');
+      await expectStorageUnchanged(resizePage, storageBaseline, 'scrollbar thumb drag leaves both storages unchanged');
+    }
 
     // Wheel scrolling over the outline still works after the thumb drag.
     await resizePage.evaluate(() => {
