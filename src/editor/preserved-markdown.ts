@@ -1,17 +1,26 @@
-import { decodeHtmlEntities, Extension, Node, type MarkdownToken } from '@tiptap/core';
+import { decodeHtmlEntities, Extension, Node, type JSONContent, type MarkdownToken } from '@tiptap/core';
 import { MarkdownManager } from '@tiptap/markdown';
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { HTML_BREAK_RE, normalizeMarkdown, preservedBlockAt } from '../lib/markdown';
 import { formatMarkdownDestination, isSafeEditorHref, normalizeImageSrc } from '../lib/url';
-import { AngleText, checkedIdentifiers, htmlBlockAt, inlineHtmlToken, matchingOpener } from './markdown-html';
+import { AngleText, prepareInlineMarkdown, htmlBlockAt, inlineHtmlToken, matchingOpener } from './markdown-html';
 import { hasSurplusCells, MarkdownTable } from './markdown-table';
 import { createMathExtensions } from './math';
 import '../styles/preserved-markdown.css';
 
+export function renderLinkedImage(node: JSONContent, image: string): string {
+  const link = node.marks?.find(mark => mark.type === 'link');
+  if (!link) return image;
+  const href = formatMarkdownDestination(String(link.attrs?.href ?? ''));
+  const rawTitle = String(link.attrs?.title ?? '');
+  const title = rawTitle ? ` "${rawTitle.replace(/["\\]/g, '\\$&')}"` : '';
+  return `[${image}](${href}${title})`;
+}
+
 function containsImage(token: MarkdownToken): boolean {
-  return token.type === 'image' || !!token.tokens?.some(containsImage);
+  return token.type === 'image' || token.attrs?.kind === 'reference-image' || !!token.tokens?.some(containsImage);
 }
 
 function protectedSyntax(token: MarkdownToken): boolean {
@@ -362,7 +371,7 @@ const PreservedSpacing = Extension.create({
   markdownTokenName: 'doc',
   parseMarkdown: (token, helpers) => helpers.createNode('doc', {}, helpers.parseChildren(token.tokens ?? [])),
   renderMarkdown(node, helpers) {
-    const children = node.content?.map(checkedIdentifiers) ?? [];
+    const children = node.content?.map(prepareInlineMarkdown) ?? [];
     const render = helpers.renderChild;
     if (!render || !children.some(child => child.type === 'preservedBlock')) {
       return helpers.renderChildren(children, '\n\n');
@@ -401,8 +410,61 @@ export function createPreservedMarkdown({ compare = false } = {}) {
   // Give bare identifiers back to the paragraph/table parser. A second
   // pass by the built-in HTML tokenizer would consume the entire block.
   marked.use({
-    tokenizer: { html: () => undefined },
+    tokenizer: {
+      html: () => undefined,
+      // Marked trims NBSP at both ends of heading text. Use its block
+      // boundaries and inline queue, removing only Markdown padding.
+      heading(source) {
+        const match = this.rules.block.heading.exec(source);
+        if (!match) return;
+        if (!match[2].includes('\u00a0')) return false;
+        const text = match[2].replace(/[ \t]+#+[ \t]*$/, '').replace(/^[ \t]+|[ \t]+$/g, '');
+        return { type: 'heading', raw: match[0], depth: match[1].length, text, tokens: this.lexer.inline(text) };
+      },
+      lheading(source) {
+        const match = this.rules.block.lheading.exec(source);
+        if (!match) return;
+        if (!match[1].includes('\u00a0')) return false;
+        const text = match[1].replace(/^[ \t]+|[ \t]+$/g, '');
+        const depth = match[2][0] === '=' ? 1 : 2;
+        return { type: 'heading', raw: match[0], depth, text, tokens: this.lexer.inline(text) };
+      },
+    },
     extensions: [{
+      // Marked's link-label regexp pairs backtick runs of different
+      // lengths. Let the codespan parser skip complete spans, including
+      // brackets inside them, then parse the original label with emphasis.
+      name: 'codeLabelLink',
+      level: 'inline',
+      tokenizer(source) {
+        if (source[0] !== '[' || this.lexer.state.inLink) return;
+        let hasCode = false;
+        let end = 1;
+        while (end < source.length && source[end] !== ']') {
+          if (source[end] === '[' || source[end] === '\n') return;
+          if (source[end] === '`') {
+            const code = gfm.codespan(source.slice(end));
+            if (!code) return;
+            hasCode = true;
+            end += code.raw.length;
+          } else {
+            end += source[end] === '\\' ? 2 : 1;
+          }
+        }
+        if (!hasCode || source[end + 1] !== '(') return;
+        // Reuse the stock destination and optional-title grammar.
+        const link = gfm.link('[x]' + source.slice(end + 1));
+        if (link?.type !== 'link') return;
+        const raw = source.slice(0, end + link.raw.length - 2);
+        const text = source.slice(1, end);
+        this.lexer.state.inLink = true;
+        try {
+          return { ...link, raw, text, tokens: this.lexer.inlineTokens(text) };
+        } finally {
+          this.lexer.state.inLink = false;
+        }
+      },
+    }, {
       name: 'preservedHtml',
       level: 'block',
       tokenizer(source, tokens) {
@@ -477,12 +539,21 @@ export function createPreservedMarkdown({ compare = false } = {}) {
     group: 'inline',
     addAttributes: () => ({ ...atom.addAttributes(), href: { default: null }, title: { default: null } }),
     renderHTML: ({ node }) => renderInline(node),
+    renderMarkdown(node) {
+      const raw = atom.renderMarkdown(node);
+      return node.attrs?.kind === 'reference-image' ? renderLinkedImage(node, raw) : raw;
+    },
     markdownTokenizer: {
       name: 'preservedInline',
       level: 'inline',
       start: () => -1,
       tokenize(source, tokens) {
         const type = 'preservedInline';
+        // A handwritten entity before a hard break denotes a real space.
+        // Generated break-only paragraphs no longer need a placeholder.
+        if (/^&nbsp;<br\s*\/?>/i.test(source)) {
+          return { type: 'text', raw: source.slice(0, 6), text: '\u00a0' };
+        }
         if (source[0] === '<') return inlineHtmlToken(source, tokens);
         if (!/^!?\[/.test(source)) return;
         const ref = /^\[\^([^\s[\]]+)\](?!\()/.exec(source);

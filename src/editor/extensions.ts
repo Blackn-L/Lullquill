@@ -9,6 +9,7 @@ import {
   isTextSelection,
   mergeAttributes,
   objectIncludes,
+  parseIndentedBlocks,
   type Editor,
   type Extensions,
   type JSONContent,
@@ -40,22 +41,17 @@ import type { Fragment, Mark, MarkType, Node as PMNode, NodeType, ResolvedPos } 
 import { AddMarkStep, AddNodeMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
-import { localRasterPath } from '../images/image-assets';
+import { isInlineImage, localRasterPath } from '../images/image-assets';
 import {
   formatMarkdownDestination,
   isRelativeImageSrc,
   isSafeEditorHref,
 } from '../lib/url';
 import { CodeWrapping } from './code-block-actions';
-import {
-  EMPTY_PARAGRAPH_MARKDOWN,
-  stripHardBreakPlaceholder,
-  withHardBreakPlaceholderStripped,
-} from './hard-break-placeholder';
 import { MarkdownTable } from './markdown-table';
 import { createMathExtensions } from './math';
 import { LullquillOrderedListMarkdown, resolveNestedTaskTail } from './ordered-list-markdown';
-import { createPreservedMarkdown } from './preserved-markdown';
+import { createPreservedMarkdown, renderLinkedImage } from './preserved-markdown';
 import { SearchHighlight } from './search';
 import { convertListItemToTask } from './task-marker';
 import { createTocExtensions } from './toc';
@@ -92,14 +88,7 @@ function renderImageMarkdown(node: JSONContent): string {
   const rawTitle = String(node.attrs?.title ?? '');
   const title = rawTitle ? ` "${rawTitle.replace(/["\\]/g, '\\$&')}"` : '';
   const image = `![${alt}](${src}${title})`;
-  // Images may only carry the link mark (see ResolvedImage); keep the outer
-  // link in the saved Markdown instead of silently dropping it.
-  const link = node.marks?.find(mark => mark.type === 'link');
-  if (!link) return image;
-  const href = formatMarkdownDestination(String(link.attrs?.href ?? ''));
-  const rawLinkTitle = String(link.attrs?.title ?? '');
-  const linkTitle = rawLinkTitle ? ` "${rawLinkTitle.replace(/["\\]/g, '\\$&')}"` : '';
-  return `[${image}](${href}${linkTitle})`;
+  return renderLinkedImage(node, image);
 }
 
 function renderLinkMarkdown(node: JSONContent, h: MarkdownRenderHelpers): string {
@@ -109,112 +98,16 @@ function renderLinkMarkdown(node: JSONContent, h: MarkdownRenderHelpers): string
   return `[${h.renderChildren(node)}](${href}${title})`;
 }
 
-// The stock Code mark uses `excludes: '_'`, which rejects every other mark,
-// link included. Markdown may legitimately wrap inline code in a link
-// (`[`code`](url)`), so code only allows link alongside it and keeps excluding
-// every other mark in the runtime schema. The guard test in
-// tests/code-link-mark.test.ts compares this list with the schema's marks, so
-// a new mark must be added here (or deliberately allowed) when it is
-// registered. StarterKit's built-in code mark is disabled below; this
-// extension replaces it.
+// Inline code is the innermost mark in Markdown. Keep outer emphasis and
+// links in the schema. AngleText is an alternative spelling of literal text.
 const LullquillCode = Code.extend({
-  // `code` keeps excluding itself, as the default did. Runtime marks: link,
-  // bold, italic, strike, angleText.
-  excludes: 'code bold italic strike angleText',
-});
-
-/** Structural equality for the plain JSON attribute values of two marks. */
-function sameMarkAttributes(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
-      left.every((value, index) => sameMarkAttributes(value, right[index]));
-  }
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const leftKeys = Object.keys(leftRecord).filter(key => leftRecord[key] !== undefined);
-  const rightKeys = Object.keys(rightRecord).filter(key => rightRecord[key] !== undefined);
-  return leftKeys.length === rightKeys.length && leftKeys.every(key =>
-    Object.prototype.hasOwnProperty.call(rightRecord, key) && sameMarkAttributes(leftRecord[key], rightRecord[key]));
-}
-
-/**
- * True when two adjacent text nodes both carry `code` but do not describe the
- * same link. `code` has no attributes, so @tiptap/markdown otherwise treats
- * the mark as continuing across such a boundary.
- */
-function hasUnsafeCodeBoundary(previous: JSONContent, next: JSONContent): boolean {
-  if (previous.type !== 'text' || next.type !== 'text') return false;
-  const previousMarks = previous.marks ?? [];
-  const nextMarks = next.marks ?? [];
-  if (!previousMarks.some(mark => mark.type === 'code') || !nextMarks.some(mark => mark.type === 'code')) {
-    return false;
-  }
-  const previousLink = previousMarks.find(mark => mark.type === 'link');
-  const nextLink = nextMarks.find(mark => mark.type === 'link');
-  if (!previousLink && !nextLink) return false;
-  if (!previousLink || !nextLink) return true;
-  return !sameMarkAttributes(previousLink.attrs, nextLink.attrs);
-}
-
-interface MarkdownRenderInternals {
-  renderNodesWithMarkBoundaries?: (
-    nodes: JSONContent[],
-    parentNode: JSONContent,
-    separator?: string,
-    level?: number,
-  ) => string;
-}
-
-const wrappedMarkdownManagers = new WeakSet<object>();
-
-function wrapMarkdownCodeLinkBoundaries(editor: Editor): void {
-  const manager = editor.markdown as unknown as MarkdownRenderInternals | null | undefined;
-  if (!manager || wrappedMarkdownManagers.has(manager)) return;
-  const render = manager.renderNodesWithMarkBoundaries;
-  if (typeof render !== 'function') return;
-  wrappedMarkdownManagers.add(manager);
-  manager.renderNodesWithMarkBoundaries = (nodes, parentNode, separator = '', level = 0) => {
-    const segments: JSONContent[][] = [];
-    let start = 0;
-    for (let index = 1; index < nodes.length; index += 1) {
-      if (!hasUnsafeCodeBoundary(nodes[index - 1], nodes[index])) continue;
-      segments.push(nodes.slice(start, index));
-      start = index;
-    }
-    if (segments.length === 0) return render.call(manager, nodes, parentNode, separator, level);
-    segments.push(nodes.slice(start));
-    return segments
-      .map(segment => render.call(manager, segment, parentNode, separator, level))
-      .join(separator);
-  };
-}
-
-// @tiptap/markdown decides where a mark closes by comparing it with the next
-// node. `code` has no attributes, so two adjacent code-marked text nodes look
-// like one continuing mark even when their link marks differ:
-// [`a`](u)[`b`](v), [`a`](u)`b`, `a`[`b`](v). The stock Code renderer then
-// keeps one backtick span open across both nodes, the link syntax of the other
-// node becomes part of the code text, and reopening the file loses those
-// links for good. Render each run separated by such a boundary on its own so
-// code and link both close and reopen there; the original separator still
-// joins the pieces. The wrapped method is private in @tiptap/markdown's
-// typings, so skip the wrapper when it is absent (tests/code-link-mark.test.ts
-// guards the round trip).
-//
-// Markdown installs `editor.markdown` in its own beforeCreate hook. This
-// extension is listed after it with the same priority, so its hook runs later
-// and the wrapper is in place before any caller can serialize, including
-// synchronous `getMarkdown()` right after construction. TipTap defers
-// `onCreate` to a timer, so that hook only serves as a fallback.
-const MarkdownCodeLinkBoundaries = Extension.create({
-  name: 'markdownCodeLinkBoundaries',
-  onBeforeCreate() {
-    wrapMarkdownCodeLinkBoundaries(this.editor);
-  },
-  onCreate() {
-    wrapMarkdownCodeLinkBoundaries(this.editor);
+  excludes: 'code angleText',
+  renderMarkdown(node, helpers, context) {
+    // The document renderer already fenced these runs before mark whitespace
+    // handling. Keep the stock renderer for independently serialized fragments.
+    return node.attrs?.fenced
+      ? helpers.renderChildren(node.content ?? [])
+      : this.parent!(node, helpers, context);
   },
 });
 
@@ -229,7 +122,8 @@ const MarkdownLink = Link.extend({
     // inside a link is an inline atom and must carry the same link mark so it
     // stays a link in the editor, DOM and saved Markdown.
     const linked = content.map(node =>
-      node.type === 'image' ? { ...node, marks: [...(node.marks ?? []), { type: 'link', attrs }] } : node);
+      node.type === 'image' || node.attrs?.kind === 'reference-image'
+        ? { ...node, marks: [...(node.marks ?? []), { type: 'link', attrs }] } : node);
     return helpers.applyMark('link', linked, attrs);
   },
   renderMarkdown: (node, h) => renderLinkMarkdown(node, h),
@@ -242,7 +136,15 @@ const orderedPrefix = new RegExp('^( {0,3}(?:' + ORDERED_LIST_MARKER_PATTERN + '
 // Lullquill's image node is inline, so every paragraph stays a paragraph whose
 // inline content is valid for the schema. The remaining stock behaviour (the
 // &nbsp; empty-paragraph marker) is kept below.
-const NBSP_CHAR = '\u00A0';
+const EMPTY_PARAGRAPH_MARKDOWN = '&nbsp;';
+
+function escapeAutomaticSyntax(text: string): string {
+  if (/\$\$|\$(?![\s$&])[^$\n]*[^\s$]\$(?!\d)/.test(text)) text = text.replaceAll('$', '\\$');
+  return text
+    .replace(/\b(https?|ftp):(?=\/\/)/gi, '$1\\:')
+    .replace(/\b(www)\.(?=\w)/gi, '$1\\.')
+    .replace(/@(?=[\w-]+\.[\w-])/g, '\\@');
+}
 
 const MarkdownParagraph = Paragraph.extend({
   parseMarkdown(token, helpers) {
@@ -252,34 +154,32 @@ const MarkdownParagraph = Paragraph.extend({
     if (token.text === undefined && token.raw?.includes('[') && helpers.tokenizeInline) {
       token = { ...token, tokens: helpers.tokenizeInline(token.raw) };
     }
-    // renderMarkdown writes a paragraph made only of hard breaks as
-    // `&nbsp;<br>...`. The raw token decides whether the first `&nbsp;` is
-    // our placeholder or user content (`&amp;nbsp;` / a real NBSP stay).
-    const tokens = stripHardBreakPlaceholder(token.tokens || []);
-    const content = helpers.parseInline(tokens);
-    // Special case from @tiptap/extension-paragraph: a paragraph containing
-    // only &nbsp; (or a literal NBSP) is an empty paragraph placeholder.
-    const hasExplicitEmptyParagraphMarker = tokens.length === 1 && tokens[0].type === 'text' &&
-      (tokens[0].raw === EMPTY_PARAGRAPH_MARKDOWN || tokens[0].text === EMPTY_PARAGRAPH_MARKDOWN ||
-        tokens[0].raw === NBSP_CHAR || tokens[0].text === NBSP_CHAR);
-    if (hasExplicitEmptyParagraphMarker && content.length === 1 && content[0].type === 'text' &&
-        (content[0].text === EMPTY_PARAGRAPH_MARKDOWN || content[0].text === NBSP_CHAR)) {
-      return helpers.createNode('paragraph', undefined, []);
-    }
-    return helpers.createNode('paragraph', undefined, content);
+    const tokens = token.tokens ?? [];
+    // Only the stock empty-paragraph entity is structural. A literal NBSP
+    // (including a paragraph consisting of just that character) is content.
+    const empty = tokens.length === 1 && tokens[0].type === 'text' && tokens[0].raw === EMPTY_PARAGRAPH_MARKDOWN;
+    return helpers.createNode('paragraph', undefined, empty ? [] : helpers.parseInline(tokens));
   },
 
   renderMarkdown(node, helpers, context) {
     const content = node.content;
-    // A paragraph holding nothing but hard breaks has no text to anchor the
-    // breaks. Left to the stock serializer it becomes a line starting with
-    // `<br>`, which reopens as a preserved block-level HTML block. Prefix the
-    // breaks with the empty-paragraph placeholder instead; the raw-token
-    // parser above strips it again, so save/reopen stays stable.
-    if (content && content.length > 0 && content.every(child => child.type === 'hardBreak')) {
-      return EMPTY_PARAGRAPH_MARKDOWN + '<br>'.repeat(content.length);
+    if (content?.length && content.every(child => child.type === 'hardBreak')) {
+      return '<br>'.repeat(content.length);
     }
-    let text = this.parent!(node, helpers, context);
+    // Render ordinary text independently when it could become a formula
+    // or automatic link. An unmarked text node always separates mark runs.
+    // Keep real math, links and code on the regular serializer path.
+    let start = 0;
+    const parts: string[] = [];
+    content?.forEach((child, index) => {
+      if (child.type !== 'text' || child.marks?.length || !/[$@]|:\/\/|www\./i.test(child.text ?? '')) return;
+      if (index > start) parts.push(helpers.renderChildren(content.slice(start, index)));
+      parts.push(escapeAutomaticSyntax(helpers.renderChildren([child])));
+      start = index + 1;
+    });
+    let text = start && content
+      ? parts.join('') + helpers.renderChildren(content.slice(start))
+      : this.parent!(node, helpers, context);
     // Hard breaks at the very start have the same two-space form; a leading
     // two-space line break is trimmed away on reopen, so write each leading
     // break as inline HTML. Count them on the node: the parent renders every
@@ -307,16 +207,6 @@ const MarkdownParagraph = Paragraph.extend({
       if (text.endsWith(trailing)) {
         text = text.slice(0, -trailing.length) + '<br>'.repeat(trailingHardBreaks);
       }
-    }
-    // Only escape automatic links and math in plain text. Real links, code
-    // and formula nodes have already supplied their own Markdown delimiters.
-    const child = node.content?.[0];
-    if (node.content?.length === 1 && child?.type === 'text' && !child.marks?.length) {
-      if (/\$\$|\$(?![\s$&])[^$\n]*[^\s$]\$(?!\d)/.test(text)) text = text.replaceAll('$', '\\$');
-      text = text
-        .replace(/\b(https?|ftp):(?=\/\/)/gi, '$1\\:')
-        .replace(/\b(www)\.(?=\w)/gi, '$1\\.')
-        .replace(/@(?=[\w-]+\.[\w-])/g, '\\@');
     }
     // A leading \[ is a TeX display delimiter. A tab or four spaces start
     // indented code. Encode the first ambiguous character as literal text.
@@ -386,7 +276,7 @@ const IMAGE_ALLOWED_MARK = 'link';
 function containsMarkedImage(fragment: Fragment, imageType: NodeType): boolean {
   for (let i = 0; i < fragment.childCount; i += 1) {
     const child = fragment.child(i);
-    if (child.type === imageType) {
+    if (isInlineImage(child, imageType)) {
       if (child.marks.length) return true;
     } else if (child.content.size && containsMarkedImage(child.content, imageType)) {
       return true;
@@ -410,7 +300,7 @@ function mayAttachImageMarks(transaction: Transaction, imageType: NodeType): boo
 function stripDisallowedImageMarks(tr: Transform, doc: PMNode, imageType: NodeType): number {
   let removed = 0;
   doc.descendants((node, pos) => {
-    if (node.type !== imageType) return;
+    if (!isInlineImage(node, imageType)) return;
     for (const mark of node.marks) {
       if (mark.type.name === IMAGE_ALLOWED_MARK) continue;
       tr.removeMark(pos, pos + node.nodeSize, mark);
@@ -431,11 +321,11 @@ function listItemAncestorType(doc: PMNode, pos: number): string | null {
 
 /** True when `node` is an image or contains one anywhere in its subtree. */
 function containsImage(node: PMNode, imageType: NodeType): boolean {
-  if (node.type === imageType) return true;
+  if (isInlineImage(node, imageType)) return true;
   let found = false;
   node.descendants(child => {
     if (found) return false;
-    if (child.type === imageType) {
+    if (isInlineImage(child, imageType)) {
       found = true;
       return false;
     }
@@ -492,7 +382,7 @@ function selectionTouchesImages(doc: PMNode, selection: Selection, imageType: No
   for (const range of selection.ranges) {
     let found = false;
     doc.nodesBetween(range.$from.pos, range.$to.pos, node => {
-      if (node.type === imageType) {
+      if (isInlineImage(node, imageType)) {
         found = true;
         return false;
       }
@@ -528,7 +418,7 @@ export function isMarkActiveIgnoringImages(
     state.doc.nodesBetween(from, to, (node, pos) => {
       // Ignore selected text inside nodes whose schema disallows this mark type.
       if (node.inlineContent && !node.type.allowsMarkType(type)) return false;
-      if (node.type === imageType) return;
+      if (isInlineImage(node, imageType)) return;
       if (!node.isText && !node.marks.length) return;
       const relativeFrom = Math.max(from, pos);
       const relativeTo = Math.min(to, pos + node.nodeSize);
@@ -583,7 +473,7 @@ function canSetMarkWithoutImages(
       : false;
     state.doc.nodesBetween($from.pos, $to.pos, (node, _pos, parent) => {
       if (someNodeSupportsMark) return false;
-      if (node.isInline && node.type !== imageType) {
+      if (node.isInline && !isInlineImage(node, imageType)) {
         const parentAllowsMarkType = !parent || parent.type.allowsMarkType(newMarkType);
         const currentMarksAllowMarkType = !!newMarkType.isInSet(node.marks) ||
           !node.marks.some(otherMark => otherMark.type.excludes(newMarkType));
@@ -712,7 +602,7 @@ const ResolvedImage = Image.extend({
               const from = range.$from.pos;
               const to = range.$to.pos;
               doc.nodesBetween(from, to, (node, pos) => {
-                if (!node.isInline || node.type === imageType) return;
+                if (!node.isInline || isInlineImage(node, imageType)) return;
                 const trimmedFrom = Math.max(pos, from);
                 const trimmedTo = Math.min(pos + node.nodeSize, to);
                 const someHasMark = node.marks.find(mark => mark.type === type);
@@ -760,7 +650,7 @@ const ResolvedImage = Image.extend({
       // presses and programmatic enter().
       enter: () => ({ tr, state, commands }) => {
         const { selection } = state;
-        if (selection instanceof NodeSelection && selection.node.type === this.type) {
+        if (selection instanceof NodeSelection && isInlineImage(selection.node, this.type)) {
           tr.setSelection(TextSelection.create(tr.doc, selection.to));
           // The caret sits right after the image with no inherited text marks.
           tr.setStoredMarks([]);
@@ -780,7 +670,7 @@ const ResolvedImage = Image.extend({
   addKeyboardShortcuts() {
     const insertHardBreakAfterImage = () => {
       const { selection } = this.editor.state;
-      if (!(selection instanceof NodeSelection) || selection.node.type !== this.type) return false;
+      if (!(selection instanceof NodeSelection) || !isInlineImage(selection.node, this.type)) return false;
       // Move the caret after the image first: setHardBreak on a NodeSelection
       // would delete the selected image and replace it with the break.
       return this.editor.chain().setTextSelection(selection.to).setHardBreak().run();
@@ -788,7 +678,7 @@ const ResolvedImage = Image.extend({
     return {
       Enter: () => {
         const { selection } = this.editor.state;
-        if (!(selection instanceof NodeSelection) || selection.node.type !== this.type) return false;
+        if (!(selection instanceof NodeSelection) || !isInlineImage(selection.node, this.type)) return false;
         // Put the caret right after the selected inline image before splitting:
         // the image stays in the upper block and typing continues in the new one.
         return this.editor.commands.enter();
@@ -815,27 +705,32 @@ const ResolvedImage = Image.extend({
   },
 });
 
-// Compact list items build their opening paragraph straight from inline
-// tokens instead of routing it through MarkdownParagraph. Wrap the stock
-// parser's helpers so the hard-break placeholder follows the same raw-token
-// rule there; loose items already go through MarkdownParagraph.
-const MarkdownListItem = ListItem.extend({
-  parseMarkdown(token, helpers) {
-    return this.parent!(token, withHardBreakPlaceholderStripped(helpers));
-  },
-});
-
 // Marked offers the entire remaining document at every block. Reuse TipTap's
 // anchored marker check before parseIndentedBlocks splits it into lines.
 const taskListTokenizer = TaskList.config.markdownTokenizer!;
 const MarkdownTaskList = TaskList.extend({
   markdownTokenizer: {
     ...taskListTokenizer,
-    tokenize(src, tokens, lexer) {
+    tokenize(src, _tokens, lexer) {
       if (typeof taskListTokenizer.start === 'function' && taskListTokenizer.start(src) < 0) {
         return undefined;
       }
-      return taskListTokenizer.tokenize(src, tokens, lexer);
+      // TipTap consumes all JS whitespace after the checkbox, including
+      // actual NBSP content. Keep just the syntactic space(s) in the marker.
+      // Re-enter the block lexer for nested content so it uses this rule too.
+      const result = parseIndentedBlocks(src, {
+        itemPattern: /^(\s*)[-+*]\s+\[([ xX])\](?:[ \t]+|\s)(.*)$/,
+        extractItemData: match => ({
+          indentLevel: match[1].length,
+          checked: match[2].toLowerCase() === 'x',
+          mainContent: match[3],
+        }),
+        createToken: (data, nestedTokens) => ({
+          ...data, type: 'taskItem', raw: '', text: data.mainContent,
+          tokens: lexer.inlineTokens(data.mainContent), nestedTokens,
+        }),
+      }, lexer);
+      if (result) return { type: 'taskList', raw: result.raw, items: result.items };
     },
   },
 });
@@ -849,9 +744,7 @@ const TaskItemWithoutBuiltInRule = TaskItem.extend({
     if (token.text?.includes('[') && helpers.tokenizeInline) {
       token = { ...token, tokens: helpers.tokenizeInline(token.text) };
     }
-    // Task items build their paragraph from inline tokens directly as well;
-    // strip the hard-break placeholder with the same raw-token rule.
-    return this.parent!(resolveNestedTaskTail(token), withHardBreakPlaceholderStripped(helpers));
+    return this.parent!(resolveNestedTaskTail(token), helpers);
   },
 
   addInputRules() {
@@ -1054,7 +947,7 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
     }),
     LullquillCode,
     MarkdownParagraph,
-    MarkdownListItem,
+    ListItem,
     MarkdownHardBreak,
     MarkdownLink.configure({
       openOnClick: false,
@@ -1106,7 +999,6 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       marked: preserved.marked,
       indentation: { style: 'space', size: 2 },
     }),
-    MarkdownCodeLinkBoundaries,
     LullquillOrderedListMarkdown,
     TaskInputRule,
     CodeWrapping,

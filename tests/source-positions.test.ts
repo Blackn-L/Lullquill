@@ -637,8 +637,8 @@ describe('Markdown and rich text positions', () => {
   });
 });
 
-describe('硬换行占位符段落的源码映射', () => {
-  const placeholderBreak = '&nbsp;<br>';
+describe('硬换行段落的源码映射', () => {
+  const breakHtml = '<br>';
 
   function load(raw: string): { doc: PMNode; source: string } {
     editor.commands.setContent(raw, { contentType: 'markdown' });
@@ -664,29 +664,29 @@ describe('硬换行占位符段落的源码映射', () => {
     return positions;
   }
 
-  it('maps next after a leading &nbsp;<br> to source [12, 16) and back', () => {
-    const raw = '&nbsp;<br>\n\nnext';
+  it('maps next after a leading <br> to source [6, 10) and back', () => {
+    const raw = '<br>\n\nnext';
     const { doc, source } = load(raw);
     const next = textStart(doc, 'next');
-    expect(source.startsWith('&nbsp;<br>\n\nnext')).toBe(true);
+    expect(source.startsWith('<br>\n\nnext')).toBe(true);
     for (const candidate of [raw, source]) {
       const positions = sourcePositions(doc, candidate);
-      expect([positions.toSource(next), positions.toSource(next + 4, true)]).toEqual([12, 16]);
-      expect(positions.toRich(12)).toBe(next);
-      expect(positions.toRich(13)).toBe(next + 1);
-      expect(positions.toRich(16)).toBe(next + 4);
+      expect([positions.toSource(next), positions.toSource(next + 4, true)]).toEqual([6, 10]);
+      expect(positions.toRich(6)).toBe(next);
+      expect(positions.toRich(7)).toBe(next + 1);
+      expect(positions.toRich(10)).toBe(next + 4);
     }
   });
 
-  it('records the placeholder and every <br> span for consecutive hard breaks before later text', () => {
-    const raw = '&nbsp;<br><br><br>\n\nnext';
+  it('records every <br> span for consecutive hard breaks before later text', () => {
+    const raw = '<br><br><br>\n\nnext';
     const { doc, source } = load(raw);
-    expect(source.startsWith('&nbsp;<br><br><br>\n\nnext')).toBe(true);
+    expect(source.startsWith('<br><br><br>\n\nnext')).toBe(true);
     const breaks = hardBreakPositions(doc);
     expect(breaks).toHaveLength(3);
     const next = textStart(doc, 'next');
     const positions = sourcePositions(doc, source);
-    const spans = [[0, 10], [10, 14], [14, 18]] as const;
+    const spans = [[0, 4], [4, 8], [8, 12]] as const;
     for (const [index, pos] of breaks.entries()) {
       const [start, end] = spans[index];
       expect(positions.toSource(pos), `break ${index} start`).toBe(start);
@@ -694,18 +694,18 @@ describe('硬换行占位符段落的源码映射', () => {
       expect(positions.toRich(start), `break ${index} back start`).toBe(pos);
       expect(positions.toRich(end), `break ${index} back end`).toBe(pos + 1);
     }
-    expect([positions.toSource(next), positions.toSource(next + 4, true)]).toEqual([20, 24]);
-    expect(positions.toRich(20)).toBe(next);
-    expect(positions.toRich(24)).toBe(next + 4);
+    expect([positions.toSource(next), positions.toSource(next + 4, true)]).toEqual([14, 18]);
+    expect(positions.toRich(14)).toBe(next);
+    expect(positions.toRich(18)).toBe(next + 4);
   });
 
   it.each([
-    ['非首段的纯硬换行段落', '前文\n\n&nbsp;<br>\n\nnext\n'],
-    ['无序列表', '- &nbsp;<br>\n- next\n'],
-    ['有序列表', '1. &nbsp;<br>\n2. next\n'],
-    ['任务列表', '- [ ] &nbsp;<br>\n- [ ] next\n'],
-    ['表格前一个单元格只有硬换行', '| &nbsp;<br> | next |\n| --- | --- |\n| a | b |\n'],
-    ['引用块', '> &nbsp;<br>\n>\n> next\n'],
+    ['非首段的纯硬换行段落', '前文\n\n<br>\n\nnext\n'],
+    ['无序列表', '- <br>\n- next\n'],
+    ['有序列表', '1. <br>\n2. next\n'],
+    ['任务列表', '- [ ] <br>\n- [ ] next\n'],
+    ['表格前一个单元格只有硬换行', '| <br> | next |\n| --- | --- |\n| a | b |\n'],
+    ['引用块', '> <br>\n>\n> next\n'],
   ])('maps %s and the following text in both directions', (_name, raw) => {
     const { doc, source } = load(raw);
     const breaks = hardBreakPositions(doc);
@@ -713,15 +713,15 @@ describe('硬换行占位符段落的源码映射', () => {
     const breakPos = breaks[0];
     const next = textStart(doc, 'next');
     for (const candidate of [raw, source]) {
-      const placeholder = candidate.indexOf(placeholderBreak);
+      const breakOffset = candidate.indexOf(breakHtml);
       const nextSource = candidate.indexOf('next');
-      expect(placeholder, candidate).toBeGreaterThanOrEqual(0);
-      expect(placeholder + placeholderBreak.length, candidate).toBeLessThan(nextSource);
+      expect(breakOffset, candidate).toBeGreaterThanOrEqual(0);
+      expect(breakOffset + breakHtml.length, candidate).toBeLessThan(nextSource);
       const positions = sourcePositions(doc, candidate);
-      expect(positions.toSource(breakPos), `${candidate} break start`).toBe(placeholder);
-      expect(positions.toSource(breakPos + 1, true), `${candidate} break end`).toBe(placeholder + placeholderBreak.length);
-      expect(positions.toRich(placeholder), `${candidate} break back`).toBe(breakPos);
-      expect(positions.toRich(placeholder + placeholderBreak.length), `${candidate} break back end`).toBe(breakPos + 1);
+      expect(positions.toSource(breakPos), `${candidate} break start`).toBe(breakOffset);
+      expect(positions.toSource(breakPos + 1, true), `${candidate} break end`).toBe(breakOffset + breakHtml.length);
+      expect(positions.toRich(breakOffset), `${candidate} break back`).toBe(breakPos);
+      expect(positions.toRich(breakOffset + breakHtml.length), `${candidate} break back end`).toBe(breakPos + 1);
       expect(positions.toSource(next), `${candidate} next start`).toBe(nextSource);
       expect(positions.toSource(next + 4, true), `${candidate} next end`).toBe(nextSource + 4);
       for (let offset = 0; offset <= 4; offset += 1) {
@@ -736,8 +736,27 @@ describe('硬换行占位符段落的源码映射', () => {
     }
   });
 
-  it('round-trips a selection from the placeholder hard break through source and back to rich text', () => {
-    const raw = '&nbsp;<br>\n\nnext';
+  it.each([
+    '- **A**<br>\n- next',
+    '1. **A**<br><br>\n2. next',
+    '- [ ] ~~A~~<br>\n- [x] next',
+    '|**X**<br>|next|\n|--|--|\n|ab|cd|',
+    '|*`X`*<br>|next|\n|--|--|\n|ab|cd|',
+    '&nbsp;<br>\n\nnext',
+  ])('maps text after marked runs and hard breaks in %s', raw => {
+    const { doc, source } = load(raw);
+    const pos = textStart(doc, 'next');
+    for (const candidate of [raw, source]) {
+      const offset = candidate.indexOf('next');
+      const positions = sourcePositions(doc, candidate);
+      expect(positions.toSource(pos)).toBe(offset);
+      expect(positions.toSource(pos + 4, true)).toBe(offset + 4);
+      for (let i = 0; i <= 4; i++) expect(positions.toRich(offset + i)).toBe(pos + i);
+    }
+  });
+
+  it('round-trips a selection from the hard break through source and back to rich text', () => {
+    const raw = '<br>\n\nnext';
     const { doc, source } = load(raw);
     const [breakPos] = hardBreakPositions(doc);
     const next = textStart(doc, 'next');
@@ -746,9 +765,9 @@ describe('硬换行占位符段落的源码映射', () => {
     const richTo = next + 4;
     const sourceFrom = positions.toSource(richFrom);
     const sourceTo = positions.toSource(richTo, true);
-    expect(source.slice(sourceFrom, sourceTo)).toBe('&nbsp;<br>\n\nnext');
+    expect(source.slice(sourceFrom, sourceTo)).toBe('<br>\n\nnext');
     expect(sourceFrom).toBe(0);
-    expect(sourceTo).toBe(16);
+    expect(sourceTo).toBe(10);
     expect(positions.toRich(sourceFrom)).toBe(richFrom);
     expect(positions.toRich(sourceTo)).toBe(richTo);
   });
@@ -757,11 +776,11 @@ describe('硬换行占位符段落的源码映射', () => {
     const count = 12000;
     const breaks = Array.from({ length: count }, () => editor.schema.nodes.hardBreak.create());
     const doc = editor.schema.nodes.doc.create(null, editor.schema.nodes.paragraph.create(null, breaks));
-    const source = '&nbsp;' + '<br>'.repeat(count);
+    const source = '<br>'.repeat(count);
     const positions = sourcePositions(doc, source);
     for (const pos of [1, 2, 3, count / 2, count - 1, count]) {
-      const start = pos === 1 ? 0 : 4 * pos + 2;
-      const end = pos === 1 ? 10 : start + 4;
+      const start = 4 * (pos - 1);
+      const end = start + 4;
       expect(positions.toSource(pos), `break ${pos} start`).toBe(start);
       expect(positions.toSource(pos + 1, true), `break ${pos} end`).toBe(end);
       expect(positions.toRich(start), `break ${pos} back start`).toBe(pos);

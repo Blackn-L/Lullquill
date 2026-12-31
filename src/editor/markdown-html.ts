@@ -61,7 +61,10 @@ export function htmlBlockAt(source: string) {
   const tag = gfm.rules.inline.tag.exec(source.trimStart())?.[0] ?? '';
   const name = /^<([a-z][\w-]*)/i.exec(tag)?.[1].toLowerCase();
   const start = source.indexOf('<') + tag.length;
-  const standalone = !name || tag.endsWith('/>') || HTML_BREAK_RE.test(tag);
+  // A standalone hard break belongs to a paragraph, just like consecutive
+  // breaks. Let the inline lexer parse it instead of preserving an HTML block.
+  if (HTML_BREAK_RE.test(tag)) return;
+  const standalone = !name || tag.endsWith('/>');
   if (!standalone) {
     const first = firstElement(source, start, name);
     if (first) return first;
@@ -159,9 +162,24 @@ function identifierParts(node: JSONContent): JSONContent[] {
   return parts;
 }
 
-export function checkedIdentifiers(node: JSONContent): JSONContent {
+// Fence code on a render-only copy before TipTap moves whitespace outside
+// marked text. Each run owns its delimiters, even across adjacent links.
+// Keeping the code mark prevents the serializer escaping its contents.
+function fenceInlineCode(node: JSONContent): JSONContent {
+  if (node.type !== 'text' || !node.marks?.some(mark => mark.type === 'code')) return node;
+  const text = node.text ?? '';
+  let width = 1;
+  for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+  const fence = '`'.repeat(width);
+  // CommonMark removes one space from both ends unless the span is all spaces.
+  const pad = /^`|`$/.test(text) || (/^ .* $/.test(text) && /[^ ]/.test(text)) ? ' ' : '';
+  const marks = node.marks.map(mark => mark.type === 'code' ? { ...mark, attrs: { fenced: true } } : mark);
+  return { ...node, text: fence + pad + text + pad + fence, marks };
+}
+
+export function prepareInlineMarkdown(node: JSONContent): JSONContent {
   const children = node.content;
-  if (!children) return node;
+  if (!children) return fenceInlineCode(node);
   let content: JSONContent[] | undefined;
   children.forEach((child, index) => {
     if (child.marks?.some(mark => mark.type === AngleText.name) && !isIdentifierRun(child.text ?? '')) {
@@ -169,7 +187,7 @@ export function checkedIdentifiers(node: JSONContent): JSONContent {
       content.push(...identifierParts(child));
       return;
     }
-    const checked = checkedIdentifiers(child);
+    const checked = prepareInlineMarkdown(child);
     if (checked !== child) content ??= children.slice(0, index);
     content?.push(checked);
   });

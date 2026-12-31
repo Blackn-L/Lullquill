@@ -1134,6 +1134,21 @@ describe('图片段落转换为代码块的守卫', () => {
     expect(() => editor.state.doc.check()).not.toThrow();
   });
 
+  it('引用式图片与普通图片一样阻止代码块转换和围栏输入规则', () => {
+    const { session } = setup('前 ![图][i] 后\n\n[i]: assets/a.png\n');
+    const editor = session.editor!;
+    editor.commands.setTextSelection(1);
+    const before = editor.state.doc;
+    expect(codeBlockConversionBlockedByImage(editor)).toBe(true);
+    expect(editor.commands.toggleCodeBlock()).toBe(false);
+    expect(editor.state.doc.eq(before)).toBe(true);
+    typeText(editor, '```js ');
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
+    expect(session.getCurrentMarkdown()).toContain('![图][i]');
+    expect(session.getCurrentMarkdown()).toContain('[i]: assets/a.png');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
   it('代码围栏输入规则不会借转换段落清掉图片，普通段落仍按规则转换', () => {
     const markdown = '前 ![图](assets/a.png) 后\n';
     const { session } = setup(markdown);
@@ -1317,17 +1332,17 @@ describe('仅含硬换行的段落往返', () => {
     }
   }
 
-  it('paragraph[hardBreak] 输出 &nbsp;<br>，重新打开仍是同一段落的硬换行', () => {
+  it('paragraph[hardBreak] 输出 <br>，重新打开仍是同一段落的硬换行', () => {
     expectRoundTrip(
       paragraph({ type: 'hardBreak' }),
-      '&nbsp;<br>',
+      '<br>',
     );
   });
 
-  it('paragraph[hardBreak, hardBreak] 输出 &nbsp;<br><br>，重新打开后硬换行数量不变', () => {
+  it('paragraph[hardBreak, hardBreak] 输出 <br><br>，重新打开后硬换行数量不变', () => {
     expectRoundTrip(
       paragraph({ type: 'hardBreak' }, { type: 'hardBreak' }),
-      '&nbsp;<br><br>',
+      '<br><br>',
     );
   });
 
@@ -1364,7 +1379,7 @@ describe('仅含硬换行的段落往返', () => {
     editor.view.someProp('handleKeyDown', handler => handler(editor.view, event));
     expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['hardBreak'] }] });
     const saved = session.getCurrentMarkdown();
-    expect(saved).toBe('&nbsp;<br>\n');
+    expect(saved).toBe('<br>\n');
     const reopened = editor.schema.nodeFromJSON(editor.markdown!.parse(saved));
     expect(shape(reopened)).toEqual({ doc: [{ paragraph: ['hardBreak'] }] });
     expect(normalizeMarkdown(editor.markdown!.serialize(reopened.toJSON()))).toBe(saved);
@@ -1374,15 +1389,15 @@ describe('仅含硬换行的段落往返', () => {
     const hardBreakParagraph = [{ type: 'paragraph', content: [{ type: 'hardBreak' }] }];
     expectRoundTrip(
       { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: hardBreakParagraph }] }] },
-      '- &nbsp;<br>',
+      '- <br>',
     );
     expectRoundTrip(
       { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'hardBreak' }, { type: 'hardBreak' }] }] }] }] },
-      '- &nbsp;<br><br>',
+      '- <br><br>',
     );
     expectRoundTrip(
       { type: 'doc', content: [{ type: 'orderedList', content: [{ type: 'listItem', content: hardBreakParagraph }] }] },
-      '1. &nbsp;<br>',
+      '1. <br>',
     );
     expectRoundTrip(
       {
@@ -1392,11 +1407,11 @@ describe('仅含硬换行的段落往返', () => {
           content: [{ type: 'taskItem', attrs: { checked: false }, content: hardBreakParagraph }],
         }],
       },
-      '- [ ] &nbsp;<br>',
+      '- [ ] <br>',
     );
     expectRoundTrip(
       { type: 'doc', content: [{ type: 'blockquote', content: hardBreakParagraph }] },
-      '> &nbsp;<br>',
+      '> <br>',
     );
   });
 
@@ -1411,8 +1426,8 @@ describe('仅含硬换行的段落往返', () => {
         ],
       }],
     });
-    expectRoundTrip(tableDoc([{ type: 'hardBreak' }]), '\n| A          |\n| ---------- |\n| &nbsp;<br> |\n');
-    // A header cell goes through the same wrapped parseInline path.
+    expectRoundTrip(tableDoc([{ type: 'hardBreak' }]), '\n| A    |\n| ---- |\n| <br> |\n');
+    // A header cell must preserve the same inline break.
     const headerBreak: JSONContent = {
       type: 'doc',
       content: [{
@@ -1423,7 +1438,7 @@ describe('仅含硬换行的段落往返', () => {
         ],
       }],
     };
-    expectRoundTrip(headerBreak, '\n| &nbsp;<br> |\n| ---------- |\n| B          |\n');
+    expectRoundTrip(headerBreak, '\n| <br> |\n| ---- |\n| B    |\n');
   });
 
   it('用户输入字面 &nbsp; 加硬换行后往返保留六个字面字符', () => {
@@ -1609,11 +1624,57 @@ describe('仅含硬换行的段落往返', () => {
     );
   });
 
-  // TipTap's ordered-list and task-item tokenizers and marked's table cell splitter
-  // trim item and cell edges with String.prototype.trim(), which removes a real U+00A0.
-  // Protecting it during lexing changed emphasis, autolink and checkbox parsing, so
-  // this stays a known gap instead.
-  it.todo('真实 NBSP 加硬换行在有序列表、任务项、表格单元格中仍会被分词器裁剪');
+  it.each([
+    '## \u00a0[**`代码`**](url)\u00a0 ##',
+    '\u00a0_强调_\u00a0https://example.org\u00a0\n===',
+    '1. \u00a0<br>\n2. \u00a0尾\u00a0',
+    '- [x] \u00a0<br>\n- [ ] \u00a0尾\u00a0',
+    '| \u00a0<br> | \u00a0尾\u00a0 |\n| --- | --- |\n| \u00a0 | \u00a0abc\u00a0 |',
+    '1. \u00a0_强调_\u00a0https://example.org\u00a0',
+    '- [x] \u00a0_强调_\u00a0https://example.org\u00a0',
+    '| a\\|b | \u00a0_强调_\u00a0https://example.org\u00a0 |\n| --- | --- |\n| `x|z` | \u00a0尾\u00a0 |',
+  ])('边缘的真实 NBSP 在词法解析及保存重开时均保留，%s', markdown => {
+    const { session } = setup(markdown + '\n');
+    const editor = session.editor!;
+    const first = editor.state.doc;
+    expect(first.textContent.match(/\u00a0/g)?.length).toBe(markdown.match(/\u00a0/g)?.length);
+    if (markdown.includes('_强调_')) {
+      expect(editor.view.dom.querySelector('em')?.textContent).toBe('强调');
+      expect(editor.view.dom.querySelector('a')?.textContent).toBe('https://example.org');
+    }
+    if (markdown.startsWith('- [x]')) expect(first.firstChild!.firstChild!.attrs.checked).toBe(true);
+    const saved = session.getCurrentMarkdown();
+    editor.commands.setContent(saved, { contentType: 'markdown' });
+    expect(editor.state.doc.eq(first)).toBe(true);
+    expect(session.getCurrentMarkdown()).toBe(saved);
+  });
+
+  it('手写的 &nbsp;<br> 保留真实不换行空格，只有硬换行的段落无需占位符', () => {
+    const { session } = setup('&nbsp;<br>\n\n<br>\n');
+    expect(shape(session.editor!.state.doc)).toEqual({
+      doc: [{ paragraph: ['\u00a0', 'hardBreak'] }, { paragraph: ['hardBreak'] }],
+    });
+    expect(session.getCurrentMarkdown()).toBe('\u00a0<br>\n\n<br>\n');
+  });
+
+  it('段首硬换行后的普通美元符号文本保持原样', () => {
+    expectRoundTrip(
+      paragraph({ type: 'hardBreak' }, { type: 'text', text: '$x$' }),
+      '<br>\\$x\\$',
+    );
+  });
+
+  it('换行后的字面公式与真实链接、粗体、行内代码分开转义', () => {
+    expectRoundTrip(
+      paragraph(
+        { type: 'hardBreak' }, { type: 'text', text: '$x$' },
+        { type: 'text', text: '链接', marks: [{ type: 'link', attrs: { href: 'https://example.org' } }] },
+        { type: 'text', text: '粗体', marks: [{ type: 'bold' }] },
+        { type: 'text', text: '$y$', marks: [{ type: 'code' }] },
+      ),
+      '<br>\\$x\\$[链接](https://example.org)**粗体**`$y$`',
+    );
+  });
 
   it('纯文本及字面 &nbsp; 仍按原规则解析，不被当作硬换行占位符', () => {
     // Raw-token detection must leave escaped entities and real NBSP as text.

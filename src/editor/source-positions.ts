@@ -1,7 +1,6 @@
 import { decodeHtmlEntities } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { markdownImageEnd, markdownLinkTargetEnd } from '../images/image-assets';
-import { EMPTY_PARAGRAPH_MARKDOWN } from './hard-break-placeholder';
 
 // Bound the search for the next visible character when syntax changes a run.
 const TEXT_LOOKAHEAD = 128;
@@ -10,30 +9,8 @@ const RAW_NODES = new Set(['preservedBlock', 'preservedInline', 'mathBlock', 'ma
 // source representation. Looking past ordinary prose made an encoded alert
 // marker ("[!NOTE]") jump to a later link and drift every following position.
 const SYNTAX_GAP_CHARS = new Set(['*', '_', '~', '`', '[', ']', '(', ')', '!', '<', '>', '|', '#', '+', '-', ' ', '\t', '\n', '\r']);
-const ENTITY_RE = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|lt|gt|quot|amp);/;
+const ENTITY_RE = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|lt|gt|quot|amp|nbsp);/;
 const BLOCKQUOTE_LINE_PREFIX_RE = /(?: {0,3}>[ \t]?)+/y;
-// MarkdownParagraph writes this exact prefix once for a paragraph made only of
-// hard breaks, then one `<br>` per break. The prefix has no rich-text node.
-const HARD_BREAK_PARAGRAPH_PREFIX = `${EMPTY_PARAGRAPH_MARKDOWN}<br>`;
-
-// ProseMirror nodes are immutable, and one paragraph is visited once per
-// hard-break child. Cache its classification so a long run is scanned once.
-const hardBreakOnlyParagraphs = new WeakMap<ProseMirrorNode, boolean>();
-
-function isHardBreakOnlyParagraph(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
-  if (!node || node.type.name !== 'paragraph' || node.childCount === 0) return false;
-  const cached = hardBreakOnlyParagraphs.get(node);
-  if (cached !== undefined) return cached;
-  let onlyHardBreaks = true;
-  for (let index = 0; index < node.childCount; index += 1) {
-    if (node.child(index).type.name !== 'hardBreak') {
-      onlyHardBreaks = false;
-      break;
-    }
-  }
-  hardBreakOnlyParagraphs.set(node, onlyHardBreaks);
-  return onlyHardBreaks;
-}
 
 interface TextRun {
   rich: number;
@@ -182,7 +159,7 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
     if (markdown[sourcePos] === '&') {
       const entity = ENTITY_RE.exec(markdown.slice(sourcePos, sourcePos + 16));
       if (entity) {
-        const decoded = decodeHtmlEntities(entity[0]);
+        const decoded = entity[0] === '&nbsp;' ? '\u00a0' : decodeHtmlEntities(entity[0]);
         if (decoded && text.startsWith(decoded, index)) {
           return { richLength: decoded.length, sourceLength: entity[0].length };
         }
@@ -264,7 +241,11 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
           : /\n? {0,3}(?:`{3,}|~{3,})[ \t]*(?=\n|$)/y);
         return false;
       }
-      if (!node.content.size) record(pos + 1, cursor);
+      // A synthetic trailing paragraph after a list has no source of its
+      // own. At EOF its zero-width run would steal the last item's boundary.
+      if (!node.content.size && !(parent === doc && index && cursor === markdown.length)) {
+        record(pos + 1, cursor);
+      }
     } else if (node.isText) {
       const verbatim = node.marks.some(mark => mark.type.name === 'code');
       // In **\*text** or **text**\* the first literal star belongs to the
@@ -311,22 +292,13 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
         if (node.marks.some(mark => mark.type.name === 'link')) skipOuterLinkSuffix();
       }
     } else if (node.type.name === 'hardBreak') {
-      if (isHardBreakOnlyParagraph(parent)) {
-        const start = cursor;
-        // Consume the serializer's leading placeholder only for the first
-        // child of a paragraph made solely of hard breaks, and only when the
-        // source really starts with the exact emitted prefix. Real NBSP text
-        // and escaped/HTML entities in ordinary paragraphs stay untouched.
-        if (index === 0 && markdown.startsWith(HARD_BREAK_PARAGRAPH_PREFIX, cursor)) {
-          cursor += EMPTY_PARAGRAPH_MARKDOWN.length;
-        }
-        skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
-        // The first break owns the placeholder prefix as part of its source
-        // encoding; every break in this paragraph owns the `<br>` it consumed.
-        if (cursor > start) record(pos, start, node.nodeSize, cursor - start);
-      } else {
-        skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
+      // Close the preceding mark before consuming the break. Leaving either
+      // behind shifts the next list marker or cell separator into visible text.
+      if (index && parent?.child(index - 1).marks.length) {
+        skip(/[*_~`]+(?=(?: {2,}|\\)?\n|<br\s*\/?>)/iy);
       }
+      const start = cursor;
+      if (skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy)) record(pos, start, node.nodeSize, cursor - start);
     } else if (node.type.name === 'horizontalRule') {
       skip(/\s*[-*_][ \t*_-]*(?=\n|$)/y);
     }

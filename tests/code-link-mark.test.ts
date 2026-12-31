@@ -62,28 +62,30 @@ function linkedCodeNodes(editor: Editor): LinkedCodeNode[] {
 }
 
 describe('行内代码标记的 schema 约束', () => {
-  it('code 继续排斥运行时 schema 中除 code 与 link 外的每个标记，且不与 link 相互排斥', () => {
-    const editor = mount('');
-    const { marks } = editor.schema;
-    const code = marks.code;
-    const link = marks.link;
-    expect(code).toBeDefined();
-    expect(link).toBeDefined();
+  it('行内代码可嵌入链接和强调，继续排斥重复代码和 angleText', () => {
+    const { marks } = mount('').schema;
+    const allowed = Object.values(marks).filter(mark => !marks.code.excludes(mark)).map(mark => mark.name);
+    expect(allowed.sort()).toEqual(['bold', 'italic', 'link', 'strike']);
+    for (const name of allowed) expect(marks[name].excludes(marks.code)).toBe(false);
+  });
 
-    // Every mark except code and link. A new mark registered in the schema is
-    // not excluded by `code` until LullquillCode.excludes lists it, so this
-    // inventory and the loop below fail until the new mark is handled.
-    const others = Object.values(marks)
-      .filter(type => type !== code && type !== link)
-      .map(type => type.name)
-      .sort();
-    expect(others).toEqual(['angleText', 'bold', 'italic', 'strike']);
-    for (const name of others) {
-      expect(code.excludes(marks[name]!), `code 必须继续排斥 ${name}`).toBe(true);
-    }
-    expect(code.excludes(code)).toBe(true);
-    expect(code.excludes(link)).toBe(false);
-    expect(link.excludes(code)).toBe(false);
+  it.each([
+    '**`code`**', '*`code`*', '~~`code`~~', '[**`代码`**](url)',
+    '[***`代码`***](url)', '[~~`代码`~~](url)', '[`  code  `](url)',
+    '[`  `](url)', '[`` ` ``](url)', '[` `` `](url)', '[` foo`](u)[`bar `](v)',
+    '[**`` ` ``**](url)', '[~~``` `` ```~~](url)', '[***``a`b``***](url "标题")',
+    '[前`  foo  `后](url)', '[`  foo  `](url "标题")',
+  ])('嵌套行内代码、空格和反引号往返时保留所有标记，%s', raw => {
+    const editor = mount(raw);
+    expectSchemaValid(editor);
+    const before = editor.state.doc;
+    expect(editor.view.dom.querySelector('code')).not.toBeNull();
+    if (raw.startsWith('[')) expect(editor.view.dom.querySelector('a code')).not.toBeNull();
+    const saved = editor.getMarkdown();
+    editor.commands.setContent(saved, { contentType: 'markdown' });
+    expectSchemaValid(editor);
+    expect(editor.state.doc.eq(before)).toBe(true);
+    expect(editor.getMarkdown()).toBe(saved);
   });
 });
 
@@ -258,8 +260,8 @@ describe('相邻行内代码节点的 Markdown 序列化边界', () => {
     expect(normalizeMarkdown(reopened.getMarkdown())).toBe(saved);
   });
 
-  // The wrapper lives on the Markdown manager, so every block renderer that
-  // serializes inline children goes through it. Heading, list, task and quote
+  // The document renderer prepares inline code in all blocks before
+  // serializing their children. Heading, list, task and quote
   // renderers add a trailing blank line/paragraph in their raw output; the
   // normalized file and the reopened document are what must stay stable.
   const exactContexts: Array<{ label: string; markdown: string; saved: string; linked: LinkedCodeNode[] }> = [
@@ -452,7 +454,7 @@ describe('含图片选区的标记活跃判断按新规则区分 link 与其它�
     expect(isMarkActiveIgnoringImages(editor.state, 'code')).toBe(false);
   });
 
-  it('带链接的行内代码计入 link，code 仍被其它标记排斥', () => {
+  it('带链接的行内代码计入 link，未加粗的代码不计入粗体', () => {
     const url = 'https://example.org';
     const linkedCode = mount(`[![图](a.png)](${url})[\`代码\`](${url})\n`);
     expectSchemaValid(linkedCode);
@@ -460,8 +462,6 @@ describe('含图片选区的标记活跃判断按新规则区分 link 与其它�
     expect(isMarkActiveIgnoringImages(linkedCode.state, 'link')).toBe(true);
     expect(isMarkActiveIgnoringImages(linkedCode.state, 'code')).toBe(true);
 
-    // code still excludes bold, so code text alongside bold text does not
-    // count against a bold query on a selection that also holds an image.
     const bold = mount(`[![图](a.png)](${url})**粗体**\`代码\`\n`);
     expectSchemaValid(bold);
     expect(inlineRuns(bold)).toEqual([
@@ -469,7 +469,7 @@ describe('含图片选区的标记活跃判断按新规则区分 link 与其它�
       { text: '代码', marks: ['code'] },
     ]);
     bold.commands.setTextSelection({ from: 1, to: bold.state.doc.content.size - 1 });
-    expect(isMarkActiveIgnoringImages(bold.state, 'bold')).toBe(true);
+    expect(isMarkActiveIgnoringImages(bold.state, 'bold')).toBe(false);
     expect(isMarkActiveIgnoringImages(bold.state, 'link')).toBe(false);
   });
 });

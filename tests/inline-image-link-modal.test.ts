@@ -1421,7 +1421,6 @@ describe('链接弹窗的选区边界和确认后的光标', () => {
   it.each([
     ['公式', ' $x$', 6],
     ['脚注', ' [^1]\n\n[^1]: note', 6],
-    ['引用式图片', ' ![图][i]\n\n[i]: a.png', 6],
     ['段尾硬换行', '<br>', 5],
     ['段尾多个硬换行', '<br><br><br>', 7],
     ['段落分隔', '\n\nDEF', 6],
@@ -1431,6 +1430,52 @@ describe('链接弹窗的选区边界和确认后的光标', () => {
     dialogButton('确定').click();
     await pending;
     expect(mounted.session.getCurrentMarkdown()).toBe('[ABC](' + b + ')' + suffix + '\n');
+  });
+
+  it('引用式图片与相邻文字都能修改地址，定义和原始标签保持不变', async () => {
+    const md = title + ' ![图][i]\n\n[i]: <图 片.png> "标题"';
+    const { mounted, editor, pending } = await dialogFor(md, 1, 6);
+    await setField('link-href', b);
+    dialogButton('确定').click();
+    await pending;
+    const saved = mounted.session.getCurrentMarkdown();
+    expect(saved).toBe(`[ABC](${b}) [![图][i]](${b})\n\n[i]: <图 片.png> "标题"\n`);
+    expect(editor.view.dom.querySelector('[data-preserved="reference-image"]')?.closest('a')?.getAttribute('href')).toBe(b);
+    const reference = editor.state.doc.nodeAt(5)!;
+    setContent(editor, saved);
+    // Markdown moves the separator outside the link. Both visible targets
+    // and the reference's original attributes must still match.
+    expect(editor.state.doc.nodeAt(5)?.eq(reference)).toBe(true);
+    expect(editor.state.doc.firstChild?.textContent).toBe('ABC ');
+    expect(editor.view.dom.querySelector('a')?.getAttribute('href')).toBe(b);
+    expect(mounted.session.getCurrentMarkdown()).toBe(saved);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('只选引用式图片时添加、修改和移除链接均保留图片和定义', async () => {
+    const md = '![图][i]\n\n[i]: a.png';
+    const { mounted, editor, pending } = await dialogFor(md, 1, 2);
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-text', '忽略这段文字');
+    await setField('link-href', a);
+    dialogButton('确定').click();
+    await pending;
+    for (const [from, to] of [[a, b], [b, '']]) {
+      const saved = mounted.session.getCurrentMarkdown();
+      expect(saved).toBe(`[![图][i]](${from})\n\n[i]: a.png\n`);
+      setContent(editor, saved);
+      selectTextRange(editor, 1, 2);
+      const edit = startOpenLinkModal();
+      await waitForLinkDialog();
+      expect(dialogInput('link-href').value).toBe(from);
+      if (to) await setField('link-href', to);
+      dialogButton(to ? '确定' : '移除链接').click();
+      await edit;
+      expect(() => editor.state.doc.check()).not.toThrow();
+    }
+    expect(mounted.session.getCurrentMarkdown()).toBe(md + '\n');
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(`[![图][i]](${b})\n\n[i]: a.png\n`);
   });
 
   it.each([
@@ -1491,7 +1536,7 @@ describe('链接弹窗拒绝替换非文字行内内容或跨段落选区', () =
     dialogButton('确定').click();
     await pending;
 
-    expect(toast).toHaveBeenCalledWith(rejection, 'info');
+    expect(toast).toHaveBeenCalledWith(_label === '引用式图片' ? '选区包含图片，无法替换为链接文字' : rejection, 'info');
     expect(editor.state.doc.toJSON()).toEqual(before);
     expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
   });
@@ -1577,7 +1622,6 @@ describe('链接标记只作用于文字与图片', () => {
   it.each([
     ['公式', ' $x$', 6, '[data-math="inline"]', ['mathInline']],
     ['脚注引用', ' [^1]\n\n[^1]: note', 6, 'sup[data-footnote-ref]', ['preservedInline']],
-    ['引用式图片', ' ![图][i]\n\n[i]: a.png', 6, '[data-preserved="reference-image"]', ['preservedInline']],
     ['硬换行', '<br>', 5, 'br:not(.ProseMirror-trailingBreak)', ['hardBreak']],
     ['连续硬换行', '<br><br><br>', 7, 'br:not(.ProseMirror-trailingBreak)', ['hardBreak', 'hardBreak', 'hardBreak']],
   ] as const)('从已有链接扩选到%s只改地址：叶子无 link 标记、DOM 无外层链接且保存不变', async (
@@ -1736,14 +1780,6 @@ describe('链接预检避免无目标的无操作事务', () => {
       select: editor => inlineNodeRange(
         editor,
         node => node.type.name === 'preservedInline' && node.attrs.kind === 'footnote-ref',
-      ),
-    },
-    {
-      label: '引用式图片',
-      markdown: '甲 ![图][i] 乙\n\n[i]: a.png\n',
-      select: editor => inlineNodeRange(
-        editor,
-        node => node.type.name === 'preservedInline' && node.attrs.kind === 'reference-image',
       ),
     },
     {
@@ -1961,8 +1997,7 @@ describe('链接预检避免无目标的无操作事务', () => {
       afterLinks: [{ text: '代码', marks: ['code', 'link'], href: newHref }],
     },
     {
-      // Bold and code never share a text node (code still excludes bold), but
-      // both may live in one link label. A caret inside the code part edits the
+      // A caret inside the code part of a mixed label edits the
       // whole active link and keeps the bold text's markup.
       label: '粗体与行内代码混排的链接，光标在代码部分',
       markdown: '[**粗体** `代码`](https://a.example)\n',

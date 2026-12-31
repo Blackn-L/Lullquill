@@ -16,6 +16,7 @@ import { insertTextareaTextUndoable, replaceWholeTextareaUndoable, type Textarea
 import { outputDocument, type OutputCommand } from './export/output';
 import { ImageAssetController } from './images/image-asset-controller';
 import {
+  isInlineImage,
   renameRichImageReferences,
   replaceImageReferencesInMarkdown,
   type ImageReferenceMatchOptions,
@@ -119,7 +120,7 @@ function inspectSelectedInlineContent(
   let hasOtherContent = false;
   if (from >= to) return { imagePositions, hasOtherContent };
   doc.nodesBetween(from, to, (node, pos) => {
-    if (node.type.name === 'image') {
+    if (isInlineImage(node)) {
       imagePositions.push(pos);
       return false;
     }
@@ -3837,7 +3838,7 @@ export class LullquillApp {
     const firstImage = imageOnlySelection
       ? docAtOpen.nodeAt(selectedInline.imagePositions[0])
       : null;
-    const imageLink = firstImage?.type.name === 'image'
+    const imageLink = firstImage && isInlineImage(firstImage)
       ? firstImage.marks.find(mark => mark.type.name === 'link') ?? null
       : null;
     const imageHref = imageLink ? String(imageLink.attrs.href ?? '') : '';
@@ -3938,7 +3939,7 @@ export class LullquillApp {
               }
               return false;
             }
-            if (node.type.name === 'image') {
+            if (isInlineImage(node)) {
               const existingLink = node.marks.find(mark => mark.type === linkType);
               if (!existingLink || String(existingLink.attrs.href ?? '') !== nextHref) {
                 hasActionableTarget = true;
@@ -3978,7 +3979,7 @@ export class LullquillApp {
             if (
               node.isInline &&
               !node.isText &&
-              node.type.name !== 'image' &&
+              !isInlineImage(node) &&
               node.marks.some(mark => mark.type === linkType)
             ) {
               leafPositions.push(pos);
@@ -3987,7 +3988,7 @@ export class LullquillApp {
           });
           // Stock setLink marks every inline node in the range. Only text and
           // images can represent a link in both the editor DOM and Markdown;
-          // strip the transient marks from formulas, notes, reference images,
+          // strip the transient marks from formulas, notes,
           // hard breaks and other inline leaves in the same transaction.
           for (const pos of leafPositions) tr.removeNodeMark(pos, linkType);
           return true;
@@ -4066,7 +4067,7 @@ export class LullquillApp {
       applyLinkMark('set', href);
     } else {
       if (selectedTextContent.hasNonTextInline || selectedTextContent.crossesBlockBoundary) {
-        // Replacing this range would delete formulas, notes, reference images,
+        // Replacing this range would delete formulas, notes,
         // hard breaks or paragraph separators. Leave the document untouched.
         this.toast('选区包含公式、脚注、换行或跨段落内容，无法替换为链接文字', 'info');
         currentEditor.commands.focus();

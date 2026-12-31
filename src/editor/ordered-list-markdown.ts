@@ -72,7 +72,7 @@ function splitItemContent(contentLines: string[]): { paragraphLines: string[]; b
       blockLines.push(line);
       continue;
     }
-    if (line.trim() === '') {
+    if (/^[ \t]*$/.test(line)) {
       reachedBlockBoundary = true;
       blockLines.push(line);
       continue;
@@ -171,10 +171,11 @@ function inspectList(src: string, offset: number, first: OrderedLineMatch) {
   const perIndent = new Map<number, 'ordered' | 'task'>();
   let nextMarker: string | null = null;
   let skippedTasks = 0;
-  let needsNestedLexer = false;
+  let needsNestedLexer = first.content.includes('\u00a0');
   while (offset < src.length) {
     const { text, end } = readLine(src, offset);
     offset = end;
+    if (text.includes('\u00a0')) needsNestedLexer = true;
     const trimmed = text.trimStart();
     if (fence) {
       if (closingFence(trimmed, fence)) fence = null;
@@ -261,7 +262,7 @@ function tokenizeOrderedList(
     let blanks = 0;
     while (offset < src.length) {
       const next = readLine(src, offset);
-      if (next.text.trim() === '') {
+      if (/^[ \t]*$/.test(next.text)) {
         blanks += 1;
         offset = next.end;
         continue;
@@ -287,11 +288,11 @@ function tokenizeOrderedList(
     }
     const { paragraphLines, blockLines } = splitItemContent(itemLines);
     const itemTokens: MarkdownToken[] = [];
-    const mainText = paragraphLines.join('\n').trim();
+    const mainText = paragraphLines.join('\n').replace(/^[ \t\n]+|[ \t\n]+$/g, '');
     if (mainText) {
       itemTokens.push({ type: 'paragraph', raw: mainText, tokens: lexer.inlineTokens(mainText) });
     }
-    const additionalContent = blockLines.join('\n').trim();
+    const additionalContent = blockLines.join('\n').replace(/^[ \t\n]+|[ \t\n]+$/g, '');
     if (additionalContent) {
       itemTokens.push(...lexer.blockTokens(additionalContent));
     }
