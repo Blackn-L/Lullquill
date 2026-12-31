@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
+import { closeHistory, redoDepth, undoDepth } from '@tiptap/pm/history';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { AllSelection, NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { desktop } from '../src/bridge';
@@ -1158,7 +1159,7 @@ describe('链接弹窗等待期间文档被另存更新', () => {
     else dialogButton('确定').click();
     await expect(pending).resolves.toBeUndefined();
 
-    expect(toast).toHaveBeenCalledWith(staleMessage, 'info');
+    expect(toast).toHaveBeenCalledWith(staleMessage, 'info', { hold: true });
     expect(editor.state.doc).toBe(afterSaveDoc);
     expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a-1.png'] }] });
     expect(imageInfo(editor)).toEqual([{
@@ -1181,7 +1182,7 @@ describe('链接弹窗等待期间文档被另存更新', () => {
     dialogButton('取消').click();
     await expect(pending).resolves.toBeUndefined();
 
-    expect(toast).not.toHaveBeenCalledWith(staleMessage, 'info');
+    expect(toast).not.toHaveBeenCalledWith(staleMessage, 'info', { hold: true });
     expect(editor.state.doc).toBe(afterSaveDoc);
     expect(imageInfo(editor)).toEqual([{
       src: 'assets/a-1.png', marks: ['link'], href: 'https://old.example',
@@ -1396,5 +1397,817 @@ describe('纯文字链接弹窗保持原有编辑行为', () => {
     await openLegacyInjected(mounted, { text: 'https://example.com/x', href: 'https://example.com/x' });
 
     expect(mounted.session.getCurrentMarkdown()).toBe('甲[https://example.com/x](https://example.com/x)乙\n');
+  });
+});
+
+describe('链接弹窗的选区边界和确认后的光标', () => {
+  const a = 'https://a.example';
+  const b = 'https://b.example';
+  const image = '[![图](a.png)](' + a + ')';
+  const title = '[ABC](' + a + ')';
+
+  async function dialogFor(md: string, from: number, to: number) {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, md + '\n');
+    selectTextRange(editor, from, to);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    return { mounted, editor, pending };
+  }
+
+  it.each([
+    ['公式', ' $x$', 6],
+    ['脚注', ' [^1]\n\n[^1]: note', 6],
+    ['引用式图片', ' ![图][i]\n\n[i]: a.png', 6],
+    ['段尾硬换行', '<br>', 5],
+    ['段尾多个硬换行', '<br><br><br>', 7],
+    ['段落分隔', '\n\nDEF', 6],
+  ] as const)('从已有链接扩选到%s，只改地址应保留内容', async (_, suffix, to) => {
+    const { mounted, pending } = await dialogFor(title + suffix, 1, to);
+    await setField('link-href', b);
+    dialogButton('确定').click();
+    await pending;
+    expect(mounted.session.getCurrentMarkdown()).toBe('[ABC](' + b + ')' + suffix + '\n');
+  });
+
+  it.each([
+    ['图片在后', title + image, 2, 3],
+    ['图片在前', image + title, 3, 4],
+  ] as const)('%s且图文同址，选中部分文字直接确定不会重复文字', async (_, md, from, to) => {
+    const { mounted, pending } = await dialogFor(md, from, to);
+    dialogButton('确定').click();
+    await pending;
+    expect(mounted.session.getCurrentMarkdown()).toBe(md + '\n');
+  });
+
+  it('选中两个相邻链接中的第二个，直接确定后保留各自的地址', async () => {
+    const md = title + '[DEF](' + b + ')';
+    const { mounted, pending } = await dialogFor(md, 4, 7);
+    dialogButton('确定').click();
+    await pending;
+    expect(mounted.session.getCurrentMarkdown()).toBe(md + '\n');
+  });
+
+  it.each(['确定', '移除链接'])('光标在链接图片后，点击「%s」再回车不删图', async action => {
+    const { editor, pending } = await dialogFor(image, 2, 2);
+    if (action === '确定') await setField('link-href', b);
+    dialogButton(action).click();
+    await pending;
+    editor.commands.enter();
+    expect(imageInfo(editor)).toHaveLength(1);
+  });
+});
+
+describe('链接弹窗拒绝替换非文字行内内容或跨段落选区', () => {
+  const b = 'https://b.example';
+  const rejection = '选区包含公式、脚注、换行或跨段落内容，无法替换为链接文字';
+  const noEffect = '选区中的内容无法添加链接';
+
+  it.each([
+    ['公式', '[ABC](https://a.example) $x$', false],
+    ['脚注引用', '[ABC](https://a.example) [^1]\n\n[^1]: note', false],
+    ['引用式图片', '[ABC](https://a.example) ![图][i]\n\n[i]: a.png', false],
+    ['硬换行', '[ABC](https://a.example)<br>', false],
+    ['连续硬换行', '[ABC](https://a.example)<br><br><br>', false],
+    ['段落分隔', '[ABC](https://a.example)\n\nDEF', true],
+  ] as const)('%s：确实修改显示文字时拒绝替换并提示 info，文档不变', async (_label, markdown, acrossParagraphs) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, markdown + '\n');
+    const to = acrossParagraphs
+      ? editor.state.doc.content.size - 1
+      : editor.state.doc.firstChild!.nodeSize - 1;
+    selectTextRange(editor, 1, to);
+    const before = editor.state.doc.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    toast.mockClear();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-text', '替换文字');
+    await setField('link-href', b);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith(rejection, 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+  });
+
+  it.each([
+    ['公式', '甲 $x$ 乙', 'mathInline'],
+    ['硬换行', '甲<br>乙', 'hardBreak'],
+  ] as const)('只选中%s：占位空格不算纯空白，只填地址不回填网址或删除节点', async (_label, markdown, nodeName) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, markdown + '\n');
+    let atomPos = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (atomPos < 0 && node.type.name === nodeName) atomPos = pos;
+    });
+    expect(atomPos).toBeGreaterThan(0);
+    selectTextRange(editor, atomPos, atomPos + 1);
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    toast.mockClear();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value).toBe(' ');
+    await setField('link-href', b);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith(noEffect, 'info');
+    expect(toast).not.toHaveBeenCalledWith(rejection, 'info');
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+  });
+
+  it('只跨段的空白选区只填地址：拒绝退回网址文字，段落不合并', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '甲   \n\n   乙\n');
+    selectTextRange(editor, 2, 10);
+    const before = editor.state.doc.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    toast.mockClear();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', b);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith(rejection, 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+  });
+
+  it('不含非文字内容且不跨段的纯文字选区仍按原行为重建显示文字', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, 'Hello world\n');
+    selectTextRange(editor, 1, 6);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value).toBe('Hello');
+    await setField('link-text', 'New');
+    await setField('link-href', b);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(mounted.session.getCurrentMarkdown()).toBe('[New](https://b.example) world\n');
+  });
+});
+
+describe('链接标记只作用于文字与图片', () => {
+  const oldHref = 'https://a.example';
+  const newHref = 'https://b.example';
+  const noEffect = '选区中的内容无法添加链接';
+
+  function leafMarks(editor: Editor): Array<{ type: string; marks: string[] }> {
+    const leaves: Array<{ type: string; marks: string[] }> = [];
+    editor.state.doc.descendants(node => {
+      if (node.isInline && !node.isText && node.type.name !== 'image') {
+        leaves.push({ type: node.type.name, marks: node.marks.map(mark => mark.type.name) });
+      }
+    });
+    return leaves;
+  }
+
+  it.each([
+    ['公式', ' $x$', 6, '[data-math="inline"]', ['mathInline']],
+    ['脚注引用', ' [^1]\n\n[^1]: note', 6, 'sup[data-footnote-ref]', ['preservedInline']],
+    ['引用式图片', ' ![图][i]\n\n[i]: a.png', 6, '[data-preserved="reference-image"]', ['preservedInline']],
+    ['硬换行', '<br>', 5, 'br:not(.ProseMirror-trailingBreak)', ['hardBreak']],
+    ['连续硬换行', '<br><br><br>', 7, 'br:not(.ProseMirror-trailingBreak)', ['hardBreak', 'hardBreak', 'hardBreak']],
+  ] as const)('从已有链接扩选到%s只改地址：叶子无 link 标记、DOM 无外层链接且保存不变', async (
+    _label, suffix, to, domSelector, expectedLeafTypes,
+  ) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, `[ABC](${oldHref})${suffix}\n`);
+    selectTextRange(editor, 1, to);
+    toast.mockClear();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    const leaves = leafMarks(editor);
+    expect(leaves.map(leaf => leaf.type)).toEqual(expectedLeafTypes);
+    expect(leaves.every(leaf => !leaf.marks.includes('link'))).toBe(true);
+    let linkedTextHref: string | null = null;
+    editor.state.doc.descendants(node => {
+      const link = node.isText ? node.marks.find(mark => mark.type.name === 'link') : undefined;
+      if (link) linkedTextHref = String(link.attrs.href ?? '');
+    });
+    expect(linkedTextHref).toBe(newHref);
+    const domLeaves = Array.from(editor.view.dom.querySelectorAll<HTMLElement>(domSelector));
+    expect(domLeaves).toHaveLength(expectedLeafTypes.length);
+    for (const leaf of domLeaves) {
+      expect(leaf.closest('a')).toBeNull();
+    }
+    expect(mounted.session.getCurrentMarkdown()).toBe(`[ABC](${newHref})${suffix}\n`);
+    expect(toast).not.toHaveBeenCalledWith(noEffect, 'info');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('只选中一个公式并添加链接：文档不变并提示 info', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '甲 $x$ 乙\n');
+    let atomPos = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (atomPos < 0 && node.type.name === 'mathInline') atomPos = pos;
+    });
+    expect(atomPos).toBeGreaterThan(0);
+    selectTextRange(editor, atomPos, atomPos + 1);
+    const before = editor.state.doc.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    toast.mockClear();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith(noEffect, 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(leafMarks(editor)).toEqual([{ type: 'mathInline', marks: [] }]);
+    expect(editor.view.dom.querySelector('a')).toBeNull();
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('只选中一张图片并添加链接：图片仍带 link 标记且不提示无法添加', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '![图](assets/a.png)\n');
+    selectImage(editor);
+    toast.mockClear();
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: newHref }]);
+    expect(editor.view.dom.querySelector('a img[src]')).not.toBeNull();
+    expect(toast).not.toHaveBeenCalledWith(noEffect, 'info');
+    expect(mounted.session.getCurrentMarkdown()).toBe(`[![图](assets/a.png)](${newHref})\n`);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+});
+
+describe('链接预检避免无目标的无操作事务', () => {
+  const oldHref = 'https://a.example';
+  const newHref = 'https://b.example';
+  const noEffect = '选区中的内容无法添加链接';
+  const blockedLinkNotice = '无法修改行内代码中的链接地址';
+  const partialLinkNotice = '行内代码中的链接地址未能修改';
+
+  function prepareCleanFixture(markdown: string): { mounted: AppRecord; editor: Editor } {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, markdown);
+    mounted.session.markSaved(mounted.session.getCurrentMarkdown(), editor.state.doc, null);
+    editor.view.dispatch(closeHistory(editor.state.tr));
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBeGreaterThan(0);
+    return { mounted, editor };
+  }
+
+  function inlineNodeRange(
+    editor: Editor,
+    predicate: (node: ProseMirrorNode) => boolean,
+  ): [number, number] {
+    let range: [number, number] | null = null;
+    editor.state.doc.descendants((node, pos) => {
+      if (!range && node.isInline && predicate(node)) range = [pos, pos + node.nodeSize];
+      return !range;
+    });
+    expect(range).not.toBeNull();
+    return range!;
+  }
+
+  function atomWithSurroundingSpaces(editor: Editor, typeName: string): [number, number] {
+    const [pos, end] = inlineNodeRange(editor, node => node.type.name === typeName);
+    expect(end - pos).toBe(1);
+    expect(editor.state.doc.textBetween(pos - 1, pos)).toMatch(/^\s$/u);
+    expect(editor.state.doc.textBetween(pos + 1, pos + 2)).toMatch(/^\s$/u);
+    return [pos - 1, pos + 2];
+  }
+
+  function infoMessages(): unknown[][] {
+    return toast.mock.calls.filter(([, kind]) => kind === 'info');
+  }
+
+  function textLinkDetails(editor: Editor): Array<{ text: string; marks: string[]; href: string | null }> {
+    const result: Array<{ text: string; marks: string[]; href: string | null }> = [];
+    editor.state.doc.descendants(node => {
+      if (!node.isText) return;
+      const link = node.marks.find(mark => mark.type.name === 'link');
+      result.push({
+        text: node.text ?? '',
+        marks: node.marks.map(mark => mark.type.name).sort(),
+        href: link ? String(link.attrs.href ?? '') : null,
+      });
+    });
+    return result;
+  }
+
+  const noTargetCases: Array<{
+    label: string;
+    markdown: string;
+    select: (editor: Editor) => [number, number];
+  }> = [
+    {
+      label: '公式',
+      markdown: '甲 $x$ 乙\n',
+      select: editor => inlineNodeRange(editor, node => node.type.name === 'mathInline'),
+    },
+    {
+      label: '硬换行',
+      markdown: '甲<br>乙\n',
+      select: editor => inlineNodeRange(editor, node => node.type.name === 'hardBreak'),
+    },
+    {
+      label: '脚注引用',
+      markdown: '甲 [^1] 乙\n\n[^1]: note\n',
+      select: editor => inlineNodeRange(
+        editor,
+        node => node.type.name === 'preservedInline' && node.attrs.kind === 'footnote-ref',
+      ),
+    },
+    {
+      label: '引用式图片',
+      markdown: '甲 ![图][i] 乙\n\n[i]: a.png\n',
+      select: editor => inlineNodeRange(
+        editor,
+        node => node.type.name === 'preservedInline' && node.attrs.kind === 'reference-image',
+      ),
+    },
+    {
+      label: '行内代码',
+      markdown: '甲 `代码文字` 乙\n',
+      select: editor => inlineNodeRange(
+        editor,
+        node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
+      ),
+    },
+    {
+      label: '空格 + 公式 + 空格',
+      markdown: '甲 $x$ 乙\n',
+      select: editor => atomWithSurroundingSpaces(editor, 'mathInline'),
+    },
+    {
+      label: '空格 + 硬换行 + 空格',
+      markdown: '甲 <br> 乙\n',
+      select: editor => atomWithSurroundingSpaces(editor, 'hardBreak'),
+    },
+  ];
+
+  it.each(noTargetCases)('只选中 $label 并确认链接：提示未生效，不建事务、不置脏、不写历史、不改 DOM', async ({ markdown, select }) => {
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    const [from, to] = select(editor);
+    selectTextRange(editor, from, to);
+    const docBefore = editor.state.doc;
+    const jsonBefore = docBefore.toJSON();
+    const selectionBefore = editor.state.selection.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
+    expect(historyBefore).toBeGreaterThan(0);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([[noEffect, 'info']]);
+    expect(editor.state.doc).toBe(docBefore);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(editor.state.selection.$from.doc).toBe(editor.state.doc);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    // The pre-existing real edit is still the next undo target; no ghost event
+    // sits on top of the stack, and redo restores the untouched baseline.
+    expect(editor.can().undo()).toBe(true);
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.toJSON()).not.toEqual(jsonBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+  });
+
+  it('成功给文字添加链接：只新增一条可撤销、可重做的事件，不出现无生效提示', async () => {
+    const { mounted, editor } = prepareCleanFixture('甲文字乙\n');
+    selectTextRange(editor, 2, 4);
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value).toBe('文字');
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    const linked = `甲[文字](${newHref})乙\n`;
+    expect(mounted.session.getCurrentMarkdown()).toBe(linked);
+    expect(infoMessages()).toEqual([]);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe('甲文字乙\n');
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(linked);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('成功给图片添加链接：只新增一条可撤销、可重做的事件，不出现无生效提示', async () => {
+    const { mounted, editor } = prepareCleanFixture('![图](assets/a.png)\n');
+    selectImage(editor);
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    const linked = `[![图](assets/a.png)](${newHref})\n`;
+    expect(mounted.session.getCurrentMarkdown()).toBe(linked);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: newHref }]);
+    expect(infoMessages()).toEqual([]);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe('![图](assets/a.png)\n');
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: [], href: null }]);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(linked);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: newHref }]);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  const blockedCodeCases: Array<{
+    label: string;
+    markdown: string;
+    select: (editor: Editor) => [number, number];
+  }> = [
+    {
+      label: '光标在代码链接文字中',
+      markdown: '[`代码`](https://a.example)\n',
+      select: editor => {
+        const [from, to] = inlineNodeRange(
+          editor,
+          node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
+        );
+        expect(to - from).toBeGreaterThan(1);
+        return [from + 1, from + 1];
+      },
+    },
+    {
+      label: '整段代码链接文字',
+      markdown: '[`代码`](https://a.example)\n',
+      select: editor => inlineNodeRange(
+        editor,
+        node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
+      ),
+    },
+    {
+      label: '加粗代码链接文字',
+      markdown: '[**`代码`**](https://a.example)\n',
+      select: editor => inlineNodeRange(
+        editor,
+        node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
+      ),
+    },
+  ];
+
+  it.each(blockedCodeCases)('$label 改地址：提示无法修改，不建事务、不置脏、不写历史、不改 DOM', async ({ markdown, select }) => {
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    const [from, to] = select(editor);
+    selectTextRange(editor, from, to);
+    const docBefore = editor.state.doc;
+    const jsonBefore = docBefore.toJSON();
+    const selectionBefore = editor.state.selection.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    const linksBefore = textLinkDetails(editor);
+    expect(linksBefore).toHaveLength(1);
+    expect(linksBefore[0]).toMatchObject({ text: '代码', href: oldHref });
+    expect(linksBefore[0].marks).toContain('link');
+    expect(linksBefore[0].marks).toContain('code');
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([[blockedLinkNotice, 'info']]);
+    expect(editor.state.doc).toBe(docBefore);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(textLinkDetails(editor)).toEqual(linksBefore);
+    expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    // Markdown can parse [`code`](href) as link+code, a combination the schema
+    // already considers invalid before this dialog opens, so doc.check() is
+    // intentionally not asserted for linked-code fixtures.
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.toJSON()).not.toEqual(jsonBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+  });
+
+  it('全选代码链接与普通文字改地址：只更新普通文字、提示代码链接未修改，且一次撤销恢复', async () => {
+    const original = '[`代码`](https://a.example) 正常文字\n';
+    const partial = '[`代码`](https://a.example) [正常文字](https://b.example)\n';
+    const { mounted, editor } = prepareCleanFixture(original);
+    selectAll(editor);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: oldHref },
+      { text: ' 正常文字', marks: [], href: null },
+    ]);
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([[partialLinkNotice, 'info']]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(partial);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: oldHref },
+      { text: ' 正常文字', marks: ['link'], href: newHref },
+    ]);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(original);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: oldHref },
+      { text: ' 正常文字', marks: [], href: null },
+    ]);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(partial);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+  });
+
+  function expectPriorHistoryIntact(
+    editor: Editor,
+    jsonBefore: unknown,
+    historyBefore: number,
+    redoBefore: number,
+  ): void {
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.toJSON()).not.toEqual(jsonBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+  }
+
+  it.each([
+    {
+      label: '普通文字',
+      markdown: '[`代码`](https://a.example) [正常](https://b.example)\n',
+      target: '正常',
+      targetIsImage: false,
+    },
+    {
+      label: '粗体文字',
+      markdown: '[`代码`](https://a.example) [**正常**](https://b.example)\n',
+      target: '正常',
+      targetIsImage: false,
+    },
+    {
+      label: '图片',
+      markdown: '[`代码`](https://a.example) [![图](a.png)](https://b.example)\n',
+      target: '图',
+      targetIsImage: true,
+    },
+  ])('$label 已满足目标但代码链接受阻：全选改地址不建事务、不置脏、不写历史，只提示代码链接无法修改', async ({
+    markdown, target, targetIsImage,
+  }) => {
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    selectAll(editor);
+    const docBefore = editor.state.doc;
+    const jsonBefore = docBefore.toJSON();
+    const selectionBefore = editor.state.selection.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
+    const targetSatisfied = targetIsImage
+      ? imageInfo(editor).some(item => item.src === 'a.png' && item.href === newHref)
+      : textLinkDetails(editor).some(item => item.text.includes(target) && item.href === newHref);
+    expect(targetSatisfied).toBe(true);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([[blockedLinkNotice, 'info']]);
+    expect(editor.state.doc).toBe(docBefore);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
+  });
+
+  it('所有目标都已满足时全选不改地址直接确认：不建事务、不提示、不置脏', async () => {
+    const markdown = '[甲](https://b.example) [乙](https://b.example)\n';
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    selectAll(editor);
+    const docBefore = editor.state.doc;
+    const jsonBefore = docBefore.toJSON();
+    const selectionBefore = editor.state.selection.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([]);
+    expect(editor.state.doc).toBe(docBefore);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+    expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
+  });
+
+  it('已有满足目标但另有待更新文字：照常提交事务并提示代码链接未修改，一次撤销恢复可见变化', async () => {
+    const original = '[`代码`](https://a.example) [正常](https://b.example) 其它\n';
+    const { mounted, editor } = prepareCleanFixture(original);
+    selectAll(editor);
+    const linksBefore = textLinkDetails(editor);
+    expect(linksBefore.find(item => item.text.includes('代码'))).toMatchObject({ href: oldHref });
+    expect(linksBefore.find(item => item.text.includes('正常'))).toMatchObject({ href: newHref });
+    expect(linksBefore.find(item => item.text.includes('其它'))?.href ?? null).toBeNull();
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([[partialLinkNotice, 'info']]);
+    const updated = mounted.session.getCurrentMarkdown();
+    expect(updated).not.toBe(original);
+    expect(mounted.session.isDirty()).toBe(true);
+    const linksAfter = textLinkDetails(editor);
+    expect(linksAfter.find(item => item.text.includes('代码'))).toMatchObject({ href: oldHref });
+    expect(linksAfter.find(item => item.text.includes('正常'))).toMatchObject({ href: newHref });
+    expect(linksAfter.filter(item => item.text.includes('其它')).every(item => item.href === newHref)).toBe(true);
+    expect(linksAfter.some(item => item.text.includes('其它') && item.href === newHref)).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(original);
+    expect(textLinkDetails(editor)).toEqual(linksBefore);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor)).toEqual(linksAfter);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+  });
+
+  it.each([
+    { label: '已链接空白加公式', markdown: '[ $x$ ](https://a.example)\n' },
+    { label: '仅空白链接加未链接行内代码', markdown: '[ ](https://a.example) `代码`\n' },
+  ])('$label：范围有 link 但没有被阻塞的代码链接，改地址提示无法添加链接且不建事务', async ({ markdown }) => {
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    selectAll(editor);
+    const docBefore = editor.state.doc;
+    const jsonBefore = docBefore.toJSON();
+    const selectionBefore = editor.state.selection.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([[noEffect, 'info']]);
+    expect(editor.state.doc).toBe(docBefore);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
+  });
+
+  it.each(blockedCodeCases)('$label 打开弹窗不改地址直接确认：不建事务、不提示、不置脏、不写历史', async ({ markdown, select }) => {
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    const [from, to] = select(editor);
+    selectTextRange(editor, from, to);
+    const docBefore = editor.state.doc;
+    const jsonBefore = docBefore.toJSON();
+    const selectionBefore = editor.state.selection.toJSON();
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    const linksBefore = textLinkDetails(editor);
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([]);
+    expect(editor.state.doc).toBe(docBefore);
+    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(textLinkDetails(editor)).toEqual(linksBefore);
+    expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
   });
 });

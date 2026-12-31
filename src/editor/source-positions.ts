@@ -16,12 +16,23 @@ const BLOCKQUOTE_LINE_PREFIX_RE = /(?: {0,3}>[ \t]?)+/y;
 // hard breaks, then one `<br>` per break. The prefix has no rich-text node.
 const HARD_BREAK_PARAGRAPH_PREFIX = `${EMPTY_PARAGRAPH_MARKDOWN}<br>`;
 
+// ProseMirror nodes are immutable, and one paragraph is visited once per
+// hard-break child. Cache its classification so a long run is scanned once.
+const hardBreakOnlyParagraphs = new WeakMap<ProseMirrorNode, boolean>();
+
 function isHardBreakOnlyParagraph(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
   if (!node || node.type.name !== 'paragraph' || node.childCount === 0) return false;
+  const cached = hardBreakOnlyParagraphs.get(node);
+  if (cached !== undefined) return cached;
+  let onlyHardBreaks = true;
   for (let index = 0; index < node.childCount; index += 1) {
-    if (node.child(index).type.name !== 'hardBreak') return false;
+    if (node.child(index).type.name !== 'hardBreak') {
+      onlyHardBreaks = false;
+      break;
+    }
   }
-  return true;
+  hardBreakOnlyParagraphs.set(node, onlyHardBreaks);
+  return onlyHardBreaks;
 }
 
 interface TextRun {

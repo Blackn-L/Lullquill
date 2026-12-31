@@ -27,13 +27,24 @@ const NOTICE_ID = 'lullquill-notice';
 interface Notice {
   message: string;
   kind: NoticeKind;
+  hold: boolean;
+}
+
+export interface NotifyOptions {
+  /**
+   * Keep this notice on screen for its full lifetime: ordinary notices that
+   * arrive meanwhile wait in the pending slot instead of replacing it.
+   */
+  hold?: boolean;
 }
 
 type NoticePhase = 'idle' | 'active' | 'closing';
 type ToasterRuntime = typeof import('./toaster-runtime');
 
 let phase: NoticePhase = 'idle';
+let activeNotice: Notice | null = null;
 let pending: Notice | null = null;
+let pendingHold: Notice | null = null;
 let dismissTimer: number | null = null;
 let removalObserver: MutationObserver | null = null;
 let removalFallback: number | null = null;
@@ -60,16 +71,35 @@ function stopWaitingForRemoval(): void {
   }
 }
 
+function queuePending(notice: Notice): void {
+  // Ordinary notices keep their single newest-wins slot. Held notices use a
+  // separate slot so a lower-priority arrival cannot discard one while the
+  // lazy view loads, a previous node closes, or another held notice is shown.
+  if (notice.hold) pendingHold = notice;
+  else pending = notice;
+}
+
+function takeNextPending(): Notice | null {
+  if (pendingHold) {
+    const next = pendingHold;
+    pendingHold = null;
+    return next;
+  }
+  const next = pending;
+  pending = null;
+  return next;
+}
+
 function finishClosing(): void {
   if (phase !== 'closing') {
     return;
   }
   stopWaitingForRemoval();
   phase = 'idle';
-  const next = pending;
-  pending = null;
+  activeNotice = null;
+  const next = takeNextPending();
   if (next) {
-    present(next.message, next.kind);
+    present(next);
   }
 }
 
@@ -102,16 +132,18 @@ function beginDismiss(): void {
   removalFallback = window.setTimeout(finishClosing, 800);
 }
 
-function present(message: string, kind: NoticeKind): void {
+function present(notice: Notice): void {
   if (!runtime || !viewMounted) {
-    pending = { message, kind };
+    queuePending(notice);
     return;
   }
   phase = 'active';
-  pending = null;
+  activeNotice = notice;
+  // Presenting a held notice keeps any ordinary notice queued behind it.
+  if (!notice.hold) pending = null;
   clearDismissTimer();
-  runtime.showNotice(NOTICE_ID, message, kind);
-  dismissTimer = window.setTimeout(beginDismiss, NOTICE_DURATION[kind]);
+  runtime.showNotice(NOTICE_ID, notice.message, notice.kind);
+  dismissTimer = window.setTimeout(beginDismiss, NOTICE_DURATION[notice.kind]);
 }
 
 function mountViewIfNeeded(): void {
@@ -126,10 +158,9 @@ function flushPendingIfReady(): void {
   if (!runtime || !viewMounted || phase !== 'idle') {
     return;
   }
-  const next = pending;
-  pending = null;
+  const next = takeNextPending();
   if (next) {
-    present(next.message, next.kind);
+    present(next);
   }
 }
 
@@ -148,6 +179,7 @@ function ensureRuntime(): Promise<ToasterRuntime> {
       .catch(error => {
         runtimePromise = null;
         pending = null;
+        pendingHold = null;
         console.error('[Lullquill] Unable to load notification runtime', error);
         throw error;
       });
@@ -177,10 +209,16 @@ function scheduleHydration(): void {
   }
 }
 
-export function notify(message: string, kind: NoticeKind = 'success'): void {
+export function notify(
+  message: string,
+  kind: NoticeKind = 'success',
+  options: NotifyOptions = {},
+): void {
+  const notice: Notice = { message, kind, hold: options.hold === true };
   if (!runtime || !viewMounted) {
-    // Remember only the newest notice while the small lazy view is fetched.
-    pending = { message, kind };
+    // The lazy view is still loading: keep the newest held and ordinary
+    // notices separately so priority survives the wait.
+    queuePending(notice);
     void ensureRuntime().catch(() => {
       // Logged in ensureRuntime; a later notice can retry.
     });
@@ -189,11 +227,18 @@ export function notify(message: string, kind: NoticeKind = 'success'): void {
   if (phase === 'closing') {
     // Sonner is tearing down the previous node for a few frames; remember only
     // the newest notice and show it afresh once that teardown ends.
-    pending = { message, kind };
+    queuePending(notice);
     return;
   }
-  pending = null;
-  present(message, kind);
+  if (activeNotice?.hold && !notice.hold) {
+    // A held notice keeps its full, uninterrupted lifetime. Ordinary notices
+    // wait their turn, and a newer one replaces only an older queued notice.
+    queuePending(notice);
+    return;
+  }
+  // A held notice yields only to a newer held notice; ordinary notices wait.
+  // Presenting it leaves any ordinary notice already queued behind it.
+  present(notice);
 }
 
 /** Reserve the host now and lazily mount shadcn/ui's Sonner toaster once. */

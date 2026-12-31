@@ -752,4 +752,20 @@ describe('硬换行占位符段落的源码映射', () => {
     expect(positions.toRich(sourceFrom)).toBe(richFrom);
     expect(positions.toRich(sourceTo)).toBe(richTo);
   });
+
+  it('maps sampled breaks across a paragraph with 12000 consecutive hard breaks in both directions', () => {
+    const count = 12000;
+    const breaks = Array.from({ length: count }, () => editor.schema.nodes.hardBreak.create());
+    const doc = editor.schema.nodes.doc.create(null, editor.schema.nodes.paragraph.create(null, breaks));
+    const source = '&nbsp;' + '<br>'.repeat(count);
+    const positions = sourcePositions(doc, source);
+    for (const pos of [1, 2, 3, count / 2, count - 1, count]) {
+      const start = pos === 1 ? 0 : 4 * pos + 2;
+      const end = pos === 1 ? 10 : start + 4;
+      expect(positions.toSource(pos), `break ${pos} start`).toBe(start);
+      expect(positions.toSource(pos + 1, true), `break ${pos} end`).toBe(end);
+      expect(positions.toRich(start), `break ${pos} back start`).toBe(pos);
+      expect(positions.toRich(end), `break ${pos} back end`).toBe(pos + 1);
+    }
+  });
 });

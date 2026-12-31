@@ -1,5 +1,6 @@
 import type { Editor, JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import {
   desktop,
   toErrorMessage,
@@ -78,7 +79,7 @@ import { installOutlineResizer } from './ui/outline-resizer';
 import { installOutlineSort, type OutlineSortSession } from './ui/outline-sort';
 import { measureSourceHeadings } from './ui/source-layout';
 import { TableTools } from './ui/table-tools';
-import { mountToaster, notify, type NoticeKind } from './ui/toaster';
+import { mountToaster, notify, type NoticeKind, type NotifyOptions } from './ui/toaster';
 import { TypewriterMode } from './ui/typewriter';
 
 type EditorMode = TabEditorMode;
@@ -96,6 +97,12 @@ interface ActiveLinkInfo {
 interface SelectedInlineContent {
   imagePositions: number[];
   hasOtherContent: boolean;
+}
+
+interface SelectedTextContent {
+  hasNonWhitespaceText: boolean;
+  hasNonTextInline: boolean;
+  crossesBlockBoundary: boolean;
 }
 
 /**
@@ -130,6 +137,44 @@ function inspectSelectedInlineContent(
     return true;
   });
   return { imagePositions, hasOtherContent };
+}
+
+/**
+ * Inspect an edit range for the plain-text link path. Placeholder spaces
+ * returned by `textBetween` for inline leaves are not real whitespace: only
+ * covered text runs decide that, and any non-text inline node is content.
+ */
+function inspectSelectedTextContent(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): SelectedTextContent {
+  let hasNonWhitespaceText = false;
+  let hasNonTextInline = false;
+  let crossesBlockBoundary = false;
+  let firstTextblock: ProseMirrorNode | null = null;
+  if (from >= to) {
+    return { hasNonWhitespaceText, hasNonTextInline, crossesBlockBoundary };
+  }
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.isTextblock) {
+      if (firstTextblock === null) firstTextblock = node;
+      else if (firstTextblock !== node) crossesBlockBoundary = true;
+      return true;
+    }
+    if (!node.isInline) return true;
+    if (!node.isText) {
+      hasNonTextInline = true;
+      return true;
+    }
+    const start = Math.max(from, pos);
+    const end = Math.min(to, pos + node.nodeSize);
+    if (end > start && !/^\s*$/u.test((node.text ?? '').slice(start - pos, end - pos))) {
+      hasNonWhitespaceText = true;
+    }
+    return true;
+  });
+  return { hasNonWhitespaceText, hasNonTextInline, crossesBlockBoundary };
 }
 
 interface WorkspaceStateSnapshot {
@@ -3142,8 +3187,8 @@ export class LullquillApp {
     this.setActiveOutline(Math.max(0, index), true);
   }
 
-  private toast(message: string, kind: ToastKind = 'success'): void {
-    notify(message, kind);
+  private toast(message: string, kind: ToastKind = 'success', options?: NotifyOptions): void {
+    notify(message, kind, options);
   }
 
   private focusEditor(): void {
@@ -3637,44 +3682,73 @@ export class LullquillApp {
     if (!linkType) {
       return null;
     }
-    const $from = state.selection.$from;
-    const parent = $from.parent;
-    if (!parent.isTextblock) {
-      return null;
-    }
-    const cursorOffset = $from.parentOffset;
+    const { selection } = state;
+    let parent: ProseMirrorNode | null = null;
+    let targetIndex = -1;
+    let targetPos = -1;
 
     // Inspect inline children of the textblock. `doc.nodeAt` returns a whole
     // text node even when the position sits inside it, so adding nodeSize to
     // such a position overshoots the document; parent offsets are exact.
-    const children: Array<{
+    let children: Array<{
       offset: number;
       end: number;
       link: import('@tiptap/pm/model').Mark | null;
     }> = [];
-    parent.forEach((child, offset) => {
-      const link = child.marks.find(mark => mark.type === linkType) ?? null;
-      children.push({ offset, end: offset + child.nodeSize, link });
-    });
 
-    let targetIndex = -1;
-    // Prefer the linked inline node containing the character just before the caret.
-    for (let i = children.length - 1; i >= 0; i -= 1) {
-      const child = children[i];
-      if (child.link && child.offset < cursorOffset && cursorOffset <= child.end) {
-        targetIndex = i;
-        break;
+    if (selection.empty) {
+      parent = selection.$from.parent;
+      if (!parent.isTextblock) {
+        return null;
       }
-    }
-    // Also treat a caret immediately before the first linked character as inside the link.
-    if (targetIndex < 0) {
-      for (let i = 0; i < children.length; i += 1) {
+      const cursorOffset = selection.$from.parentOffset;
+      parent.forEach((child, offset) => {
+        const link = child.marks.find(mark => mark.type === linkType) ?? null;
+        children.push({ offset, end: offset + child.nodeSize, link });
+      });
+
+      // Prefer the linked inline node containing the character just before the caret.
+      for (let i = children.length - 1; i >= 0; i -= 1) {
         const child = children[i];
-        if (child.link && cursorOffset === child.offset) {
+        if (child.link && child.offset < cursorOffset && cursorOffset <= child.end) {
           targetIndex = i;
           break;
         }
       }
+      // Also treat a caret immediately before the first linked character as inside the link.
+      if (targetIndex < 0) {
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          if (child.link && cursorOffset === child.offset) {
+            targetIndex = i;
+            break;
+          }
+        }
+      }
+    } else {
+      // For a non-empty range, follow the first inline child it actually
+      // covers rather than the node before the range's end, which can belong
+      // to the link immediately to the left of an adjacent selection.
+      const covered: Array<{ parent: ProseMirrorNode; pos: number; index: number }> = [];
+      state.doc.nodesBetween(selection.from, selection.to, (node, pos, nodeParent, index) => {
+        if (covered.length) return false;
+        if (node.isInline && nodeParent?.isTextblock) {
+          covered.push({ parent: nodeParent, pos, index });
+          return false;
+        }
+        return true;
+      });
+      if (!covered.length) {
+        return null;
+      }
+      const target = covered[0];
+      targetPos = target.pos;
+      targetIndex = target.index;
+      target.parent.forEach((child, offset) => {
+        const link = child.marks.find(mark => mark.type === linkType) ?? null;
+        children.push({ offset, end: offset + child.nodeSize, link });
+      });
+      parent = target.parent;
     }
     if (targetIndex < 0) {
       return null;
@@ -3707,7 +3781,9 @@ export class LullquillApp {
     if (!href) {
       return null;
     }
-    const parentStart = $from.start();
+    const parentStart = selection.empty
+      ? selection.$from.start()
+      : state.doc.resolve(targetPos).start();
     return {
       from: parentStart + startOffset,
       to: parentStart + endOffset,
@@ -3753,14 +3829,15 @@ export class LullquillApp {
     const existing: ActiveLinkInfo | null = imageOnlySelection
       ? imageHref ? { from: effectiveRange.from, to: effectiveRange.to, href: imageHref, text: '' } : null
       : activeLink;
+    const selectedTextContent = inspectSelectedTextContent(docAtOpen, effectiveRange.from, effectiveRange.to);
+    const originalIsPureWhitespace = !selectedTextContent.hasNonTextInline &&
+      !selectedTextContent.hasNonWhitespaceText;
     const selectedText = effectiveRange.from >= effectiveRange.to || imageOnlySelection
       ? ''
       : docAtOpen.textBetween(effectiveRange.from, effectiveRange.to, ' ', ' ');
-    const selectionWithinActiveLink = !empty && activeLink !== null &&
-      selectionFrom >= activeLink.from && selectionTo <= activeLink.to;
     const originalText = imageOnlySelection
       ? ''
-      : activeLink && (empty || selectionWithinActiveLink) ? activeLink.text : selectedText;
+      : empty && activeLink ? activeLink.text : selectedText;
     const dialogs = await this.dialogsOrNotify();
     if (!dialogs) {
       if (this.editor === editor) {
@@ -3799,7 +3876,7 @@ export class LullquillApp {
       this.mode !== 'wysiwyg' ||
       editor.state.doc !== docAtOpen
     ) {
-      this.toast('文档已更新，请重新选择内容后编辑链接', 'info');
+      this.toast('文档已更新，请重新选择内容后编辑链接', 'info', { hold: true });
       if (this.editor && !this.editor.isDestroyed) {
         this.editor.commands.focus();
       }
@@ -3807,6 +3884,113 @@ export class LullquillApp {
     }
 
     const currentEditor = editor;
+    // Mark-only edits temporarily select the link's effective range, but the
+    // user's caret or selection must survive. Selections are bound to the old
+    // document, so rebuild the captured one on the post-mark document.
+    const restoreCapturedSelection = (): void => {
+      const { state } = currentEditor;
+      const restored = Selection.fromJSON(state.doc, selection.toJSON());
+      if (!state.selection.eq(restored)) {
+        currentEditor.view.dispatch(
+          state.tr.setSelection(restored).setMeta('addToHistory', false),
+        );
+      }
+    };
+    const applyLinkMark = (change: 'set' | 'unset', href?: string): void => {
+      let hasBlockedExistingLink = false;
+      if (change === 'set') {
+        const linkType = currentEditor.state.schema.marks.link;
+        const nextHref = href ?? '';
+        let hasActionableTarget = false;
+        let hasUnlinkableContent = false;
+        if (linkType) {
+          currentEditor.state.doc.nodesBetween(effectiveRange.from, effectiveRange.to, (node, pos, parent) => {
+            if (!node.isInline) return true;
+            if (node.isText) {
+              const start = Math.max(effectiveRange.from, pos);
+              const end = Math.min(effectiveRange.to, pos + node.nodeSize);
+              const fragment = end > start ? (node.text ?? '').slice(start - pos, end - pos) : '';
+              if (/^\s*$/u.test(fragment)) return false;
+              const existingLink = node.marks.find(mark => mark.type === linkType);
+              if (existingLink && String(existingLink.attrs.href ?? '') === nextHref) return false;
+              const blockAllowsLink = parent?.isTextblock === true && parent.type.allowsMarkType(linkType);
+              const marksAllowLink = !node.marks.some(
+                mark => mark.type !== linkType && mark.type.excludes(linkType),
+              );
+              if (blockAllowsLink && marksAllowLink) {
+                hasActionableTarget = true;
+              } else if (existingLink) {
+                hasBlockedExistingLink = true;
+              } else {
+                hasUnlinkableContent = true;
+              }
+              return false;
+            }
+            if (node.type.name === 'image') {
+              const existingLink = node.marks.find(mark => mark.type === linkType);
+              if (!existingLink || String(existingLink.attrs.href ?? '') !== nextHref) {
+                hasActionableTarget = true;
+              }
+              return false;
+            }
+            hasUnlinkableContent = true;
+            return false;
+          });
+        }
+        // Only a node that actually needs a different (or new) link justifies
+        // a transaction. Already-satisfied targets and whitespace need nothing;
+        // a blocked existing link and unlinkable content get distinct notices.
+        if (!hasActionableTarget) {
+          if (hasBlockedExistingLink) {
+            this.toast('无法修改行内代码中的链接地址', 'info');
+          } else if (hasUnlinkableContent) {
+            this.toast('选区中的内容无法添加链接', 'info');
+          }
+          currentEditor.commands.focus();
+          return;
+        }
+      }
+      const chain = currentEditor
+        .chain()
+        .focus()
+        .command(({ tr }) => {
+          tr.setSelection(selection.empty
+            ? TextSelection.create(tr.doc, effectiveRange.from, effectiveRange.to)
+            : selection);
+          return true;
+        });
+      if (change === 'set') {
+        chain.setLink({ href: href ?? '' }).command(({ tr }) => {
+          const linkType = tr.doc.type.schema.marks.link;
+          if (!linkType) return true;
+          const leafPositions: number[] = [];
+          tr.doc.nodesBetween(effectiveRange.from, effectiveRange.to, (node, pos) => {
+            if (
+              node.isInline &&
+              !node.isText &&
+              node.type.name !== 'image' &&
+              node.marks.some(mark => mark.type === linkType)
+            ) {
+              leafPositions.push(pos);
+            }
+            return true;
+          });
+          // Stock setLink marks every inline node in the range. Only text and
+          // images can represent a link in both the editor DOM and Markdown;
+          // strip the transient marks from formulas, notes, reference images,
+          // hard breaks and other inline leaves in the same transaction.
+          for (const pos of leafPositions) tr.removeNodeMark(pos, linkType);
+          return true;
+        });
+      } else {
+        chain.unsetLink();
+      }
+      chain.run();
+      restoreCapturedSelection();
+      if (change === 'set' && hasBlockedExistingLink) {
+        this.toast('行内代码中的链接地址未能修改', 'info');
+      }
+    };
     if (result.action === 'open') {
       currentEditor.commands.focus();
       if (existing) await this.openLink(existing.href);
@@ -3817,26 +4001,10 @@ export class LullquillApp {
         currentEditor.commands.focus();
         return;
       }
-      if (coversImages && !empty) {
-        // Restore the exact NodeSelection / AllSelection / TextSelection that
-        // was validated above; only its link marks are removed.
-        currentEditor
-          .chain()
-          .focus()
-          .command(({ tr }) => {
-            tr.setSelection(selection);
-            return true;
-          })
-          .unsetLink()
-          .run();
-      } else {
-        currentEditor
-          .chain()
-          .focus()
-          .setTextSelection(effectiveRange)
-          .unsetLink()
-          .run();
-      }
+      // Restore the exact NodeSelection / AllSelection / TextSelection after
+      // removing marks; an empty caret beside a linked image returns to its
+      // caret after the effective range has been unlinked.
+      applyLinkMark('unset');
       return;
     }
 
@@ -3859,24 +4027,7 @@ export class LullquillApp {
       // The final range holds only images. Ignore the dialog's text field and
       // only touch link marks, never node content. For an empty caret beside
       // the active image link the effective range, not the caret, is selected.
-      if (empty) {
-        currentEditor
-          .chain()
-          .focus()
-          .setTextSelection(effectiveRange)
-          .setLink({ href })
-          .run();
-      } else {
-        currentEditor
-          .chain()
-          .focus()
-          .command(({ tr }) => {
-            tr.setSelection(selection);
-            return true;
-          })
-          .setLink({ href })
-          .run();
-      }
+      applyLinkMark('set', href);
       this.scheduleTableUpdate();
       return;
     }
@@ -3891,43 +4042,29 @@ export class LullquillApp {
       }
       // Untouched text next to images keeps the original markup and only
       // receives the link mark across the complete effective range.
-      if (empty) {
-        currentEditor
-          .chain()
-          .focus()
-          .setTextSelection(effectiveRange)
-          .setLink({ href })
-          .run();
-      } else {
-        currentEditor
-          .chain()
-          .focus()
-          .command(({ tr }) => {
-            tr.setSelection(selection);
-            return true;
-          })
-          .setLink({ href })
-          .run();
-      }
+      applyLinkMark('set', href);
       this.scheduleTableUpdate();
       return;
     }
 
     // No image is covered by the range from here on. Edits use the effective
     // range captured above, never an active link that extends beyond it.
-    // Plain text keeps its original rule: rebuild the link text only when the
-    // submitted (trimmed) text differs from the original. `textEdited` would
-    // rebuild it after a whitespace-only edit and strip the existing marks.
-    const keepMarkup = (existing !== null || !empty) && text === originalText;
+    // Only an actual display-text change may rebuild the range. Keeping the
+    // original structure when `textEdited` is false also avoids turning leaf
+    // placeholders (formulas, notes, breaks) into replacement text. The one
+    // legacy exception is URL backfill over a whitespace-only text selection.
+    const keepMarkup = text === originalText || (!textEdited && !originalIsPureWhitespace);
 
     if (keepMarkup) {
-      currentEditor
-        .chain()
-        .focus()
-        .setTextSelection(effectiveRange)
-        .setLink({ href })
-        .run();
+      applyLinkMark('set', href);
     } else {
+      if (selectedTextContent.hasNonTextInline || selectedTextContent.crossesBlockBoundary) {
+        // Replacing this range would delete formulas, notes, reference images,
+        // hard breaks or paragraph separators. Leave the document untouched.
+        this.toast('选区包含公式、脚注、换行或跨段落内容，无法替换为链接文字', 'info');
+        currentEditor.commands.focus();
+        return;
+      }
       const replacement: JSONContent = {
         type: 'text',
         text,
