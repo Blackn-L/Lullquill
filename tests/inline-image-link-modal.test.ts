@@ -1333,7 +1333,7 @@ describe('纯文字链接弹窗保持原有编辑行为', () => {
     expect(textMarks(editor)).toEqual([['bold', 'link']]);
   });
 
-  it('行内代码文字：显示文字开头追加空格后确定，保留代码标记（代码排斥链接，原有行为）', async () => {
+  it('行内代码文字：显示文字开头追加空格后确定，保留代码标记并加上链接', async () => {
     const mounted = mountApp();
     const editor = mounted.editor as Editor;
     setContent(editor, '`代码文字`\n');
@@ -1347,11 +1347,13 @@ describe('纯文字链接弹窗保持原有编辑行为', () => {
     dialogButton('确定').click();
     await pending;
 
-    // The code mark excludes every other mark, so setLink adds nothing. That is
-    // the pre-existing plain-text behaviour; only rebuilding the text (a real
-    // text edit) can carry a link, and it then drops the code mark.
-    expect(mounted.session.getCurrentMarkdown()).toBe('`代码文字`\n');
-    expect(textMarks(editor)).toEqual([['code']]);
+    // The dialog trims the surrounding whitespace back to the original text,
+    // so the range keeps its code mark and gains the link mark. Code now
+    // allows link alongside it, and the saved Markdown nests the code span in
+    // the link label.
+    expect(mounted.session.getCurrentMarkdown()).toBe('[`代码文字`](https://new.example)\n');
+    expect(textMarks(editor)).toEqual([['code', 'link']]);
+    expect(() => editor.state.doc.check()).not.toThrow();
   });
 
   it('已有的粗体链接：显示文字末尾追加空格并只改地址，保留粗体', async () => {
@@ -1662,8 +1664,6 @@ describe('链接预检避免无目标的无操作事务', () => {
   const oldHref = 'https://a.example';
   const newHref = 'https://b.example';
   const noEffect = '选区中的内容无法添加链接';
-  const blockedLinkNotice = '无法修改行内代码中的链接地址';
-  const partialLinkNotice = '行内代码中的链接地址未能修改';
 
   function prepareCleanFixture(markdown: string): { mounted: AppRecord; editor: Editor } {
     const mounted = mountApp();
@@ -1744,14 +1744,6 @@ describe('链接预检避免无目标的无操作事务', () => {
       select: editor => inlineNodeRange(
         editor,
         node => node.type.name === 'preservedInline' && node.attrs.kind === 'reference-image',
-      ),
-    },
-    {
-      label: '行内代码',
-      markdown: '甲 `代码文字` 乙\n',
-      select: editor => inlineNodeRange(
-        editor,
-        node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
       ),
     },
     {
@@ -1840,6 +1832,62 @@ describe('链接预检避免无目标的无操作事务', () => {
     expect(() => editor.state.doc.check()).not.toThrow();
   });
 
+  it('成功给行内代码文字添加链接：保留代码标记，只新增一条可撤销、可重做的事件，不出现无生效提示', async () => {
+    const { mounted, editor } = prepareCleanFixture('甲 `代码文字` 乙\n');
+    const [from, to] = inlineNodeRange(
+      editor,
+      node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
+    );
+    selectTextRange(editor, from, to);
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-text').value).toBe('代码文字');
+    expect(dialogInput('link-href').value).toBe('');
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    const linked = `甲 [\`代码文字\`](${newHref}) 乙\n`;
+    expect(mounted.session.getCurrentMarkdown()).toBe(linked);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '甲 ', marks: [], href: null },
+      { text: '代码文字', marks: ['code', 'link'], href: newHref },
+      { text: ' 乙', marks: [], href: null },
+    ]);
+    expect(editor.view.dom.querySelector('a')?.outerHTML).toContain('<code>代码文字</code>');
+    expect(infoMessages()).toEqual([]);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe('甲 `代码文字` 乙\n');
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '甲 ', marks: [], href: null },
+      { text: '代码文字', marks: ['code'], href: null },
+      { text: ' 乙', marks: [], href: null },
+    ]);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(linked);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '甲 ', marks: [], href: null },
+      { text: '代码文字', marks: ['code', 'link'], href: newHref },
+      { text: ' 乙', marks: [], href: null },
+    ]);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
   it('成功给图片添加链接：只新增一条可撤销、可重做的事件，不出现无生效提示', async () => {
     const { mounted, editor } = prepareCleanFixture('![图](assets/a.png)\n');
     selectImage(editor);
@@ -1872,10 +1920,17 @@ describe('链接预检避免无目标的无操作事务', () => {
     expect(() => editor.state.doc.check()).not.toThrow();
   });
 
-  const blockedCodeCases: Array<{
+  // Inline code is a linkable target now: code allows link alongside it, so a
+  // code link is an ordinary editable link. Selecting the whole code link or
+  // placing the caret inside it rewrites its href and keeps both marks.
+  const codeLinkCases: Array<{
     label: string;
     markdown: string;
     select: (editor: Editor) => [number, number];
+    anchorText: string;
+    beforeLinks: Array<{ text: string; marks: string[]; href: string | null }>;
+    updated: string;
+    afterLinks: Array<{ text: string; marks: string[]; href: string | null }>;
   }> = [
     {
       label: '光标在代码链接文字中',
@@ -1888,6 +1943,10 @@ describe('链接预检避免无目标的无操作事务', () => {
         expect(to - from).toBeGreaterThan(1);
         return [from + 1, from + 1];
       },
+      anchorText: '代码',
+      beforeLinks: [{ text: '代码', marks: ['code', 'link'], href: oldHref }],
+      updated: `[\`代码\`](${newHref})\n`,
+      afterLinks: [{ text: '代码', marks: ['code', 'link'], href: newHref }],
     },
     {
       label: '整段代码链接文字',
@@ -1896,33 +1955,53 @@ describe('链接预检避免无目标的无操作事务', () => {
         editor,
         node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
       ),
+      anchorText: '代码',
+      beforeLinks: [{ text: '代码', marks: ['code', 'link'], href: oldHref }],
+      updated: `[\`代码\`](${newHref})\n`,
+      afterLinks: [{ text: '代码', marks: ['code', 'link'], href: newHref }],
     },
     {
-      label: '加粗代码链接文字',
-      markdown: '[**`代码`**](https://a.example)\n',
-      select: editor => inlineNodeRange(
-        editor,
-        node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
-      ),
+      // Bold and code never share a text node (code still excludes bold), but
+      // both may live in one link label. A caret inside the code part edits the
+      // whole active link and keeps the bold text's markup.
+      label: '粗体与行内代码混排的链接，光标在代码部分',
+      markdown: '[**粗体** `代码`](https://a.example)\n',
+      select: editor => {
+        const [from, to] = inlineNodeRange(
+          editor,
+          node => node.isText && node.marks.some(mark => mark.type.name === 'code'),
+        );
+        expect(to - from).toBeGreaterThan(1);
+        return [from + 1, from + 1];
+      },
+      anchorText: '粗体 代码',
+      beforeLinks: [
+        { text: '粗体', marks: ['bold', 'link'], href: oldHref },
+        { text: ' ', marks: ['link'], href: oldHref },
+        { text: '代码', marks: ['code', 'link'], href: oldHref },
+      ],
+      updated: `[**粗体** \`代码\`](${newHref})\n`,
+      afterLinks: [
+        { text: '粗体', marks: ['bold', 'link'], href: newHref },
+        { text: ' ', marks: ['link'], href: newHref },
+        { text: '代码', marks: ['code', 'link'], href: newHref },
+      ],
     },
   ];
 
-  it.each(blockedCodeCases)('$label 改地址：提示无法修改，不建事务、不置脏、不写历史、不改 DOM', async ({ markdown, select }) => {
+  it.each(codeLinkCases)('$label 改地址：保留代码标记并更新链接，只新增一条可撤销、可重做的事件', async ({
+    markdown, select, anchorText, beforeLinks, updated, afterLinks,
+  }) => {
     const { mounted, editor } = prepareCleanFixture(markdown);
     const [from, to] = select(editor);
     selectTextRange(editor, from, to);
-    const docBefore = editor.state.doc;
-    const jsonBefore = docBefore.toJSON();
     const selectionBefore = editor.state.selection.toJSON();
     const savedBefore = mounted.session.getCurrentMarkdown();
-    const linksBefore = textLinkDetails(editor);
-    expect(linksBefore).toHaveLength(1);
-    expect(linksBefore[0]).toMatchObject({ text: '代码', href: oldHref });
-    expect(linksBefore[0].marks).toContain('link');
-    expect(linksBefore[0].marks).toContain('code');
+    expect(savedBefore).toBe(markdown);
+    expect(textLinkDetails(editor)).toEqual(beforeLinks);
+    expect(() => editor.state.doc.check()).not.toThrow();
     const historyBefore = undoDepth(editor.state);
     const redoBefore = redoDepth(editor.state);
-    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
     toast.mockClear();
 
     const pending = startOpenLinkModal();
@@ -1932,34 +2011,42 @@ describe('链接预检避免无目标的无操作事务', () => {
     dialogButton('确定').click();
     await pending;
 
-    expect(infoMessages()).toEqual([[blockedLinkNotice, 'info']]);
-    expect(editor.state.doc).toBe(docBefore);
-    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
-    expect(textLinkDetails(editor)).toEqual(linksBefore);
+    expect(infoMessages()).toEqual([]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor)).toEqual(afterLinks);
     expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
-    expect(mounted.session.isDirty()).toBe(false);
-    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
-    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
     expect(redoDepth(editor.state)).toBe(redoBefore);
-    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
-    // Markdown can parse [`code`](href) as link+code, a combination the schema
-    // already considers invalid before this dialog opens, so doc.check() is
-    // intentionally not asserted for linked-code fixtures.
+    const anchors = Array.from(editor.view.dom.querySelectorAll('a'));
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0].getAttribute('href')).toBe(newHref);
+    expect(anchors[0].textContent).toBe(anchorText);
+    expect(anchors[0].querySelector('code')?.textContent).toBe('代码');
+    expect(() => editor.state.doc.check()).not.toThrow();
 
     expect(editor.commands.undo()).toBe(true);
-    expect(editor.state.doc.toJSON()).not.toEqual(jsonBefore);
-    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
-    expect(editor.commands.redo()).toBe(true);
-    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(textLinkDetails(editor)).toEqual(beforeLinks);
+    expect(mounted.session.isDirty()).toBe(false);
     expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor)).toEqual(afterLinks);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
     expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
   });
 
-  it('全选代码链接与普通文字改地址：只更新普通文字、提示代码链接未修改，且一次撤销恢复', async () => {
+  it('全选代码链接与普通文字改地址：代码与普通文字都更新为新地址，一次撤销恢复', async () => {
     const original = '[`代码`](https://a.example) 正常文字\n';
-    const partial = '[`代码`](https://a.example) [正常文字](https://b.example)\n';
+    const updatedMarkdown = '[`代码` 正常文字](https://b.example)\n';
     const { mounted, editor } = prepareCleanFixture(original);
     selectAll(editor);
+    expect(() => editor.state.doc.check()).not.toThrow();
     expect(textLinkDetails(editor)).toEqual([
       { text: '代码', marks: ['code', 'link'], href: oldHref },
       { text: ' 正常文字', marks: [], href: null },
@@ -1975,27 +2062,41 @@ describe('链接预检避免无目标的无操作事务', () => {
     dialogButton('确定').click();
     await pending;
 
-    expect(infoMessages()).toEqual([[partialLinkNotice, 'info']]);
-    expect(mounted.session.getCurrentMarkdown()).toBe(partial);
+    // The code link takes the new href like any other linked text. setLink
+    // covers the separator as well, so the code span and the plain text after
+    // it share one link label in the saved Markdown.
+    expect(infoMessages()).toEqual([]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updatedMarkdown);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: newHref },
+      { text: ' 正常文字', marks: ['link'], href: newHref },
+    ]);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(original);
+    expect(mounted.session.isDirty()).toBe(false);
     expect(textLinkDetails(editor)).toEqual([
       { text: '代码', marks: ['code', 'link'], href: oldHref },
+      { text: ' 正常文字', marks: [], href: null },
+    ]);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updatedMarkdown);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(textLinkDetails(editor)).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: newHref },
       { text: ' 正常文字', marks: ['link'], href: newHref },
     ]);
     expect(undoDepth(editor.state)).toBe(historyBefore + 1);
     expect(redoDepth(editor.state)).toBe(redoBefore);
-
-    expect(editor.commands.undo()).toBe(true);
-    expect(mounted.session.getCurrentMarkdown()).toBe(original);
-    expect(textLinkDetails(editor)).toEqual([
-      { text: '代码', marks: ['code', 'link'], href: oldHref },
-      { text: ' 正常文字', marks: [], href: null },
-    ]);
-    expect(undoDepth(editor.state)).toBe(historyBefore);
-    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
-    expect(editor.commands.redo()).toBe(true);
-    expect(mounted.session.getCurrentMarkdown()).toBe(partial);
-    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
-    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
   });
 
   function expectPriorHistoryIntact(
@@ -2019,35 +2120,52 @@ describe('链接预检避免无目标的无操作事务', () => {
       markdown: '[`代码`](https://a.example) [正常](https://b.example)\n',
       target: '正常',
       targetIsImage: false,
+      updated: '[`代码` 正常](https://b.example)\n',
+      afterLinks: [
+        { text: '代码', marks: ['code', 'link'], href: newHref },
+        { text: ' 正常', marks: ['link'], href: newHref },
+      ],
     },
     {
       label: '粗体文字',
       markdown: '[`代码`](https://a.example) [**正常**](https://b.example)\n',
       target: '正常',
       targetIsImage: false,
+      updated: '[`代码` **正常**](https://b.example)\n',
+      afterLinks: [
+        { text: '代码', marks: ['code', 'link'], href: newHref },
+        { text: ' ', marks: ['link'], href: newHref },
+        { text: '正常', marks: ['bold', 'link'], href: newHref },
+      ],
     },
     {
       label: '图片',
       markdown: '[`代码`](https://a.example) [![图](a.png)](https://b.example)\n',
       target: '图',
       targetIsImage: true,
+      updated: '[`代码`](https://b.example) [![图](a.png)](https://b.example)\n',
+      afterLinks: [
+        { text: '代码', marks: ['code', 'link'], href: newHref },
+        { text: ' ', marks: ['link'], href: newHref },
+      ],
     },
-  ])('$label 已满足目标但代码链接受阻：全选改地址不建事务、不置脏、不写历史，只提示代码链接无法修改', async ({
-    markdown, target, targetIsImage,
+  ])('$label 已满足目标时全选改地址：代码链接也更新为新地址，一次撤销恢复', async ({
+    markdown, target, targetIsImage, updated, afterLinks,
   }) => {
     const { mounted, editor } = prepareCleanFixture(markdown);
     selectAll(editor);
-    const docBefore = editor.state.doc;
-    const jsonBefore = docBefore.toJSON();
     const selectionBefore = editor.state.selection.toJSON();
     const savedBefore = mounted.session.getCurrentMarkdown();
+    expect(savedBefore).toBe(markdown);
+    const linksBefore = textLinkDetails(editor);
+    const imagesBefore = imageInfo(editor);
+    expect(() => editor.state.doc.check()).not.toThrow();
+    const targetSatisfied = targetIsImage
+      ? imagesBefore.some(item => item.src === 'a.png' && item.href === newHref)
+      : linksBefore.some(item => item.text.includes(target) && item.href === newHref);
+    expect(targetSatisfied).toBe(true);
     const historyBefore = undoDepth(editor.state);
     const redoBefore = redoDepth(editor.state);
-    const anchorsBefore = Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML);
-    const targetSatisfied = targetIsImage
-      ? imageInfo(editor).some(item => item.src === 'a.png' && item.href === newHref)
-      : textLinkDetails(editor).some(item => item.text.includes(target) && item.href === newHref);
-    expect(targetSatisfied).toBe(true);
     toast.mockClear();
 
     const pending = startOpenLinkModal();
@@ -2057,16 +2175,35 @@ describe('链接预检避免无目标的无操作事务', () => {
     dialogButton('确定').click();
     await pending;
 
-    expect(infoMessages()).toEqual([[blockedLinkNotice, 'info']]);
-    expect(editor.state.doc).toBe(docBefore);
-    expect(editor.state.doc.toJSON()).toEqual(jsonBefore);
+    // Targets already at the requested href stay as they are; the code link is
+    // now actionable too and takes the new address in the same history event.
+    expect(infoMessages()).toEqual([]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor)).toEqual(afterLinks);
+    expect(imageInfo(editor)).toEqual(imagesBefore);
     expect(editor.state.selection.toJSON()).toEqual(selectionBefore);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.undo()).toBe(true);
     expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(textLinkDetails(editor)).toEqual(linksBefore);
+    expect(imageInfo(editor)).toEqual(imagesBefore);
     expect(mounted.session.isDirty()).toBe(false);
     expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor)).toEqual(afterLinks);
+    expect(imageInfo(editor)).toEqual(imagesBefore);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
     expect(redoDepth(editor.state)).toBe(redoBefore);
-    expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
-    expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
   });
 
   it('所有目标都已满足时全选不改地址直接确认：不建事务、不提示、不置脏', async () => {
@@ -2101,14 +2238,16 @@ describe('链接预检避免无目标的无操作事务', () => {
     expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
   });
 
-  it('已有满足目标但另有待更新文字：照常提交事务并提示代码链接未修改，一次撤销恢复可见变化', async () => {
+  it('已有满足目标但另有待更新文字：全选改地址把代码链接和其余文字一并更新，一次撤销恢复', async () => {
     const original = '[`代码`](https://a.example) [正常](https://b.example) 其它\n';
+    const updatedMarkdown = '[`代码` 正常 其它](https://b.example)\n';
     const { mounted, editor } = prepareCleanFixture(original);
     selectAll(editor);
     const linksBefore = textLinkDetails(editor);
     expect(linksBefore.find(item => item.text.includes('代码'))).toMatchObject({ href: oldHref });
     expect(linksBefore.find(item => item.text.includes('正常'))).toMatchObject({ href: newHref });
     expect(linksBefore.find(item => item.text.includes('其它'))?.href ?? null).toBeNull();
+    expect(() => editor.state.doc.check()).not.toThrow();
     const historyBefore = undoDepth(editor.state);
     const redoBefore = redoDepth(editor.state);
     toast.mockClear();
@@ -2120,17 +2259,18 @@ describe('链接预检避免无目标的无操作事务', () => {
     dialogButton('确定').click();
     await pending;
 
-    expect(infoMessages()).toEqual([[partialLinkNotice, 'info']]);
+    expect(infoMessages()).toEqual([]);
     const updated = mounted.session.getCurrentMarkdown();
-    expect(updated).not.toBe(original);
+    expect(updated).toBe(updatedMarkdown);
     expect(mounted.session.isDirty()).toBe(true);
     const linksAfter = textLinkDetails(editor);
-    expect(linksAfter.find(item => item.text.includes('代码'))).toMatchObject({ href: oldHref });
-    expect(linksAfter.find(item => item.text.includes('正常'))).toMatchObject({ href: newHref });
-    expect(linksAfter.filter(item => item.text.includes('其它')).every(item => item.href === newHref)).toBe(true);
-    expect(linksAfter.some(item => item.text.includes('其它') && item.href === newHref)).toBe(true);
+    expect(linksAfter).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: newHref },
+      { text: ' 正常 其它', marks: ['link'], href: newHref },
+    ]);
     expect(undoDepth(editor.state)).toBe(historyBefore + 1);
     expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
 
     expect(editor.commands.undo()).toBe(true);
     expect(mounted.session.getCurrentMarkdown()).toBe(original);
@@ -2138,17 +2278,18 @@ describe('链接预检避免无目标的无操作事务', () => {
     expect(mounted.session.isDirty()).toBe(false);
     expect(undoDepth(editor.state)).toBe(historyBefore);
     expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(() => editor.state.doc.check()).not.toThrow();
     expect(editor.commands.redo()).toBe(true);
     expect(mounted.session.getCurrentMarkdown()).toBe(updated);
     expect(textLinkDetails(editor)).toEqual(linksAfter);
+    expect(mounted.session.isDirty()).toBe(true);
     expect(undoDepth(editor.state)).toBe(historyBefore + 1);
     expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
   });
 
-  it.each([
-    { label: '已链接空白加公式', markdown: '[ $x$ ](https://a.example)\n' },
-    { label: '仅空白链接加未链接行内代码', markdown: '[ ](https://a.example) `代码`\n' },
-  ])('$label：范围有 link 但没有被阻塞的代码链接，改地址提示无法添加链接且不建事务', async ({ markdown }) => {
+  it('已链接空白加公式：范围有 link 但没有可添加链接的文字，改地址提示无法添加链接且不建事务', async () => {
+    const markdown = '[ $x$ ](https://a.example)\n';
     const { mounted, editor } = prepareCleanFixture(markdown);
     selectAll(editor);
     const docBefore = editor.state.doc;
@@ -2178,7 +2319,56 @@ describe('链接预检避免无目标的无操作事务', () => {
     expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
   });
 
-  it.each(blockedCodeCases)('$label 打开弹窗不改地址直接确认：不建事务、不提示、不置脏、不写历史', async ({ markdown, select }) => {
+  it('仅空白链接加未链接行内代码：行内代码成为可链接目标，改地址给它加上新链接', async () => {
+    const markdown = '[ ](https://a.example) `代码`\n';
+    // The serializer writes a whitespace-only link as plain spaces, so the
+    // saved baseline is already normalised before the dialog opens.
+    const savedBefore = '  `代码`\n';
+    const updated = `  [\`代码\`](${newHref})\n`;
+    const { mounted, editor } = prepareCleanFixture(markdown);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    selectAll(editor);
+    const historyBefore = undoDepth(editor.state);
+    const redoBefore = redoDepth(editor.state);
+    toast.mockClear();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(infoMessages()).toEqual([]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor).filter(item => item.text.includes('代码'))).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: newHref },
+    ]);
+    expect(mounted.session.isDirty()).toBe(true);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.undo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(textLinkDetails(editor).filter(item => item.text.includes('代码'))).toEqual([
+      { text: '代码', marks: ['code'], href: null },
+    ]);
+    expect(mounted.session.isDirty()).toBe(false);
+    expect(undoDepth(editor.state)).toBe(historyBefore);
+    expect(redoDepth(editor.state)).toBe(redoBefore + 1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+
+    expect(editor.commands.redo()).toBe(true);
+    expect(mounted.session.getCurrentMarkdown()).toBe(updated);
+    expect(textLinkDetails(editor).filter(item => item.text.includes('代码'))).toEqual([
+      { text: '代码', marks: ['code', 'link'], href: newHref },
+    ]);
+    expect(undoDepth(editor.state)).toBe(historyBefore + 1);
+    expect(redoDepth(editor.state)).toBe(redoBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each(codeLinkCases)('$label 打开弹窗不改地址直接确认：不建事务、不提示、不置脏、不写历史', async ({ markdown, select }) => {
     const { mounted, editor } = prepareCleanFixture(markdown);
     const [from, to] = select(editor);
     selectTextRange(editor, from, to);
@@ -2208,6 +2398,7 @@ describe('链接预检避免无目标的无操作事务', () => {
     expect(undoDepth(editor.state)).toBe(historyBefore);
     expect(redoDepth(editor.state)).toBe(redoBefore);
     expect(Array.from(editor.view.dom.querySelectorAll('a'), anchor => anchor.outerHTML)).toEqual(anchorsBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
     expectPriorHistoryIntact(editor, jsonBefore, historyBefore, redoBefore);
   });
 });

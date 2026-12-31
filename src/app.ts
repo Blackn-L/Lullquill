@@ -3897,7 +3897,6 @@ export class LullquillApp {
       }
     };
     const applyLinkMark = (change: 'set' | 'unset', href?: string): void => {
-      let hasBlockedExistingLink = false;
       if (change === 'set') {
         const linkType = currentEditor.state.schema.marks.link;
         const nextHref = href ?? '';
@@ -3919,8 +3918,6 @@ export class LullquillApp {
               );
               if (blockAllowsLink && marksAllowLink) {
                 hasActionableTarget = true;
-              } else if (existingLink) {
-                hasBlockedExistingLink = true;
               } else {
                 hasUnlinkableContent = true;
               }
@@ -3939,11 +3936,9 @@ export class LullquillApp {
         }
         // Only a node that actually needs a different (or new) link justifies
         // a transaction. Already-satisfied targets and whitespace need nothing;
-        // a blocked existing link and unlinkable content get distinct notices.
+        // unlinkable content gets a notice.
         if (!hasActionableTarget) {
-          if (hasBlockedExistingLink) {
-            this.toast('无法修改行内代码中的链接地址', 'info');
-          } else if (hasUnlinkableContent) {
+          if (hasUnlinkableContent) {
             this.toast('选区中的内容无法添加链接', 'info');
           }
           currentEditor.commands.focus();
@@ -3987,9 +3982,6 @@ export class LullquillApp {
       }
       chain.run();
       restoreCapturedSelection();
-      if (change === 'set' && hasBlockedExistingLink) {
-        this.toast('行内代码中的链接地址未能修改', 'info');
-      }
     };
     if (result.action === 'open') {
       currentEditor.commands.focus();

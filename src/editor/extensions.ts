@@ -18,6 +18,7 @@ interface MarkdownRenderHelpers {
   renderChildren: (node: JSONContent | JSONContent[]) => string;
 }
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { Code } from '@tiptap/extension-code';
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight';
 import { HardBreak } from '@tiptap/extension-hard-break';
 import { Image } from '@tiptap/extension-image';
@@ -107,6 +108,115 @@ function renderLinkMarkdown(node: JSONContent, h: MarkdownRenderHelpers): string
   const title = rawTitle ? ` "${rawTitle.replace(/["\\]/g, '\\$&')}"` : '';
   return `[${h.renderChildren(node)}](${href}${title})`;
 }
+
+// The stock Code mark uses `excludes: '_'`, which rejects every other mark,
+// link included. Markdown may legitimately wrap inline code in a link
+// (`[`code`](url)`), so code only allows link alongside it and keeps excluding
+// every other mark in the runtime schema. The guard test in
+// tests/code-link-mark.test.ts compares this list with the schema's marks, so
+// a new mark must be added here (or deliberately allowed) when it is
+// registered. StarterKit's built-in code mark is disabled below; this
+// extension replaces it.
+const LullquillCode = Code.extend({
+  // `code` keeps excluding itself, as the default did. Runtime marks: link,
+  // bold, italic, strike, angleText.
+  excludes: 'code bold italic strike angleText',
+});
+
+/** Structural equality for the plain JSON attribute values of two marks. */
+function sameMarkAttributes(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((value, index) => sameMarkAttributes(value, right[index]));
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord).filter(key => leftRecord[key] !== undefined);
+  const rightKeys = Object.keys(rightRecord).filter(key => rightRecord[key] !== undefined);
+  return leftKeys.length === rightKeys.length && leftKeys.every(key =>
+    Object.prototype.hasOwnProperty.call(rightRecord, key) && sameMarkAttributes(leftRecord[key], rightRecord[key]));
+}
+
+/**
+ * True when two adjacent text nodes both carry `code` but do not describe the
+ * same link. `code` has no attributes, so @tiptap/markdown otherwise treats
+ * the mark as continuing across such a boundary.
+ */
+function hasUnsafeCodeBoundary(previous: JSONContent, next: JSONContent): boolean {
+  if (previous.type !== 'text' || next.type !== 'text') return false;
+  const previousMarks = previous.marks ?? [];
+  const nextMarks = next.marks ?? [];
+  if (!previousMarks.some(mark => mark.type === 'code') || !nextMarks.some(mark => mark.type === 'code')) {
+    return false;
+  }
+  const previousLink = previousMarks.find(mark => mark.type === 'link');
+  const nextLink = nextMarks.find(mark => mark.type === 'link');
+  if (!previousLink && !nextLink) return false;
+  if (!previousLink || !nextLink) return true;
+  return !sameMarkAttributes(previousLink.attrs, nextLink.attrs);
+}
+
+interface MarkdownRenderInternals {
+  renderNodesWithMarkBoundaries?: (
+    nodes: JSONContent[],
+    parentNode: JSONContent,
+    separator?: string,
+    level?: number,
+  ) => string;
+}
+
+const wrappedMarkdownManagers = new WeakSet<object>();
+
+function wrapMarkdownCodeLinkBoundaries(editor: Editor): void {
+  const manager = editor.markdown as unknown as MarkdownRenderInternals | null | undefined;
+  if (!manager || wrappedMarkdownManagers.has(manager)) return;
+  const render = manager.renderNodesWithMarkBoundaries;
+  if (typeof render !== 'function') return;
+  wrappedMarkdownManagers.add(manager);
+  manager.renderNodesWithMarkBoundaries = (nodes, parentNode, separator = '', level = 0) => {
+    const segments: JSONContent[][] = [];
+    let start = 0;
+    for (let index = 1; index < nodes.length; index += 1) {
+      if (!hasUnsafeCodeBoundary(nodes[index - 1], nodes[index])) continue;
+      segments.push(nodes.slice(start, index));
+      start = index;
+    }
+    if (segments.length === 0) return render.call(manager, nodes, parentNode, separator, level);
+    segments.push(nodes.slice(start));
+    return segments
+      .map(segment => render.call(manager, segment, parentNode, separator, level))
+      .join(separator);
+  };
+}
+
+// @tiptap/markdown decides where a mark closes by comparing it with the next
+// node. `code` has no attributes, so two adjacent code-marked text nodes look
+// like one continuing mark even when their link marks differ:
+// [`a`](u)[`b`](v), [`a`](u)`b`, `a`[`b`](v). The stock Code renderer then
+// keeps one backtick span open across both nodes, the link syntax of the other
+// node becomes part of the code text, and reopening the file loses those
+// links for good. Render each run separated by such a boundary on its own so
+// code and link both close and reopen there; the original separator still
+// joins the pieces. The wrapped method is private in @tiptap/markdown's
+// typings, so skip the wrapper when it is absent (tests/code-link-mark.test.ts
+// guards the round trip).
+//
+// Markdown installs `editor.markdown` in its own beforeCreate hook. This
+// extension is listed after it with the same priority, so its hook runs later
+// and the wrapper is in place before any caller can serialize, including
+// synchronous `getMarkdown()` right after construction. TipTap defers
+// `onCreate` to a timer, so that hook only serves as a fallback.
+const MarkdownCodeLinkBoundaries = Extension.create({
+  name: 'markdownCodeLinkBoundaries',
+  onBeforeCreate() {
+    wrapMarkdownCodeLinkBoundaries(this.editor);
+  },
+  onCreate() {
+    wrapMarkdownCodeLinkBoundaries(this.editor);
+  },
+});
 
 // The stock Link/Image serializers write raw destinations. Spaces, unbalanced
 // parentheses and angle brackets would break the Markdown on the next open, so
@@ -432,8 +542,10 @@ export function isMarkActiveIgnoringImages(
     .filter(markRange => type.name === markRange.mark.type.name)
     .filter(markRange => objectIncludes(markRange.mark.attrs, attributes, { strict: false }))
     .reduce((sum, markRange) => sum + markRange.to - markRange.from, 0);
-  // `code` excludes every other mark; content carrying such a mark cannot
-  // also be active for `type`.
+  // A mark that excludes `type` makes content carrying it unable to be active
+  // for `type`. `code` still excludes every mark except `link`: code-only
+  // text does not count against a link query, while linked code carries both
+  // marks and counts for each of them.
   const excludedRange = markRanges
     .filter(markRange => markRange.mark.type !== type && markRange.mark.type.excludes(type))
     .reduce((sum, markRange) => sum + markRange.to - markRange.from, 0);
@@ -576,10 +688,11 @@ const ResolvedImage = Image.extend({
         return coreCommands.setNode(typeOrName, attributes)(props);
       },
       // The stock setMark hands the mark to every inline node, images
-      // included. A mark such as `code` excludes `link`, so applying it to an
-      // image would first drop the image's link before the cleanup plugins
-      // strip the mark again. Apply non-link marks to the other inline nodes
-      // only; link marks still go through the stock command unchanged.
+      // included. Images only accept the semantic link mark, so a text mark
+      // such as bold or code would be attached to an image here and then
+      // stripped again by the cleanup plugins. Apply non-link marks to the
+      // other inline nodes only; link marks still go through the stock
+      // command unchanged.
       setMark: (typeOrName, attributes = {}) => props => {
         const { tr, state, dispatch } = props;
         const type = getMarkType(typeOrName, state.schema);
@@ -931,6 +1044,7 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
   return [
     StarterKit.configure({
       paragraph: false,
+      code: false,
       codeBlock: false,
       hardBreak: false,
       listItem: false,
@@ -938,6 +1052,7 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: false,
     }),
+    LullquillCode,
     MarkdownParagraph,
     MarkdownListItem,
     MarkdownHardBreak,
@@ -991,6 +1106,7 @@ export function createEditorExtensions(options: EditorExtensionOptions = {}): Ex
       marked: preserved.marked,
       indentation: { style: 'space', size: 2 },
     }),
+    MarkdownCodeLinkBoundaries,
     LullquillOrderedListMarkdown,
     TaskInputRule,
     CodeWrapping,
