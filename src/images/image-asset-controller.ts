@@ -291,13 +291,11 @@ export class ImageAssetController {
     if (!clipboard) {
       return;
     }
-    const content = classifyClipboardContent(clipboard);
+    if (!this.isInsideEditableSurface(paste.target)) return;
+    const content = classifyClipboardContent(clipboard, this.host.getMode());
     if (content.kind === 'default' || content.kind === 'rich-html') {
       // No image files, or genuine web rich HTML (possibly alongside preview
       // files): the original ProseMirror / textarea paste pipeline owns it.
-      return;
-    }
-    if (!this.isInsideEditableSurface(paste.target)) {
       return;
     }
     const textHandler = content.kind === 'image' ? null : this.host.insertClipboardText;

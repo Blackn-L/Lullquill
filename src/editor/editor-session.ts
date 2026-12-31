@@ -11,6 +11,7 @@ import { UNTITLED_TITLE, type TabEditorMode, type WorkspaceTab } from '../lib/wo
 import { richReadingPosition, sourceReadingPosition } from '../ui/mode-view';
 import { measureSource } from '../ui/source-layout';
 import { createEditorExtensions, setAssetBaseDir, settleTrailingNode, withTrailingParagraph } from './extensions';
+import { cleanPastedHtml } from './clipboard-html';
 import { sourceOutlineHeadings } from './outline-move';
 import { insertMarkdownFromClipboard } from './paste';
 import { preservedMarkdownFallback } from './preserved-markdown';
@@ -261,6 +262,7 @@ export class EditorSession {
           'aria-multiline': 'true',
           'aria-label': '文档正文',
         },
+        transformPastedHTML: cleanPastedHtml,
         handlePaste: (_view, event): boolean => {
           if (this.mode !== 'wysiwyg' || this.editor !== editor) {
             return false;
@@ -270,7 +272,7 @@ export class EditorSession {
             return false;
           }
           // Rich HTML from web pages keeps its structure and goes through the
-          // default ProseMirror paste pipeline untouched.
+          // default ProseMirror paste pipeline after visibility filtering.
           const html = clipboard.getData('text/html');
           if (html && html.trim()) {
             return false;

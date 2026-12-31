@@ -1,5 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
+import impress from './fixtures/clipboard/libreoffice-impress.json';
+import { cleanPastedHtml } from '../src/editor/clipboard-html';
 import { createEditorExtensions } from '../src/editor/extensions';
 import {
   classifyClipboardContent,
@@ -1321,23 +1323,21 @@ describe('clipboard content classification', () => {
         expect(classified.kind, `fallback: ${entry.label}`).toBe('plain-text');
         expect(classified.text, `fallback: ${entry.label}`).toBe('项目汇报');
       }
-      // Without a DOM parser visible text cannot be judged, so valid text is
-      // conservatively inserted as plain text and rich HTML is never chosen.
+      // A detached HTML document can provide the same result without DOMParser.
       const visibleCopy = classifyClipboardContent(makeClipboard({
         text: '使用 mso-fareast-font-family:Calibri 属性',
         html: '<p>使用 <strong>mso-fareast-font-family:Calibri</strong> <a href="https://example.org/">属性</a></p>',
         files: [previewImage('image.png')],
       }));
-      expect(visibleCopy.kind).toBe('plain-text');
+      expect(visibleCopy.kind).toBe('rich-html');
       expect(visibleCopy.text).toBe('使用 mso-fareast-font-family:Calibri 属性');
       const scriptOnly = classifyClipboardContent(makeClipboard({
         text: '网页正文',
         html: '<script>var x = "MsoNormal mso-fareast-font-family:Calibri urn:schemas-microsoft-com:office:office";</script><p><strong>网页正文</strong></p>',
         files: [previewImage('image.png')],
       }));
-      expect(scriptOnly.kind).toBe('plain-text');
-      // The fallback collects only source-type metadata (and uri-list); alt,
-      // title and outer anchor href never turn matching plain text into an image.
+      expect(scriptOnly.kind).toBe('rich-html');
+      // Matching alt, title and outer anchor href are still picture metadata.
       for (const entry of [
         {
           text: '演示图片',
@@ -1353,7 +1353,7 @@ describe('clipboard content classification', () => {
           html: entry.html,
           files: [previewImage('image.png')],
         }));
-        expect(classified.kind, entry.text).toBe('plain-text');
+        expect(classified.kind, entry.text).toBe('image');
         expect(classified.text, entry.text).toBe(entry.text);
       }
       const sourceUrlStillMatches = classifyClipboardContent(makeClipboard({
@@ -1466,7 +1466,7 @@ describe('clipboard content classification', () => {
     expect(tabular.text).toBe(tsv);
   });
 
-  it('evaluates reliable inline visibility signals without parsing stylesheet rules', () => {
+  it('resolves inline and stylesheet visibility with the browser cascade', () => {
     const visibleCases: Array<{ label: string; text: string; html: string }> = [
       {
         label: 'later display:block overrides earlier display:none',
@@ -1489,9 +1489,9 @@ describe('clipboard content classification', () => {
         html: '<p style="visibility:hidden;visibility:visible"><strong>可见正文</strong></p>',
       },
       {
-        label: 'stylesheet class rules are not interpreted',
+        label: 'explicit display on the hidden element overrides the attribute',
         text: '可见正文',
-        html: '<style>.hidden{display:none} #secret{visibility:hidden}</style><p class="hidden" id="secret"><strong>可见正文</strong></p>',
+        html: '<div hidden style="display:block">可见正文</div>',
       },
     ];
     for (const entry of visibleCases) {
@@ -1504,6 +1504,11 @@ describe('clipboard content classification', () => {
       expect(classified.text, entry.label).toBe(entry.text);
     }
     const hiddenCases: Array<{ label: string; text: string; html: string }> = [
+      {
+        label: 'stylesheet class and ID hide the text',
+        text: '可见正文',
+        html: '<style>.hidden{display:none} #secret{visibility:hidden}</style><p class="hidden" id="secret"><strong>可见正文</strong></p>',
+      },
       {
         label: 'display:none;display:block final hidden',
         text: '可见正文',
@@ -1736,6 +1741,88 @@ describe('clipboard content classification', () => {
       expect(classified.kind, entry.label).toBe('image');
       expect(classified.images, entry.label).toHaveLength(1);
     }
+  });
+
+  it('removes hidden siblings and preserves visible descendants and marks', () => {
+    const source = '<style>.meta{display:none!important}.keep{visibility:visible}</style>' +
+      '<p><span class="meta" style="display:block">隐藏</span><em>正文</em>' +
+      '<span style="visibility:hidden">隐藏<strong class="keep">保留</strong></span>' +
+      '<i style="--mode:none;display:var(--mode)">隐藏</i><b hidden>隐藏</b>' +
+      '<span style="mso-hide:all">隐藏</span><u style="display:block" hidden>可见</u></p>';
+    const before = document.body.childElementCount;
+    const html = cleanPastedHtml(source);
+    expect(html).not.toContain('隐藏');
+    expect(html).toContain('<em>正文</em>');
+    expect(html).toContain('>保留</strong>');
+    expect(html).toContain('可见');
+    expect(document.body.childElementCount).toBe(before);
+  });
+
+  it('distinguishes text selection from a copied text frame in LibreOffice Impress', () => {
+    const selection = classifyClipboardContent(makeClipboard(impress.selection));
+    expect(selection).toMatchObject({ kind: 'default', text: '项目汇报' });
+    const files = impress.shape.files.map(file => new File(
+      [Uint8Array.from(atob(file.png), c => c.charCodeAt(0))], 'image.png', { type: 'image/png' },
+    ));
+    expect(classifyClipboardContent(makeClipboard({ files })).kind).toBe('image');
+  });
+
+  it.each(['WPS Office', 'Kingsoft Office'])('treats a %s preview as editable text', generator => {
+    const content = classifyClipboardContent(makeClipboard({
+      text: '项目汇报', html: `<meta name="generator" content="${generator}"><p><b>项目汇报</b></p>`,
+      files: [previewImage('image.png')],
+    }));
+    expect(content).toMatchObject({ kind: 'plain-text', text: '项目汇报' });
+  });
+
+  it('recognizes rich text and image-only metadata when no DOM is available', () => {
+    const classify = (text: string, html: string) => classifyClipboardContent(makeClipboard({
+      text, html, files: [previewImage('image.png')],
+    })).kind;
+    vi.stubGlobal('DOMParser', undefined);
+    vi.stubGlobal('document', undefined);
+    try {
+      expect(classify('正文', '<script>var a = 1</script><p><strong>正文</strong></p>')).toBe('rich-html');
+      expect(classify('正文', '<p class="MsoNormal">正文</p>')).toBe('plain-text');
+      expect(classify('描述', '<img alt="描述">')).toBe('image');
+      expect(classify('标题', '<img title="标题">')).toBe('image');
+      expect(classify('https://example.org/view', '<a href="https://example.org/view"><img src="x"></a>')).toBe('image');
+      expect(classify('https://example.org/view', '<a href="https://example.org/view"><img src="x">查看</a>')).toBe('rich-html');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps file paths and image URLs that are visible slide text', () => {
+    for (const line of ['image.png', '查看 assets/a.png', 'https://images.example.org/42']) {
+      const content = classifyClipboardContent(makeClipboard({
+        text: line + '\r\npreview.cr2',
+        html: '<style>.secret{display:none}</style><p class="MsoNormal"><b>' + line +
+          '</b><span class="secret">preview.cr2</span></p>',
+        files: [previewImage('image.png')],
+      }));
+      expect(content).toMatchObject({ kind: 'plain-text', text: line });
+    }
+  });
+
+  it('applies class rules for Office-only visibility in a detached document', () => {
+    const input = '<style>.meta{mso-hide:all}</style><p><span class="meta">隐藏</span>公开</p>';
+    expect(cleanPastedHtml(input)).toBe('<p>公开</p>');
+  });
+
+  it('removes only standalone preview metadata lines, retaining separators, prose and quoted cells', () => {
+    const classify = (text: string) => classifyClipboardContent(makeClipboard({
+      text, files: [previewImage('image.png')],
+    }));
+    for (const image of ['图片 文件/项目 图.PSD', 'raw/拍摄 照片.cr2', 'https://cdn.example.org/images/42',
+      'https://images.example.org/photo?id=23', 'https://example.org/render?format=png']) {
+      expect(classify(image).kind, image).toBe('image');
+      expect(classify('开头\r\n' + image + '\r\n结尾').text).toBe('开头\r\n结尾');
+    }
+    const text = '  正文\r\n\r\n示例 https://cdn.example.org/a.png\r\n结束\n';
+    expect(classify(text).text).toBe(text);
+    const tsv = '名称\t备注\r\n项目\t"第一行\r\nimage.png\r\n第二行"\r\n';
+    expect(classify(tsv)).toMatchObject({ kind: 'tabular-text', text: tsv });
   });
 
   it('keeps genuine web rich text as rich HTML even when preview files share the gesture', () => {
@@ -2127,6 +2214,23 @@ describe('ImageAssetController clipboard content routing', () => {
     expect(calls.save).toHaveLength(0);
     expect(fixture.textarea.value).toBe('原文');
     expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('removes preview metadata in source mode even if the clipboard has rich HTML', async () => {
+    const fixture = createHost();
+    fixture.state.mode = 'source';
+    fixture.state.editor = null;
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    dispatchPaste(fixture.textarea, makeClipboard({
+      text: '正文\r\n\ufffc\r\nassets/图片 1.psd\r\n结尾',
+      html: '<p><strong>正文</strong></p><p>结尾</p>',
+      files: [previewImage('image.png')],
+    }));
+    await controller.whenIdle();
+    expect(inserted).toEqual([{ text: '正文\r\n结尾', kind: 'plain-text' }]);
+    expect(calls.save).toHaveLength(0);
   });
 
   it('keeps the modal guard for text that shares the gesture with an image preview', async () => {

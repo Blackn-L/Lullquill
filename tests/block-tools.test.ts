@@ -161,6 +161,31 @@ describe('classified clipboard text with an image preview', () => {
     expect(editor.getMarkdown().trim()).toBe('');
   });
 
+  it('keeps multiline Excel cells, literal quotes and embedded tabs across undo and reopen', () => {
+    const editor = makeEditor();
+    const before = editor.state.doc;
+    const tsv = '标题\t说明\r\n"A\tB"\t"第一行\r\n第二行 ""Q"""\r\n空行\t"\n末尾\n"\r\n';
+    const clipboard = clipboardWithPreview(tsv, '<meta name="ProgId" content="Excel.Sheet">');
+    expect(insertClassified(editor, clipboard)).toBe('tabular-text');
+    const table = editor.state.doc.firstChild!;
+    expect(table.type.name).toBe('table');
+    expect(table.childCount).toBe(3);
+    expect(table.child(1).child(0).textContent).toBe('A\tB');
+    const cell = table.child(1).child(1).firstChild!;
+    expect(cell.children.map(node => node.text ?? node.type.name)).toEqual(['第一行', 'hardBreak', '第二行 "Q"']);
+    expect(makeEditor(editor.getMarkdown()).state.doc.firstChild?.toJSON()).toEqual(table.toJSON());
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.eq(before)).toBe(true);
+  });
+
+  it.each(['名称\t备注\n项\t"未闭合\n文字', '名称\t备注\n项\t"内容"后缀'])(
+    'falls back to literal text for malformed quoted rows, %s', tsv => {
+      const editor = makeEditor();
+      expect(insertClassified(editor, clipboardWithPreview(tsv))).toBe('plain-text');
+      expect(editor.getText({ blockSeparator: '\n' })).toBe(tsv);
+    },
+  );
+
   it('reuses the table pipeline for Excel TSV and restores the document with one undo', () => {
     const editor = makeEditor();
     editor.commands.insertContent('之前');

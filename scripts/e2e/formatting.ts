@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   check, clearDoc, context, editKeys, eq, insert, markdown, menuItem, openMenu, page,
@@ -91,6 +92,7 @@ await section('paste-plain', async () => {
 interface ClipboardFileFixture {
   name?: string;
   type?: string;
+  png?: string;
 }
 
 /**
@@ -107,7 +109,9 @@ async function pasteClipboardFixture(
     if (typeof payload.html === 'string') transfer.setData('text/html', payload.html);
     if (typeof payload.uriList === 'string') transfer.setData('text/uri-list', payload.uriList);
     for (const file of payload.files ?? []) {
-      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+      const bytes = file.png
+        ? Uint8Array.from(atob(file.png), char => char.charCodeAt(0))
+        : new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
       transfer.items.add(new File([bytes], file.name ?? 'image.png', { type: file.type ?? 'image/png' }));
     }
     const target = document.querySelector(targetSelector);
@@ -216,6 +220,32 @@ await section('clipboard-paste-routing', async () => {
   eq(await page.locator('.tiptap table').count(), 0, 'one undo removes the complete pasted Excel table');
   eq(await richText(), '', 'undoing the Excel paste restores the empty document');
 
+  await pasteClipboardFixture({
+    text: '名称\t说明\r\n项目\t"第一行\r\n第二行 ""Q"""\r\n',
+    html: excelHtml, files: [{}],
+  });
+  eq(await page.locator('.tiptap tr').count(), 2, 'quoted Excel newlines stay in the same row');
+  check((await markdown()).includes('第一行<br>第二行 "Q"'), 'quoted Excel cells keep line breaks and quotes');
+  await press(editKeys.undo);
+  await sleep(140);
+  eq(await richText(), '', 'one undo removes a quoted multiline table');
+
+  // Actual LibreOffice macOS selection transfer data, exported via UNO.
+  // Calc flattens the cell newline in text/plain but retains it in text/html.
+  for (const app of ['writer', 'calc']) {
+    await resetClean();
+    await page.locator('.tiptap').click();
+    const fixture = new URL(`../../tests/fixtures/clipboard/libreoffice-${app}.json`, import.meta.url);
+    await pasteClipboardFixture(JSON.parse(readFileSync(fixture, 'utf8')));
+    if (app === 'calc') {
+      eq(await page.locator('.tiptap tr').count(), 2, 'LibreOffice Calc keeps both rows');
+      check((await markdown()).includes('第一行<br>第二行 "Q"'), 'Calc keeps its HTML cell break');
+    } else {
+      eq((await richText()).trim(), '项目汇报\n第二段', 'LibreOffice Writer keeps both paragraphs');
+    }
+    eq(await page.locator('.tiptap img[src], .toast').count(), 0, `${app} paste needs no image import or save`);
+  }
+
   // Source mode: same Office payload, native undo.
   await resetClean();
   await press('ControlOrMeta+/');
@@ -261,6 +291,22 @@ await section('clipboard-paste-routing', async () => {
   eq(await page.locator('.tiptap img[src]').count(), 0, 'the preview file is not imported a second time over rich HTML');
   eq(await page.locator('.toast').count(), 0, 'rich HTML with an attached preview raises no preview notice');
   check((await markdown()).includes('**网页**') && (await markdown()).includes('*内容*'), 'rich web paste still serialises its marks');
+
+  await clearDoc();
+  await page.locator('.tiptap').click();
+  await pasteClipboardFixture({
+    text: '公开正文',
+    html: '<style>.meta{display:none!important}.show{display:inline}</style>' +
+      '<p><span class="meta" style="display:block">隐藏</span><strong>公开</strong>' +
+      '<i style="visibility:hidden">保密</i><span hidden class="show">正文</span></p>',
+    files: [{}],
+  });
+  eq(await richText(), '公开正文', 'clipboard CSS removes hidden inline content and honors display overrides');
+  eq(await page.locator('.tiptap strong').textContent(), '公开', 'visible clipboard formatting survives cleanup');
+  await clearDoc();
+  await page.locator('.tiptap').click();
+  await pasteClipboardFixture({ text: '第一段\r\n图片 文件/扫描 图.CR2\r\n第二段', files: [{}] });
+  eq(await richText(), '第一段\n第二段', 'image metadata lines do not leak into multiline plain text');
 
   // Pure Markdown text without any attached image keeps the existing smart paste.
   await clearDoc();

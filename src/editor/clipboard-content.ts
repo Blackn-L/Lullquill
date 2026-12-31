@@ -1,3 +1,5 @@
+import { parseClipboardHtml, pruneClipboardHtml } from './clipboard-html';
+import { parseClipboardTsv } from './tsv';
 import { collectClipboardImageFiles, fileNameOfPath } from '../images/image-assets';
 
 /**
@@ -26,8 +28,8 @@ export type ClipboardTextKind = 'plain-text' | 'tabular-text';
 export interface ClassifiedClipboardContent {
   kind: ClipboardContentKind;
   /**
-   * The original `text/plain` payload with its line breaks untouched. Body
-   * text comes only from this flavour; nothing is ever recovered from HTML.
+   * Plain text with standalone image metadata lines removed on text insertion.
+   * Quoted table data and the original line separators are preserved.
    */
   text: string;
   /** Image file candidates collected from this same paste gesture. */
@@ -53,12 +55,13 @@ function readClipboardString(clipboard: DataTransfer, type: string): string {
 
 /**
  * Classify one paste gesture from the clipboard data the browser already
- * handed to the event. Synchronous and side-effect free: it never asks for
+ * handed to the event. Classification is synchronous and never asks for
  * asynchronous clipboard permissions and never looks at whether the document
  * is saved. Saving state only matters after the kind is `image`.
  */
 export function classifyClipboardContent(
   clipboard: DataTransfer | null | undefined,
+  mode: 'wysiwyg' | 'source' = 'wysiwyg',
 ): ClassifiedClipboardContent {
   if (!clipboard) {
     return { kind: 'default', text: '', images: [] };
@@ -75,7 +78,10 @@ export function classifyClipboardContent(
 
   const html = analyzeHtml(rawHtml);
   const references = createReferenceContext(images, rawUriList, html.metadata);
-  if (!hasMeaningfulPlainText(rawText, references)) {
+  // Never filter physical lines inside a quoted cell or remove a whole column.
+  const tabular = looksLikeRectangularTsv(rawText);
+  const text = tabular ? rawText : withoutImageMetadata(rawText, references, html.visibleText);
+  if (!hasVisibleContent(text)) {
     // Only text/plain can supply body text. Whitespace, placeholders or
     // metadata-only flavours never recover text from HTML: with image files
     // sharing the gesture this stays an image paste, as before.
@@ -83,14 +89,14 @@ export function classifyClipboardContent(
   }
   // Valid text shared with a non-Office HTML flavour that actually has visible
   // body text keeps its rich structure; Office HTML or HTML without pasteable
-  // text uses the plain/table text pipeline with the original text/plain.
-  if (html.hasVisibleText && !html.office) {
-    return { kind: 'rich-html', text: rawText, images };
+  // text uses the plain/table text pipeline. Source mode always uses text.
+  if (html.visibleText && !html.office && mode === 'wysiwyg') {
+    return { kind: 'rich-html', text, images };
   }
-  if (looksLikeRectangularTsv(rawText)) {
+  if (tabular) {
     return { kind: 'tabular-text', text: rawText, images };
   }
-  return { kind: 'plain-text', text: rawText, images };
+  return { kind: 'plain-text', text, images };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -110,7 +116,9 @@ const INVISIBLE_CHARS =
 const IMAGE_REFERENCE_EXTENSIONS = new Set([
   'png', 'apng', 'jpg', 'jpeg', 'jpe', 'jfif', 'pjpeg', 'pjp', 'gif', 'webp',
   'bmp', 'dib', 'tif', 'tiff', 'svg', 'svgz', 'ico', 'cur', 'heic', 'heif',
-  'avif', 'jxl', 'emf', 'wmf', 'emz', 'wmz', 'tga',
+  'avif', 'jxl', 'emf', 'wmf', 'emz', 'wmz', 'tga', 'psd', 'psb', 'xcf', 'raw', 'dng',
+  'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'orf', 'raf', 'rw2',
+  'pef', 'rwl', 'exr', 'hdr', 'jxr', 'jp2', 'jpf', 'jpx', 'icns', 'eps',
 ]);
 
 function hasVisibleContent(value: string): boolean {
@@ -149,9 +157,9 @@ function addVariants(target: Set<string>, value: string): void {
 interface ReferenceContext {
   /** Names of the image files carried by the clipboard. */
   files: Set<string>;
-  /** Image sources advertised by HTML (src/data-src) and text/uri-list. */
+  /** HTML image sources and image-only alt/title text. */
   sources: Set<string>;
-  /** Alt/title metadata from image-only HTML. */
+  /** References from text/uri-list. */
   metadata: Set<string>;
 }
 
@@ -251,9 +259,9 @@ function looksLikeFilesystemPath(value: string): boolean {
   if (value.includes('\\')) {
     return true;
   }
-  // A relative POSIX path without spaces (with spaces it is ambiguous prose
-  // unless it matched a known file name or an absolute path above).
-  return value.includes('/') && !/\s/u.test(value);
+  // A standalone relative path can contain spaces on either side of a slash.
+  // Do not classify prose containing a URL or an inline illustration as a path.
+  return value.includes('/') && !/[:<>|?*"\t]|\s\/|\/\s/u.test(value);
 }
 
 /**
@@ -278,6 +286,12 @@ function isImageReference(raw: string, references: ReferenceContext): boolean {
     return true;
   }
   if (looksLikeUrl(candidate)) {
+    if (/\s/u.test(candidate)) return false;
+    // Extensionless image endpoints need evidence beyond a bare hyperlink.
+    if (/^https?:\/\/(?:images?|img|photos?|thumbnails?)\.[^/]+\//i.test(candidate)
+        || /^https?:\/\/[^/]+\/(?:[^/?#]+\/)*(?:images?|img|photos?|thumbnails?|pictures?|media|thumbs?)(?:[/?#]|$)/i.test(candidate)
+        || /^https?:\/\/cdn\.[^/]+\/(?:render|assets|preview)\//i.test(candidate)
+        || /[?&](?:format|fm)=(?:png|webp|jpe?g|gif|avif)(?:&|$)/i.test(candidate)) return true;
     const withoutQuery = candidate.split(/[?#]/, 1)[0] ?? candidate;
     return endsWithImageExtension(safeDecodeUriComponent(withoutQuery));
   }
@@ -294,57 +308,27 @@ function isImageReference(raw: string, references: ReferenceContext): boolean {
   return false;
 }
 
-function hasMeaningfulPlainText(raw: string, references: ReferenceContext): boolean {
-  if (typeof raw !== 'string' || !hasVisibleContent(raw)) {
-    return false;
+function withoutImageMetadata(raw: string, references: ReferenceContext, visibleText: string): string {
+  const lines = raw.split(/(\r\n|[\r\n\u2028\u2029])/);
+  const kept: string[] = [];
+  let separator = '';
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i];
+    const trimmed = line.replace(INVISIBLE_CHARS, '').trim();
+    if (!trimmed && line.includes('\ufffc')) continue;
+    // A slide can itself describe a file or display an image URL. Visible
+    // body text is stronger evidence than the shape of a metadata line.
+    if (trimmed && (isImageReference(trimmed, references)
+        || trimmed.split(/\s+/u).every(token => isImageReference(token, references)))
+        && !visibleText.includes(trimmed)) continue;
+    kept.push(separator, line);
+    separator = lines[i + 1] ?? '';
   }
-  const lines = raw.split(/\r\n|[\r\n\u2028\u2029]/);
-  for (const line of lines) {
-    const cleaned = line.replace(INVISIBLE_CHARS, '');
-    const trimmed = cleaned.trim();
-    if (!trimmed) {
-      continue;
-    }
-    if (isImageReference(trimmed, references)) {
-      continue;
-    }
-    // "image.png image.png" or a file name followed by its path: every token
-    // is metadata, so the line is not body text either.
-    const tokens = trimmed.split(/[\s\u3000]+/u).filter(Boolean);
-    if (tokens.length > 1 && tokens.every(token => isImageReference(token, references))) {
-      continue;
-    }
-    return true;
-  }
-  return false;
+  return kept.join('');
 }
 
-/* -------------------------------------------------------------------------- */
-/* Tabular text                                                               */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Rectangular TSV predicate mirroring the table paste rules in `paste.ts`:
- * at least two columns, every row the same width, and not just tabs used as
- * indentation before a single text column.
- */
 export function looksLikeRectangularTsv(text: string): boolean {
-  if (typeof text !== 'string' || !text.includes('\t')) {
-    return false;
-  }
-  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
-  if (!normalized) {
-    return false;
-  }
-  const rows = normalized.split('\n').map(line => line.split('\t'));
-  const width = rows[0].length;
-  if (width < 2 || rows.some(row => row.length !== width)) {
-    return false;
-  }
-  if (rows.every(row => row.slice(0, -1).every(field => !field.trim()))) {
-    return false;
-  }
-  return true;
+  return typeof text === 'string' && parseClipboardTsv(text) !== null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -373,157 +357,6 @@ function decodeBasicHtmlEntities(value: string): string {
   });
 }
 
-interface InlineVisibility {
-  /** Final `display:none` wins for the element and its whole subtree. */
-  displayNone: boolean;
-  /** Final `mso-hide:all` wins for the element and its whole subtree. */
-  msoHideAll: boolean;
-  /** Explicit final visibility declaration, null when absent or inherited. */
-  visibility: 'visible' | 'hidden' | null;
-}
-
-const INLINE_VISIBILITY_PROPERTIES = new Set(['display', 'mso-hide', 'visibility']);
-
-/**
- * Final values of the three inline declarations that reliably hide a subtree.
- * Declarations are read in source order: later declarations override earlier
- * ones unless the earlier one is `!important` and the later one is not.
- * Stylesheet rules and selectors are deliberately not interpreted.
- */
-function parseInlineVisibility(style: string | null | undefined): InlineVisibility {
-  const result: InlineVisibility = { displayNone: false, msoHideAll: false, visibility: null };
-  if (typeof style !== 'string' || !style.trim()) {
-    return result;
-  }
-  const css = style.replace(/\/\*[\s\S]*?\*\//g, '');
-  const winners = new Map<string, { value: string; important: boolean }>();
-  const consider = (declaration: string): void => {
-    const colon = declaration.indexOf(':');
-    if (colon < 0) {
-      return;
-    }
-    const property = declaration.slice(0, colon).trim().toLowerCase();
-    if (!INLINE_VISIBILITY_PROPERTIES.has(property)) {
-      return;
-    }
-    let value = declaration.slice(colon + 1).trim();
-    const importantMatch = /\s*!\s*important\s*$/i.exec(value);
-    const important = importantMatch !== null;
-    if (importantMatch) {
-      value = value.slice(0, importantMatch.index).trim();
-    }
-    if (!value) {
-      return;
-    }
-    const previous = winners.get(property);
-    if (!previous || important || !previous.important) {
-      winners.set(property, { value: value.toLowerCase(), important });
-    }
-  };
-  let start = 0;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let quote = '';
-  for (let index = 0; index < css.length; index += 1) {
-    const char = css.charAt(index);
-    if (quote) {
-      if (char === '\\') {
-        index += 1;
-      } else if (char === quote) {
-        quote = '';
-      }
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '(') {
-      parenDepth += 1;
-    } else if (char === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
-    } else if (char === '[') {
-      bracketDepth += 1;
-    } else if (char === ']') {
-      bracketDepth = Math.max(0, bracketDepth - 1);
-    } else if (char === ';' && parenDepth === 0 && bracketDepth === 0) {
-      consider(css.slice(start, index));
-      start = index + 1;
-    }
-  }
-  consider(css.slice(start));
-
-  const display = winners.get('display')?.value;
-  result.displayNone = display === 'none';
-  result.msoHideAll = winners.get('mso-hide')?.value === 'all';
-  const visibility = winners.get('visibility')?.value;
-  if (visibility === 'visible') {
-    result.visibility = 'visible';
-  } else if (visibility === 'hidden' || visibility === 'collapse') {
-    result.visibility = 'hidden';
-  }
-  return result;
-}
-
-const HTML_NON_CONTENT_TAGS = new Set([
-  'head', 'script', 'style', 'template', 'noscript', 'title', 'meta', 'link',
-  'iframe', 'object', 'embed', 'xml',
-]);
-
-/**
- * True when the parsed HTML has at least one non-whitespace text node that is
- * not hidden by reliable inline signals: the `hidden` attribute, final inline
- * `display:none` / `mso-hide:all`, or inherited inline `visibility:hidden`
- * without an explicit `visibility:visible` override. Images and other empty
- * elements contribute no text; `<style>` rules are not interpreted.
- */
-function htmlHasVisibleText(doc: Document): boolean {
-  const visit = (node: Node, inheritedHidden: boolean): boolean => {
-    if (node.nodeType === 3) {
-      return !inheritedHidden && hasVisibleContent(node.nodeValue ?? '');
-    }
-    if (node.nodeType === 9 || node.nodeType === 11) {
-      const children = node.childNodes;
-      for (let index = 0; index < children.length; index += 1) {
-        const child = children[index];
-        if (child && visit(child, inheritedHidden)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    if (node.nodeType !== 1) {
-      return false;
-    }
-    const element = node as Element;
-    const tag = (element.tagName || '').toLowerCase();
-    if (!tag || HTML_NON_CONTENT_TAGS.has(tag)) {
-      return false;
-    }
-    if (typeof element.hasAttribute === 'function' && element.hasAttribute('hidden')) {
-      return false;
-    }
-    const style = typeof element.getAttribute === 'function' ? element.getAttribute('style') : null;
-    const inline = parseInlineVisibility(style);
-    if (inline.displayNone || inline.msoHideAll) {
-      return false;
-    }
-    let childHidden = inheritedHidden;
-    if (inline.visibility === 'visible') {
-      childHidden = false;
-    } else if (inline.visibility === 'hidden') {
-      childHidden = true;
-    }
-    const children = element.childNodes;
-    for (let index = 0; index < children.length; index += 1) {
-      const child = children[index];
-      if (child && visit(child, childHidden)) {
-        return true;
-      }
-    }
-    return false;
-  };
-  return visit(doc, false);
-}
-
 function readHtmlAttribute(tag: string, name: string): string {
   const pattern = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>]+))`, 'i');
   const match = pattern.exec(tag);
@@ -532,7 +365,7 @@ function readHtmlAttribute(tag: string, name: string): string {
 
 const IMAGE_METADATA_TAGS = ['img', 'v:imagedata', 'image'] as const;
 const IMAGE_SOURCE_ATTRIBUTES = ['src', 'data-src', 'data-original'] as const;
-const IMAGE_DESCRIPTIVE_ATTRIBUTES = ['alt', 'title'] as const;
+const IMAGE_DESCRIPTIVE_ATTRIBUTES = ['alt', 'title', 'o:title'] as const;
 
 /** True when the anchor subtree contains non-whitespace text besides images. */
 function anchorHasText(anchor: Element): boolean {
@@ -626,7 +459,7 @@ function collectImageMetadata(
   }
   // Raw scan covers environments without DOMParser and Office/VML tags that
   // an HTML parser may relocate outside the body. Descriptive text metadata is
-  // only collected for a parsed document that has no visible body text.
+  // only collected when the fragment has no visible body text.
   const tagPattern = /<(?:img|v:imagedata|image)\b[^>]*>/gi;
   for (const match of source.matchAll(tagPattern)) {
     const tag = match[0];
@@ -674,7 +507,7 @@ function isOfficeMeta(name: string, content: string): boolean {
     && normalizedName !== 'originator' && normalizedName !== 'application') {
     return false;
   }
-  return normalizedContent.startsWith('microsoft')
+  return /^(?:microsoft|wps(?: office)?\b|kingsoft\b)/.test(normalizedContent)
     || /(?:^|\s)(?:ms\s+)?office\b/.test(normalizedContent)
     || OFFICE_PROG_ID_RE.test(normalizedContent);
 }
@@ -778,14 +611,22 @@ function detectOfficeInDocument(doc: Document): boolean {
 const HTML_RAW_TEXT_TAGS = new Set(['style', 'script', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes']);
 
 /**
- * Markup-only fallback for environments without DOMParser. It tokenizes tags,
- * attributes, comments and `<style>` text; text outside tags and `<script>`
- * bodies are skipped exactly like the DOM path skips text nodes.
+ * In a non-browser host with neither DOMParser nor document, use the tag
+ * scanner to distinguish visible copy, Office markup and picture-only links.
  */
-function detectOfficeMarkupFallback(source: string): boolean {
+function analyzeHtmlWithoutDocument(source: string): HtmlFacts {
+  let office = false;
+  const body: string[] = [];
+  const links: string[] = [];
+  const stack: { tag: string; hidden: boolean; href?: string; hasImage?: boolean; hasText?: boolean }[] = [];
   let index = 0;
   while (index < source.length) {
     const open = source.indexOf('<', index);
+    const text = decodeBasicHtmlEntities(source.slice(index, open < 0 ? source.length : open));
+    if (!stack.at(-1)?.hidden && hasVisibleContent(text)) {
+      body.push(text);
+      for (const ancestor of stack) ancestor.hasText = true;
+    }
     if (open < 0) {
       break;
     }
@@ -793,7 +634,7 @@ function detectOfficeMarkupFallback(source: string): boolean {
       const close = source.indexOf('-->', open + 4);
       const comment = source.slice(open + 4, close < 0 ? source.length : close);
       if (isOfficeComment(comment)) {
-        return true;
+        office = true;
       }
       index = close < 0 ? source.length : close + 3;
       continue;
@@ -837,7 +678,7 @@ function detectOfficeMarkupFallback(source: string): boolean {
       const closeMatch = new RegExp(`</\\s*${tagName}\\b`, 'i').exec(source.slice(index));
       const contentEnd = closeMatch ? index + closeMatch.index : source.length;
       if (tagName === 'style' && OFFICE_MSO_PROPERTY_RE.test(source.slice(index, contentEnd))) {
-        return true;
+        office = true;
       }
       if (!closeMatch) {
         index = source.length;
@@ -848,10 +689,15 @@ function detectOfficeMarkupFallback(source: string): boolean {
       continue;
     }
     if (closing) {
+      const current = stack.at(-1);
+      if (current?.tag === tagName) {
+        stack.pop();
+        if (current.href && current.hasImage && !current.hasText) links.push(current.href);
+      }
       continue;
     }
     if (OFFICE_PREFIXED_ELEMENT_RE.test(tagName)) {
-      return true;
+      office = true;
     }
     const attributesText = nameSource.slice(nameMatch[0].length);
     const attributes = new Map<string, string>();
@@ -864,48 +710,42 @@ function detectOfficeMarkupFallback(source: string): boolean {
       // verbatim; decode attribute values before comparing Office markers.
       attributes.set(name, decodeBasicHtmlEntities(rawValue));
     }
+    if (/^(?:img|v:imagedata|image)$/.test(tagName)) {
+      for (const ancestor of stack) ancestor.hasImage = true;
+    } else if (!/^(?:area|base|br|col|embed|hr|input|link|meta|param|source|track|wbr)$/.test(tagName)
+        && !trimmedTag.endsWith('/')) {
+      const hidden = !!stack.at(-1)?.hidden || attributes.has('hidden')
+        || /(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|mso-hide\s*:\s*all)/i.test(attributes.get('style') ?? '')
+        || /^(?:template|noscript|xml|head|object)$/.test(tagName);
+      stack.push({ tag: tagName, hidden, href: tagName === 'a' ? attributes.get('href') : undefined });
+    }
     for (const [name, value] of attributes) {
       if ((name === 'xmlns' || name.startsWith('xmlns:')) && OFFICE_NAMESPACE_RE.test(value)) {
-        return true;
+        office = true;
       }
       if (name === 'class' && isOfficeClassValue(value)) {
-        return true;
+        office = true;
       }
       if (name === 'style' && OFFICE_MSO_PROPERTY_RE.test(value)) {
-        return true;
+        office = true;
       }
       if (OFFICE_PREFIXED_ATTRIBUTE_RE.test(name)) {
-        return true;
+        office = true;
       }
     }
     if (tagName === 'meta' && isOfficeMeta(attributes.get('name') ?? '', attributes.get('content') ?? '')) {
-      return true;
+      office = true;
     }
   }
-  return false;
-}
-
-/**
- * Office HTML markers. `MsoNormal` / `mso-*` styles are only one family of
- * evidence: Office also emits its namespace declarations, ProgId/Generator
- * meta tags and VML/WordprocessingML elements, and some generators omit the
- * style block entirely.
- */
-function detectOfficeHtml(doc: Document | null, source: string): boolean {
-  if (!source) {
-    return false;
-  }
-  return doc ? detectOfficeInDocument(doc) : detectOfficeMarkupFallback(source);
+  return {
+    visibleText: body.join(''), office,
+    metadata: links.concat(collectImageMetadata(null, source, !body.length)),
+  };
 }
 
 interface HtmlFacts {
-  /** A non-empty HTML flavour is present on the clipboard. */
-  present: boolean;
-  /**
-   * Non-Office HTML with real, visible non-whitespace text. Always false on
-   * the no-DOM fallback, which never chooses rich HTML.
-   */
-  hasVisibleText: boolean;
+  /** Visible body text, or an empty string for whitespace and placeholders. */
+  visibleText: string;
   /** Microsoft Word / PowerPoint / Excel HTML markers. */
   office: boolean;
   /** Image URLs and, when there is no visible body text, descriptive metadata. */
@@ -915,31 +755,17 @@ interface HtmlFacts {
 function analyzeHtml(html: string): HtmlFacts {
   const source = typeof html === 'string' ? html : '';
   if (!source.trim()) {
-    return { present: false, hasVisibleText: false, office: false, metadata: [] };
+    return { visibleText: '', office: false, metadata: [] };
   }
-  let doc: Document | null = null;
-  if (typeof DOMParser === 'function') {
-    try {
-      doc = new DOMParser().parseFromString(source, 'text/html');
-    } catch {
-      doc = null;
-    }
-  }
-  if (!doc) {
-    // Without a DOM parser visible-text detection is unavailable: never pick
-    // rich HTML and keep only source-type metadata plus uri-list.
-    return {
-      present: true,
-      hasVisibleText: false,
-      office: detectOfficeHtml(null, source),
-      metadata: collectImageMetadata(null, source, false),
-    };
-  }
-  const hasVisibleText = htmlHasVisibleText(doc);
+  const doc = parseClipboardHtml(source);
+  if (!doc) return analyzeHtmlWithoutDocument(source);
+  const office = detectOfficeInDocument(doc)
+    || (typeof DOMParser !== 'function' && /<html\b[^>]*xmlns[^>]*urn:schemas-microsoft-com:office:/i.test(source));
+  pruneClipboardHtml(doc);
+  const body = doc.body.textContent ?? '';
+  const visibleText = hasVisibleContent(body) ? body : '';
   return {
-    present: true,
-    hasVisibleText,
-    office: detectOfficeHtml(doc, source),
-    metadata: collectImageMetadata(doc, source, !hasVisibleText),
+    visibleText, office,
+    metadata: collectImageMetadata(doc, source, !visibleText),
   };
 }
