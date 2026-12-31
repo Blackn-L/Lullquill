@@ -15,6 +15,30 @@ export const MarkdownTable = Table.extend({
     if (hasSurplusCells(token)) {
       return helpers.createNode('codeBlock', {}, [helpers.createTextNode(token.raw!.replace(/\n+$/, ''))]);
     }
+    // Marked trims cells with String.trim(). Re-read only affected cells
+    // from their original row. Inline lexing must see the actual whitespace
+    // for emphasis, bare links, code and reference definitions.
+    if (token.raw?.includes('\u00a0') && helpers.tokenizeInline) {
+      const lines = token.raw.split('\n');
+      const rows: MarkdownToken[][] = [token.header, ...token.rows];
+      for (const [y, row] of rows.entries()) {
+        const line = lines[y ? y + 1 : 0];
+        if (!line?.includes('\u00a0')) continue;
+        const source = escapeTableCellPipes(line).replace(/^[ \t]*\|/, '');
+        let x = 0;
+        let start = 0;
+        for (let i = 0; i <= source.length && x < row.length; i++) {
+          if (source[i] === '\\') { i++; continue; }
+          if (i !== source.length && source[i] !== '|') continue;
+          const text = source.slice(start, i).replace(/^[ \t]+|[ \t]+$/g, '').replace(/\\\|/g, '|');
+          if (text.startsWith('\u00a0') || text.endsWith('\u00a0')) {
+            row[x] = { ...row[x], text, tokens: helpers.tokenizeInline(text) };
+          }
+          start = i + 1;
+          x++;
+        }
+      }
+    }
     return this.parent!(token, helpers);
   },
 
@@ -27,8 +51,8 @@ export const MarkdownTable = Table.extend({
       ...helpers,
       renderChildren(content, separator) {
         const cell = helpers.renderChildren(content, separator);
-        if (!cell.includes('`') && !cell.includes('\uE000')) return cell;
-        return cell.replace(/[ \t]*\r?\n[ \t]*/g, '<br>').trim().replace(/[\s\uE000]/g, char => {
+        if (!/[`\uE000\u00a0\t]/.test(cell)) return cell;
+        return cell.replace(/[ \t]*\r?\n[ \t]*/g, '<br>').replace(/^[ \t]+|[ \t]+$/g, '').replace(/[\s\uE000]/g, char => {
           protectedChars.push(char);
           return '\uE000';
         });

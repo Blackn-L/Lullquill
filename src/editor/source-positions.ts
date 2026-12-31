@@ -9,7 +9,7 @@ const RAW_NODES = new Set(['preservedBlock', 'preservedInline', 'mathBlock', 'ma
 // source representation. Looking past ordinary prose made an encoded alert
 // marker ("[!NOTE]") jump to a later link and drift every following position.
 const SYNTAX_GAP_CHARS = new Set(['*', '_', '~', '`', '[', ']', '(', ')', '!', '<', '>', '|', '#', '+', '-', ' ', '\t', '\n', '\r']);
-const ENTITY_RE = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|lt|gt|quot|amp);/;
+const ENTITY_RE = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|lt|gt|quot|amp|nbsp);/;
 const BLOCKQUOTE_LINE_PREFIX_RE = /(?: {0,3}>[ \t]?)+/y;
 
 interface TextRun {
@@ -68,6 +68,75 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
     }
   }
 
+  /**
+   * Consume link syntax that produced no rich node and is still sitting at the
+   * cursor: an empty link label `[](...)` or a closing `](...)` / `][...]`
+   * suffix left after a preserved atom or an image whose link mark was not
+   * attached. Without this the URL letters block the syntax-only scan.
+   */
+  function skipUnrepresentedLinkSyntax(): void {
+    for (;;) {
+      if (markdown.startsWith('[]', cursor)) {
+        const end = markdownLinkTargetEnd(markdown, cursor + 2);
+        if (end > cursor + 2) {
+          cursor = end;
+          continue;
+        }
+      }
+      if (markdown[cursor] === ']' && (markdown[cursor + 1] === '(' || markdown[cursor + 1] === '[')) {
+        const end = markdownLinkTargetEnd(markdown, cursor + 1);
+        if (end > cursor + 1) {
+          cursor = end;
+          continue;
+        }
+      }
+      break;
+    }
+  }
+
+  /** Skip an outer link closing suffix `[*_~`]*](href)` / `](href)` after a linked inline node. */
+  function skipOuterLinkSuffix(): void {
+    const suffix = /[*_~`]*\](?=[([])/y;
+    suffix.lastIndex = cursor;
+    if (!suffix.test(markdown)) return;
+    const targetStart = suffix.lastIndex;
+    const end = markdownLinkTargetEnd(markdown, targetStart);
+    if (end > targetStart) cursor = end;
+  }
+
+  /** True when the syntax starting at `start` sits inside a link label `[`…`](target)`. */
+  function isInsideLinkLabel(start: number): boolean {
+    for (let i = start - 1; i >= 0; i -= 1) {
+      if (i > 0 && markdown[i - 1] === '\\') continue;
+      const char = markdown[i];
+      if (char === '[') return true;
+      if (char === ']' || char === '\n') return false;
+    }
+    return false;
+  }
+
+  /**
+   * Source span of the image node at the cursor. Closing mark delimiters
+   * (**bold**, *em*, ~~strike~~, `code`) and wrapped-line prefixes (> quote
+   * markers, task-list indentation) can sit between the previous text node and
+   * the image syntax. Walk over syntax characters only and return null when no
+   * complete image starts within the lookahead, so no zero-length range is kept.
+   */
+  function imageSyntaxRange(): { start: number; end: number } | null {
+    let start = cursor;
+    const limit = Math.min(markdown.length, cursor + TEXT_LOOKAHEAD);
+    while (start < limit) {
+      const html = /^<img(?=[\s/>])/i.test(markdown.slice(start, start + 5));
+      if (markdown.startsWith('![', start) || html) {
+        const end = markdownImageEnd(markdown, start);
+        return end > start ? { start, end } : null;
+      }
+      if (!SYNTAX_GAP_CHARS.has(markdown[start]!)) return null;
+      start++;
+    }
+    return null;
+  }
+
   function syntaxGapTo(text: string, index: number, verbatim: boolean): number | null {
     let candidate = cursor;
     while (candidate < markdown.length && candidate - cursor < TEXT_LOOKAHEAD) {
@@ -90,7 +159,7 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
     if (markdown[sourcePos] === '&') {
       const entity = ENTITY_RE.exec(markdown.slice(sourcePos, sourcePos + 16));
       if (entity) {
-        const decoded = decodeHtmlEntities(entity[0]);
+        const decoded = entity[0] === '&nbsp;' ? '\u00a0' : decodeHtmlEntities(entity[0]);
         if (decoded && text.startsWith(decoded, index)) {
           return { richLength: decoded.length, sourceLength: entity[0].length };
         }
@@ -136,8 +205,9 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
   }
 
   doc.descendants((node, pos, parent, index) => {
-    // Clear any closing marks or table padding before the next block. In
-    // particular a standalone image is a block, with no parent paragraph.
+    // Clear any closing marks or table padding before the next block. Images
+    // are inline, so a standalone image is reached through its paragraph and
+    // this block boundary runs for that paragraph before the image itself.
     const quoted = parent?.type.name === 'blockquote';
     if (parent === doc || quoted) {
       if (index && cursor && markdown[cursor - 1] !== '\n') skip(/[^\n]*\n/y);
@@ -171,7 +241,11 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
           : /\n? {0,3}(?:`{3,}|~{3,})[ \t]*(?=\n|$)/y);
         return false;
       }
-      if (!node.content.size) record(pos + 1, cursor);
+      // A synthetic trailing paragraph after a list has no source of its
+      // own. At EOF its zero-width run would steal the last item's boundary.
+      if (!node.content.size && !(parent === doc && index && cursor === markdown.length)) {
+        record(pos + 1, cursor);
+      }
     } else if (node.isText) {
       const verbatim = node.marks.some(mark => mark.type.name === 'code');
       // In **\*text** or **text**\* the first literal star belongs to the
@@ -203,18 +277,28 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
           const start = cursor + offset;
           record(pos, start);
           record(pos + node.nodeSize, start + raw.length);
+          // Only a preserved atom inside an outer link label owns the
+          // following `](target)` suffix; literal `](...)` text stays text.
+          if (isInsideLinkLabel(start)) skipOuterLinkSuffix();
         }
       }
       return false;
     } else if (node.type.name === 'image') {
-      record(pos, cursor);
-      const end = markdownImageEnd(markdown, cursor);
-      record(pos + 1, end);
-      if (node.marks.some(mark => mark.type.name === 'link') && skip(/[*_~`]*\]/y)) {
-        cursor = markdownLinkTargetEnd(markdown, cursor);
+      skipUnrepresentedLinkSyntax();
+      const range = imageSyntaxRange();
+      if (range) {
+        record(pos, range.start);
+        record(pos + 1, range.end);
+        if (node.marks.some(mark => mark.type.name === 'link')) skipOuterLinkSuffix();
       }
     } else if (node.type.name === 'hardBreak') {
-      skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
+      // Close the preceding mark before consuming the break. Leaving either
+      // behind shifts the next list marker or cell separator into visible text.
+      if (index && parent?.child(index - 1).marks.length) {
+        skip(/[*_~`]+(?=(?: {2,}|\\)?\n|<br\s*\/?>)/iy);
+      }
+      const start = cursor;
+      if (skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy)) record(pos, start, node.nodeSize, cursor - start);
     } else if (node.type.name === 'horizontalRule') {
       skip(/\s*[-*_][ \t*_-]*(?=\n|$)/y);
     }

@@ -8,6 +8,10 @@ import {
   type TextareaEditResult,
 } from '../editor/source-edit';
 import {
+  classifyClipboardContent,
+  type ClipboardTextKind,
+} from '../editor/clipboard-content';
+import {
   createNativeImageGateway,
   imageErrorMessage,
   isTauriRuntime,
@@ -19,7 +23,6 @@ import {
   DEFAULT_IMAGE_ALT,
   MAX_IMAGE_BYTES,
   areBytesEqual,
-  collectClipboardImageFiles,
   collectDroppedImageFiles,
   encodeBase64,
   escapeMarkdownAlt,
@@ -57,6 +60,18 @@ export interface ImageAssetHost {
   isInteractionBlocked?(): boolean;
   /** Open a native drop's unique document paths in the order they were dropped. */
   openDroppedDocuments?: (paths: string[]) => Promise<void>;
+  /**
+   * Optional handler for editable text that shares a paste gesture with image
+   * files, for example a Word/PowerPoint/Excel selection whose clipboard also
+   * carries a preview bitmap. The controller has already claimed the event, so
+   * the host inserts `text` (verbatim, with its line breaks) through the live
+   * surface: plain paragraphs or the table pipeline in WYSIWYG, the undoable
+   * native textarea edit in source mode. The content is classified before any
+   * save-state or gateway check, so text pastes never ask to save first.
+   * Hosts that omit the callback leave these gestures to the original editor
+   * pipeline instead of importing the preview over the user's text.
+   */
+  insertClipboardText?(text: string, kind: ClipboardTextKind): void;
   getMode(): 'wysiwyg' | 'source';
   getEditor(): Editor | null;
   getSourceTextarea(): HTMLTextAreaElement | null;
@@ -112,9 +127,12 @@ function isDroppedDocumentPath(path: string): boolean {
 /**
  * Self-contained paste/drop pipeline for local image assets.
  *
- * - Capture-phase `paste` on the document only intercepts when the clipboard
- *   carries image files and the event targets the editable surface. Text and
- *   HTML paste is never touched.
+ * - Capture-phase `paste` on the document only claims a gesture that carries
+ *   image files for the editable surface. Clipboard content is classified
+ *   first: only real images are imported. When an Office-style preview
+ *   accompanies editable text, the host inserts that text instead (plain or
+ *   tabular); genuine web rich HTML and image-free pastes are left untouched
+ *   for the original editor pipeline.
  * - DOM `dragover`/`drop` on the editor pane saves dropped files via
  *   `save_image_asset`; Tauri's native drag-drop listener imports real paths
  *   via `import_image_asset_file`. When the native listener is active DOM file
@@ -273,19 +291,36 @@ export class ImageAssetController {
     if (!clipboard) {
       return;
     }
-    const files = collectClipboardImageFiles(clipboard);
-    if (files.length === 0) {
+    if (!this.isInsideEditableSurface(paste.target)) return;
+    const content = classifyClipboardContent(clipboard, this.host.getMode());
+    if (content.kind === 'default' || content.kind === 'rich-html') {
+      // No image files, or genuine web rich HTML (possibly alongside preview
+      // files): the original ProseMirror / textarea paste pipeline owns it.
       return;
     }
-    if (!this.isInsideEditableSurface(paste.target)) {
+    const textHandler = content.kind === 'image' ? null : this.host.insertClipboardText;
+    if (content.kind !== 'image' && typeof textHandler !== 'function') {
       return;
     }
     // Own the gesture completely so ProseMirror / the textarea never receives
-    // the file as text, HTML, or a second paste.
+    // the preview image as text, HTML, or a second paste.
     paste.preventDefault();
     paste.stopPropagation();
     paste.stopImmediatePropagation();
-    this.startFileImport(files, 'paste');
+    if (content.kind === 'image') {
+      this.startFileImport(content.images, 'paste');
+      return;
+    }
+    // Text that happens to share the clipboard with a picture preview is not
+    // an image gesture: no gateway, no size check and no save-state gate.
+    if (this.disposed || this.isInteractionBlocked()) {
+      return;
+    }
+    try {
+      textHandler?.call(this.host, content.text, content.kind);
+    } catch (error) {
+      console.warn('[Lullquill] Clipboard text paste handler failed', error);
+    }
   };
 
   private readonly handleDragOver = (event: Event): void => {

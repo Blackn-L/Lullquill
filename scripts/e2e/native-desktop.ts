@@ -119,6 +119,11 @@ export class NativeDesktop {
   nextOpen: string | null = null;
   nextSave: string | null = null;
   cardExportResult = true;
+  // Native window state mirrored by toggle_maximize_window. The Rust command
+  // flips the real window and returns the new value; the mock does the same so
+  // the webview's maximize/restore feedback can be asserted end to end.
+  maximized = false;
+  private sentinelSeq = 0;
   readonly pendingOpenFiles: string[] = [];
   availableUpdate: string | null = null;
   forceCloseCount = 0;
@@ -346,10 +351,12 @@ export class NativeDesktop {
         if (this.forceCloseError) throw this.forceCloseError;
         return null;
       case 'minimize_window':
-      case 'toggle_maximize_window':
       case 'start_drag':
       case 'open_external':
         return null;
+      case 'toggle_maximize_window':
+        this.maximized = !this.maximized;
+        return this.maximized;
       default:
         throw new Error(`Unhandled native command in desktop simulation: ${cmd}`);
     }
@@ -388,6 +395,22 @@ export class NativeDesktop {
   async requestSystemClose() {
     const delivered = await this.emitNativeEvent('app-close-requested');
     if (!delivered) throw new Error('app-close-requested listener was not registered');
+  }
+
+  /**
+   * Flush the page-to-Node binding with a sentinel invoke. Binding calls are
+   * delivered in issue order, so once this invoke is in `calls`, every native
+   * command the webview issued before it (start_drag, toggle_maximize_window,
+   * a stray dblclick handler, …) has already landed in `calls` as well.
+   */
+  async flushInvokes() {
+    const token = `__lq_sentinel_${++this.sentinelSeq}_${Date.now()}`;
+    await this.page.evaluate(async text => {
+      await window.__TAURI_INTERNALS__.invoke('count_text_stats', { text });
+    }, token);
+    if (!this.calls.some(call => call.cmd === 'count_text_stats' && call.args.text === token)) {
+      throw new Error(`native invoke sentinel ${token} did not reach the mock`);
+    }
   }
 
   async waitUntil(predicate: () => boolean | Promise<boolean>, timeoutMs = 5000) {

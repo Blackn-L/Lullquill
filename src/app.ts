@@ -1,5 +1,6 @@
 import type { Editor, JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import {
   desktop,
   toErrorMessage,
@@ -7,13 +8,15 @@ import {
   type RecoverySnapshot,
 } from './bridge';
 import { EditorSession, type DocumentState } from './editor/editor-session';
+import { codeBlockConversionBlockedByImage } from './editor/extensions';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
 import { moveOutlineSection, outlineMoveTarget, sourceHeadingCaret } from './editor/outline-move';
-import { insertMarkdownFromClipboard, insertPlainText, readPlainPaste } from './editor/paste';
+import { insertMarkdownFromClipboard, insertPlainText, insertTabularTextFromClipboard, readPlainPaste } from './editor/paste';
 import { insertTextareaTextUndoable, replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { outputDocument, type OutputCommand } from './export/output';
 import { ImageAssetController } from './images/image-asset-controller';
 import {
+  isInlineImage,
   renameRichImageReferences,
   replaceImageReferencesInMarkdown,
   type ImageReferenceMatchOptions,
@@ -73,10 +76,11 @@ import { MenuBar, type MenuItemState } from './ui/menubar';
 import { ModalHost, preloadModalRuntime } from './ui/modal';
 import { restoreRichView, richReadingPosition, sourceRangeForRichView, sourceReadingPosition, trackReadingPosition } from './ui/mode-view';
 import { OutlineActions } from './ui/outline-actions';
+import { installOutlineResizer } from './ui/outline-resizer';
 import { installOutlineSort, type OutlineSortSession } from './ui/outline-sort';
 import { measureSourceHeadings } from './ui/source-layout';
 import { TableTools } from './ui/table-tools';
-import { mountToaster, notify, type NoticeKind } from './ui/toaster';
+import { mountToaster, notify, type NoticeKind, type NotifyOptions } from './ui/toaster';
 import { TypewriterMode } from './ui/typewriter';
 
 type EditorMode = TabEditorMode;
@@ -89,6 +93,89 @@ interface ActiveLinkInfo {
   to: number;
   href: string;
   text: string;
+}
+
+interface SelectedInlineContent {
+  imagePositions: number[];
+  hasOtherContent: boolean;
+}
+
+interface SelectedTextContent {
+  hasNonWhitespaceText: boolean;
+  hasNonTextInline: boolean;
+  crossesBlockBoundary: boolean;
+}
+
+/**
+ * Inspect the inline content covered by a non-empty selection. Block wrappers
+ * are ignored; images are recorded by position and any other inline node
+ * (text, hard break, inline math, ...) marks the selection as mixed.
+ */
+function inspectSelectedInlineContent(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): SelectedInlineContent {
+  const imagePositions: number[] = [];
+  let hasOtherContent = false;
+  if (from >= to) return { imagePositions, hasOtherContent };
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (isInlineImage(node)) {
+      imagePositions.push(pos);
+      return false;
+    }
+    if (node.isInline) {
+      if (node.isText) {
+        // Spaces, tabs, newlines and NBSP between images are layout only.
+        // Visible text is what makes a selection mixed text+image.
+        if (!/^\s*$/u.test(node.text ?? '')) hasOtherContent = true;
+      } else if (node.type.name !== 'hardBreak') {
+        // Hard breaks between images are layout too; inline formulas and
+        // other inline atoms are real content alongside the images.
+        hasOtherContent = true;
+      }
+    }
+    return true;
+  });
+  return { imagePositions, hasOtherContent };
+}
+
+/**
+ * Inspect an edit range for the plain-text link path. Placeholder spaces
+ * returned by `textBetween` for inline leaves are not real whitespace: only
+ * covered text runs decide that, and any non-text inline node is content.
+ */
+function inspectSelectedTextContent(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): SelectedTextContent {
+  let hasNonWhitespaceText = false;
+  let hasNonTextInline = false;
+  let crossesBlockBoundary = false;
+  let firstTextblock: ProseMirrorNode | null = null;
+  if (from >= to) {
+    return { hasNonWhitespaceText, hasNonTextInline, crossesBlockBoundary };
+  }
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.isTextblock) {
+      if (firstTextblock === null) firstTextblock = node;
+      else if (firstTextblock !== node) crossesBlockBoundary = true;
+      return true;
+    }
+    if (!node.isInline) return true;
+    if (!node.isText) {
+      hasNonTextInline = true;
+      return true;
+    }
+    const start = Math.max(from, pos);
+    const end = Math.min(to, pos + node.nodeSize);
+    if (end > start && !/^\s*$/u.test((node.text ?? '').slice(start - pos, end - pos))) {
+      hasNonWhitespaceText = true;
+    }
+    return true;
+  });
+  return { hasNonWhitespaceText, hasNonTextInline, crossesBlockBoundary };
 }
 
 interface WorkspaceStateSnapshot {
@@ -190,6 +277,14 @@ export class LullquillApp {
   private readonly winMin?: HTMLButtonElement;
   private readonly winMax?: HTMLButtonElement;
   private readonly winClose?: HTMLButtonElement;
+  /**
+   * Whether the previous primary-button press was accepted on draggable
+   * Windows caption surface. Chromium counts consecutive presses by position,
+   * time and button only, never by DOM target, so `detail === 2` alone cannot
+   * tell a caption double-click from a press on caption area newly uncovered
+   * by a control that received the previous press.
+   */
+  private captionPressAccepted = false;
   private readonly outlineEl: HTMLElement;
   private readonly outlineClose: HTMLButtonElement;
   private readonly outlineNav: HTMLElement;
@@ -447,6 +542,21 @@ export class LullquillApp {
       getSourceTextarea: () => this.sourceEditor,
       onToast: (message, kind) => this.toast(message, kind),
       dropTarget: this.editorPane,
+      // Editable text that arrives with an image preview (Word / PowerPoint /
+      // Excel): insert the text the paste event already delivered. Nothing
+      // here reads the clipboard again or checks whether the document is saved.
+      insertClipboardText: (text, kind) => {
+        if (this.mode === 'source') {
+          const textarea = this.sourceEditor;
+          const outcome = insertTextareaTextUndoable(textarea, text.replace(/\r\n?/g, '\n'));
+          if (!outcome.applied) this.toast('无法粘贴到源码编辑区', 'error');
+          return;
+        }
+        const editor = this.editor;
+        if (!editor || editor.isDestroyed) return;
+        if (kind === 'tabular-text' && insertTabularTextFromClipboard(editor, text)) return;
+        insertPlainText(editor, text);
+      },
     });
     this.disposers.push(() => {
       this.findReplace.dispose();
@@ -867,6 +977,10 @@ export class LullquillApp {
   <div id="find-host"></div>
   <main class="workspace">
     <aside class="outline" id="outline" aria-label="大纲" aria-hidden="true" inert>
+      <!-- Before the inner panel in DOM order so the row of outline links
+           stays the last tab stop before the editor; z-index keeps the strip
+           on top of the sliding panel. -->
+      <div class="outline__resizer" role="separator" aria-orientation="vertical" aria-label="调整大纲宽度" aria-valuemin="180" aria-valuemax="560" aria-valuenow="268" tabindex="0"></div>
       <div class="outline__inner">
         <div class="outline__header">
           <h2 class="outline__title">大纲</h2>
@@ -1380,12 +1494,25 @@ export class LullquillApp {
 
   private bindEvents(): void {
     this.disposers.push(installOutlineSort(this.outlineList, this.outlineNav, () => this.outlineActions.beginSort()));
-    this.on(window, 'keydown', this.onGlobalKeyDown, true);
-    this.on(window, 'resize', () => {
-      this.scheduleTableUpdate();
+    // Relayout after any geometry change: window resize and outline resizing.
+    // Dragging the outline asks for an immediate table update so tools follow
+    // the same frame; everything else keeps the scheduled path.
+    const refreshLayout = (immediate = false): void => {
+      if (immediate) {
+        if (this.tableRaf) {
+          window.cancelAnimationFrame(this.tableRaf);
+          this.tableRaf = 0;
+        }
+        this.tableTools.update();
+      } else {
+        this.scheduleTableUpdate();
+      }
       this.layoutTabClosers();
       this.revealActiveTab();
-    });
+    };
+    this.disposers.push(installOutlineResizer(this.outlineEl, refreshLayout));
+    this.on(window, 'keydown', this.onGlobalKeyDown, true);
+    this.on(window, 'resize', () => refreshLayout());
     // The "+" control lives in the static shell template outside role=tablist,
     // so renderTabs no longer owns it. A native button click covers real mouse
     // and keyboard Enter/Space activation; newDocument() keeps the same clean-
@@ -1398,27 +1525,52 @@ export class LullquillApp {
     // Custom caption dragging/maximizing belongs to the borderless Windows
     // shell only. macOS overlays its native titlebar controls (dragging is
     // delegated to Tauri's drag-region attribute); Linux keeps its native frame.
+    // Double-clicking the caption is detected on `mousedown` via `event.detail`
+    // rather than on `dblclick`: start_drag enters Windows' modal caption-drag
+    // loop, so the webview never receives the matching mouseup and the DOM
+    // never dispatches `dblclick`. The press still carries its click count, so
+    // the second press toggles maximize/restore instead of dragging again.
+    //
+    // `detail` counts consecutive presses by position, time and button; it does
+    // not look at the DOM target. A press on a control inside the caption can
+    // therefore be followed by a `detail === 2` press on caption surface newly
+    // revealed underneath it (for example the brand mark after the focus-mode
+    // exit button disappears). `captionPressAccepted` remembers whether the
+    // previous primary press was accepted as draggable caption surface, so only
+    // a real caption double-click toggles; an unpaired `detail === 2` press
+    // after a control or an outside press starts a fresh drag instead.
     if (PLATFORM === 'windows') {
+      this.on(document, 'mousedown', event => {
+        if (event.button !== 0) {
+          return;
+        }
+        if (event.target instanceof Node && this.titlebar.contains(event.target)) {
+          return;
+        }
+        this.captionPressAccepted = false;
+      }, true);
       this.on(this.titlebar, 'mousedown', event => {
-        if (event.button !== 0 || event.defaultPrevented) {
+        if (event.button !== 0) {
           return;
         }
         const target = event.target as Element | null;
-        if (target?.closest('button, a, input, textarea, nav, [role="menu"]')) {
+        if (event.defaultPrevented || target?.closest('button, a, input, textarea, nav, [role="menu"]')) {
+          this.captionPressAccepted = false;
           return;
         }
+        if (event.detail === 2 && this.captionPressAccepted) {
+          void this.toggleMaximize();
+          return;
+        }
+        if (event.detail !== 1 && event.detail !== 2) {
+          return;
+        }
+        this.captionPressAccepted = true;
         if (desktop.isTauri) {
           desktop.startDrag().catch(() => {
             // Dragging is best-effort; never surface an unhandled rejection.
           });
         }
-      });
-      this.on(this.titlebar, 'dblclick', event => {
-        const target = event.target as Element | null;
-        if (target?.closest('button, a, input, textarea, nav, [role="menu"]')) {
-          return;
-        }
-        void this.toggleMaximize();
       });
     }
 
@@ -3051,8 +3203,8 @@ export class LullquillApp {
     this.setActiveOutline(Math.max(0, index), true);
   }
 
-  private toast(message: string, kind: ToastKind = 'success'): void {
-    notify(message, kind);
+  private toast(message: string, kind: ToastKind = 'success', options?: NotifyOptions): void {
+    notify(message, kind, options);
   }
 
   private focusEditor(): void {
@@ -3328,9 +3480,13 @@ export class LullquillApp {
       case 'paragraph.quote':
         chain().toggleBlockquote().run();
         break;
-      case 'paragraph.codeBlock':
-        chain().toggleCodeBlock().run();
+      case 'paragraph.codeBlock': {
+        const blockedByImage = codeBlockConversionBlockedByImage(editor);
+        if (!chain().toggleCodeBlock().run() && blockedByImage) {
+          this.toast('包含图片的段落不能转换为代码块', 'info');
+        }
         break;
+      }
       case 'paragraph.orderedList':
         chain().toggleOrderedList().run();
         break;
@@ -3542,44 +3698,73 @@ export class LullquillApp {
     if (!linkType) {
       return null;
     }
-    const $from = state.selection.$from;
-    const parent = $from.parent;
-    if (!parent.isTextblock) {
-      return null;
-    }
-    const cursorOffset = $from.parentOffset;
+    const { selection } = state;
+    let parent: ProseMirrorNode | null = null;
+    let targetIndex = -1;
+    let targetPos = -1;
 
     // Inspect inline children of the textblock. `doc.nodeAt` returns a whole
     // text node even when the position sits inside it, so adding nodeSize to
     // such a position overshoots the document; parent offsets are exact.
-    const children: Array<{
+    let children: Array<{
       offset: number;
       end: number;
       link: import('@tiptap/pm/model').Mark | null;
     }> = [];
-    parent.forEach((child, offset) => {
-      const link = child.marks.find(mark => mark.type === linkType) ?? null;
-      children.push({ offset, end: offset + child.nodeSize, link });
-    });
 
-    let targetIndex = -1;
-    // Prefer the linked inline node containing the character just before the caret.
-    for (let i = children.length - 1; i >= 0; i -= 1) {
-      const child = children[i];
-      if (child.link && child.offset < cursorOffset && cursorOffset <= child.end) {
-        targetIndex = i;
-        break;
+    if (selection.empty) {
+      parent = selection.$from.parent;
+      if (!parent.isTextblock) {
+        return null;
       }
-    }
-    // Also treat a caret immediately before the first linked character as inside the link.
-    if (targetIndex < 0) {
-      for (let i = 0; i < children.length; i += 1) {
+      const cursorOffset = selection.$from.parentOffset;
+      parent.forEach((child, offset) => {
+        const link = child.marks.find(mark => mark.type === linkType) ?? null;
+        children.push({ offset, end: offset + child.nodeSize, link });
+      });
+
+      // Prefer the linked inline node containing the character just before the caret.
+      for (let i = children.length - 1; i >= 0; i -= 1) {
         const child = children[i];
-        if (child.link && cursorOffset === child.offset) {
+        if (child.link && child.offset < cursorOffset && cursorOffset <= child.end) {
           targetIndex = i;
           break;
         }
       }
+      // Also treat a caret immediately before the first linked character as inside the link.
+      if (targetIndex < 0) {
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          if (child.link && cursorOffset === child.offset) {
+            targetIndex = i;
+            break;
+          }
+        }
+      }
+    } else {
+      // For a non-empty range, follow the first inline child it actually
+      // covers rather than the node before the range's end, which can belong
+      // to the link immediately to the left of an adjacent selection.
+      const covered: Array<{ parent: ProseMirrorNode; pos: number; index: number }> = [];
+      state.doc.nodesBetween(selection.from, selection.to, (node, pos, nodeParent, index) => {
+        if (covered.length) return false;
+        if (node.isInline && nodeParent?.isTextblock) {
+          covered.push({ parent: nodeParent, pos, index });
+          return false;
+        }
+        return true;
+      });
+      if (!covered.length) {
+        return null;
+      }
+      const target = covered[0];
+      targetPos = target.pos;
+      targetIndex = target.index;
+      target.parent.forEach((child, offset) => {
+        const link = child.marks.find(mark => mark.type === linkType) ?? null;
+        children.push({ offset, end: offset + child.nodeSize, link });
+      });
+      parent = target.parent;
     }
     if (targetIndex < 0) {
       return null;
@@ -3612,7 +3797,9 @@ export class LullquillApp {
     if (!href) {
       return null;
     }
-    const parentStart = $from.start();
+    const parentStart = selection.empty
+      ? selection.$from.start()
+      : state.doc.resolve(targetPos).start();
     return {
       from: parentStart + startOffset,
       to: parentStart + endOffset,
@@ -3628,10 +3815,45 @@ export class LullquillApp {
     }
     // Capture the target before awaiting the lazy chunk: opening the dialog may
     // otherwise let a caret/selection change retarget the link afterwards.
-    const existing = this.findActiveLink();
-    const { from, to, empty } = editor.state.selection;
-    const selectedText = empty ? '' : editor.state.doc.textBetween(from, to, ' ', ' ');
+    const selection = editor.state.selection;
+    const { from: selectionFrom, to: selectionTo, empty } = selection;
     const docAtOpen = editor.state.doc;
+    const activeLink = this.findActiveLink();
+    // The range that will actually be edited for an empty caret is the whole
+    // active link, which may include an image the caret only sits beside. A
+    // non-empty selection is always kept as the user drew it: a link mark can
+    // extend past either edge of that selection, and truncating to its first
+    // link would leave part of the selected content untouched (or misclassify
+    // an image as plain text).
+    const effectiveRange = empty && activeLink
+      ? { from: activeLink.from, to: activeLink.to }
+      : { from: selectionFrom, to: selectionTo };
+    // Inline images are leaves: a selection may cover them as a NodeSelection,
+    // an AllSelection (Ctrl/Cmd+A) or a plain TextSelection. Classify the final
+    // edit range by the content it actually covers, never by the raw caret.
+    const selectedInline = inspectSelectedInlineContent(docAtOpen, effectiveRange.from, effectiveRange.to);
+    const coversImages = selectedInline.imagePositions.length > 0;
+    const imageOnlySelection = coversImages && !selectedInline.hasOtherContent;
+    const mixedImageSelection = coversImages && selectedInline.hasOtherContent;
+    const firstImage = imageOnlySelection
+      ? docAtOpen.nodeAt(selectedInline.imagePositions[0])
+      : null;
+    const imageLink = firstImage && isInlineImage(firstImage)
+      ? firstImage.marks.find(mark => mark.type.name === 'link') ?? null
+      : null;
+    const imageHref = imageLink ? String(imageLink.attrs.href ?? '') : '';
+    const existing: ActiveLinkInfo | null = imageOnlySelection
+      ? imageHref ? { from: effectiveRange.from, to: effectiveRange.to, href: imageHref, text: '' } : null
+      : activeLink;
+    const selectedTextContent = inspectSelectedTextContent(docAtOpen, effectiveRange.from, effectiveRange.to);
+    const originalIsPureWhitespace = !selectedTextContent.hasNonTextInline &&
+      !selectedTextContent.hasNonWhitespaceText;
+    const selectedText = effectiveRange.from >= effectiveRange.to || imageOnlySelection
+      ? ''
+      : docAtOpen.textBetween(effectiveRange.from, effectiveRange.to, ' ', ' ');
+    const originalText = imageOnlySelection
+      ? ''
+      : empty && activeLink ? activeLink.text : selectedText;
     const dialogs = await this.dialogsOrNotify();
     if (!dialogs) {
       if (this.editor === editor) {
@@ -3648,31 +3870,149 @@ export class LullquillApp {
 
     const result = await dialogs.openLinkDialog(this.modalHost, {
       editing: existing !== null,
-      initialText: existing ? existing.text : selectedText,
+      initialText: originalText,
       initialHref: existing ? existing.href : '',
       focus: existing || !empty ? 'href' : 'text',
     });
 
-    const currentEditor = this.editor;
-    if (!currentEditor) {
+    // The dialog resolves after an arbitrary wait. A concurrent save (for
+    // example "save with images") can replace the document and move image
+    // attributes, invalidating the captured selection. Abort the whole action
+    // on any identity change instead of remapping positions or swallowing the
+    // resulting RangeError. Cancellation is not an edit and needs no warning.
+    if (!result) {
+      if (this.editor && !this.editor.isDestroyed) {
+        this.editor.commands.focus();
+      }
       return;
     }
-    if (!result || result.action === 'open') {
+    if (
+      this.editor !== editor ||
+      editor.isDestroyed ||
+      this.mode !== 'wysiwyg' ||
+      editor.state.doc !== docAtOpen
+    ) {
+      this.toast('文档已更新，请重新选择内容后编辑链接', 'info', { hold: true });
+      if (this.editor && !this.editor.isDestroyed) {
+        this.editor.commands.focus();
+      }
+      return;
+    }
+
+    const currentEditor = editor;
+    // Mark-only edits temporarily select the link's effective range, but the
+    // user's caret or selection must survive. Selections are bound to the old
+    // document, so rebuild the captured one on the post-mark document.
+    const restoreCapturedSelection = (): void => {
+      const { state } = currentEditor;
+      const restored = Selection.fromJSON(state.doc, selection.toJSON());
+      if (!state.selection.eq(restored)) {
+        currentEditor.view.dispatch(
+          state.tr.setSelection(restored).setMeta('addToHistory', false),
+        );
+      }
+    };
+    const applyLinkMark = (change: 'set' | 'unset', href?: string): void => {
+      if (change === 'set') {
+        const linkType = currentEditor.state.schema.marks.link;
+        const nextHref = href ?? '';
+        let hasActionableTarget = false;
+        let hasUnlinkableContent = false;
+        if (linkType) {
+          currentEditor.state.doc.nodesBetween(effectiveRange.from, effectiveRange.to, (node, pos, parent) => {
+            if (!node.isInline) return true;
+            if (node.isText) {
+              const start = Math.max(effectiveRange.from, pos);
+              const end = Math.min(effectiveRange.to, pos + node.nodeSize);
+              const fragment = end > start ? (node.text ?? '').slice(start - pos, end - pos) : '';
+              if (/^\s*$/u.test(fragment)) return false;
+              const existingLink = node.marks.find(mark => mark.type === linkType);
+              if (existingLink && String(existingLink.attrs.href ?? '') === nextHref) return false;
+              const blockAllowsLink = parent?.isTextblock === true && parent.type.allowsMarkType(linkType);
+              const marksAllowLink = !node.marks.some(
+                mark => mark.type !== linkType && mark.type.excludes(linkType),
+              );
+              if (blockAllowsLink && marksAllowLink) {
+                hasActionableTarget = true;
+              } else {
+                hasUnlinkableContent = true;
+              }
+              return false;
+            }
+            if (isInlineImage(node)) {
+              const existingLink = node.marks.find(mark => mark.type === linkType);
+              if (!existingLink || String(existingLink.attrs.href ?? '') !== nextHref) {
+                hasActionableTarget = true;
+              }
+              return false;
+            }
+            hasUnlinkableContent = true;
+            return false;
+          });
+        }
+        // Only a node that actually needs a different (or new) link justifies
+        // a transaction. Already-satisfied targets and whitespace need nothing;
+        // unlinkable content gets a notice.
+        if (!hasActionableTarget) {
+          if (hasUnlinkableContent) {
+            this.toast('选区中的内容无法添加链接', 'info');
+          }
+          currentEditor.commands.focus();
+          return;
+        }
+      }
+      const chain = currentEditor
+        .chain()
+        .focus()
+        .command(({ tr }) => {
+          tr.setSelection(selection.empty
+            ? TextSelection.create(tr.doc, effectiveRange.from, effectiveRange.to)
+            : selection);
+          return true;
+        });
+      if (change === 'set') {
+        chain.setLink({ href: href ?? '' }).command(({ tr }) => {
+          const linkType = tr.doc.type.schema.marks.link;
+          if (!linkType) return true;
+          const leafPositions: number[] = [];
+          tr.doc.nodesBetween(effectiveRange.from, effectiveRange.to, (node, pos) => {
+            if (
+              node.isInline &&
+              !node.isText &&
+              !isInlineImage(node) &&
+              node.marks.some(mark => mark.type === linkType)
+            ) {
+              leafPositions.push(pos);
+            }
+            return true;
+          });
+          // Stock setLink marks every inline node in the range. Only text and
+          // images can represent a link in both the editor DOM and Markdown;
+          // strip the transient marks from formulas, notes,
+          // hard breaks and other inline leaves in the same transaction.
+          for (const pos of leafPositions) tr.removeNodeMark(pos, linkType);
+          return true;
+        });
+      } else {
+        chain.unsetLink();
+      }
+      chain.run();
+      restoreCapturedSelection();
+    };
+    if (result.action === 'open') {
       currentEditor.commands.focus();
-      if (result && existing) await this.openLink(existing.href);
+      if (existing) await this.openLink(existing.href);
       return;
     }
     if (result.action === 'remove') {
-      if (existing) {
-        currentEditor
-          .chain()
-          .focus()
-          .setTextSelection({ from: existing.from, to: existing.to })
-          .unsetLink()
-          .run();
-      } else {
+      if (!existing) {
         currentEditor.commands.focus();
+        return;
       }
+      // Restore the exact NodeSelection / AllSelection / TextSelection after
+      // removing marks; an empty caret beside a linked image returns to its
+      // caret after the effective range has been unlinked.
+      applyLinkMark('unset');
       return;
     }
 
@@ -3683,18 +4023,56 @@ export class LullquillApp {
       return;
     }
 
-    const range = existing ? { from: existing.from, to: existing.to } : { from, to };
-    const originalText = existing ? existing.text : selectedText;
-    const keepMarkup = (existing !== null || !empty) && text === originalText;
+    // The dialog trims its text field and substitutes the URL when it is
+    // empty, so comparing `text` with the raw initial text misjudges untouched
+    // selections with leading/trailing whitespace or image leaves. Prefer the
+    // explicit flag; older injected dialog results fall back to the comparison.
+    const textEdited = typeof result.values.textEdited === 'boolean'
+      ? result.values.textEdited
+      : text !== originalText;
+
+    if (imageOnlySelection) {
+      // The final range holds only images. Ignore the dialog's text field and
+      // only touch link marks, never node content. For an empty caret beside
+      // the active image link the effective range, not the caret, is selected.
+      applyLinkMark('set', href);
+      this.scheduleTableUpdate();
+      return;
+    }
+
+    if (mixedImageSelection) {
+      if (textEdited) {
+        // Replacing a mixed text+image range would delete the images, so refuse
+        // the text edit and leave the document exactly as it was.
+        this.toast('选区包含图片，无法替换为链接文字', 'info');
+        currentEditor.commands.focus();
+        return;
+      }
+      // Untouched text next to images keeps the original markup and only
+      // receives the link mark across the complete effective range.
+      applyLinkMark('set', href);
+      this.scheduleTableUpdate();
+      return;
+    }
+
+    // No image is covered by the range from here on. Edits use the effective
+    // range captured above, never an active link that extends beyond it.
+    // Only an actual display-text change may rebuild the range. Keeping the
+    // original structure when `textEdited` is false also avoids turning leaf
+    // placeholders (formulas, notes, breaks) into replacement text. The one
+    // legacy exception is URL backfill over a whitespace-only text selection.
+    const keepMarkup = text === originalText || (!textEdited && !originalIsPureWhitespace);
 
     if (keepMarkup) {
-      currentEditor
-        .chain()
-        .focus()
-        .setTextSelection({ from: range.from, to: range.to })
-        .setLink({ href })
-        .run();
+      applyLinkMark('set', href);
     } else {
+      if (selectedTextContent.hasNonTextInline || selectedTextContent.crossesBlockBoundary) {
+        // Replacing this range would delete formulas, notes,
+        // hard breaks or paragraph separators. Leave the document untouched.
+        this.toast('选区包含公式、脚注、换行或跨段落内容，无法替换为链接文字', 'info');
+        currentEditor.commands.focus();
+        return;
+      }
       const replacement: JSONContent = {
         type: 'text',
         text,
@@ -3704,7 +4082,7 @@ export class LullquillApp {
         .chain()
         .focus()
         .insertContentAt(
-          empty && !existing ? range.from : { from: range.from, to: range.to },
+          empty && !existing ? effectiveRange.from : { from: effectiveRange.from, to: effectiveRange.to },
           replacement,
         )
         .run();
@@ -4003,10 +4381,14 @@ export class LullquillApp {
           event.preventDefault();
           editor.chain().focus().toggleBlockquote().run();
           return;
-        case 'KeyK':
+        case 'KeyK': {
           event.preventDefault();
-          editor.chain().focus().toggleCodeBlock().run();
+          const blockedByImage = codeBlockConversionBlockedByImage(editor);
+          if (!editor.chain().focus().toggleCodeBlock().run() && blockedByImage) {
+            this.toast('包含图片的段落不能转换为代码块', 'info');
+          }
           return;
+        }
         case 'KeyX':
           event.preventDefault();
           editor.chain().focus().toggleTaskList().run();

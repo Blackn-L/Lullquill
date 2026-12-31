@@ -19,7 +19,7 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 ![Lullquill in the default light theme](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **v0.1.9** lets you edit text such as `<Static>` and `List<T>` directly, reduces unnecessary switches to source mode, and fixes lost code blocks and content after tables. [Changelog](CHANGELOG.md)
+> **v0.1.10** adds a draggable outline width and fixes links around images, inline code, and pasting: text copied from Office is inserted as text instead of an image. [Changelog](CHANGELOG.md)
 
 ## Why Lullquill
 
@@ -30,6 +30,13 @@ Read the [Lullquill documentation](https://blackn-l.github.io/Lullquill/) (Chine
 - **Extension seams built in.** Themes follow one complete contract, generic controls come from shadcn/ui, native work is isolated behind a typed bridge, and the desktop chrome is independent from the document controller.
 
 ## Features
+
+### Image, link, and paste fixes in v0.1.10
+
+- **Outline width.** Drag the divider on the right edge of the open outline to resize it; double-click to restore the default. The width lasts for the current window session only.
+- **Images and links.** Images can sit inline with text and stay editable, and "save with images" no longer fails. Editing a link around an image changes only the link, and inline code can be combined with links and emphasis.
+- **Pasting.** Text copied from PowerPoint, Word, or Excel is inserted as editable text instead of an image preview or a "save first" prompt. Hidden content is removed from pasted web HTML.
+- **Hard breaks and export.** A paragraph that holds only hard breaks is saved as `<br>`, and leading or trailing hard breaks survive a save. Exported Mermaid diagrams get an opaque white background.
 
 ### Editing and saving fixes in v0.1.9
 

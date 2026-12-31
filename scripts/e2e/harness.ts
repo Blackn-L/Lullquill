@@ -29,7 +29,7 @@ const consoleErrors: string[] = [];
 const failures: string[] = [];
 let passed = 0;
 
-function captureErrors(target: Page, prefix = '') {
+export function captureErrors(target: Page, prefix = '') {
   target.on('console', msg => {
     if (msg.type() === 'error' || msg.type() === 'warning') consoleErrors.push(`[${prefix}${msg.type()}] ${msg.text()}`);
   });

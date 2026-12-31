@@ -12,16 +12,41 @@ interface ImagePreviewOptions {
 
 // Markdown soft breaks are text nodes. :only-child misses them and also
 // matches an image surrounded by prose. Ignore ProseMirror's caret helpers.
-function markImageLines(paragraph: Element): void {
-  if (!paragraph.querySelector('img[src]')) return;
-  const nodes = Array.from(paragraph.childNodes).filter(node => {
+const TEXT_BLOCK_SELECTOR = '.tiptap :is(p, h1, h2, h3, h4, h5, h6)';
+
+// A link (or another inline mark wrapper) around an image renders as
+// <a><img></a>; treat a wrapper that holds only that image as the image node.
+function imageOf(node: Node): HTMLImageElement | null {
+  if (node instanceof HTMLImageElement) return node.hasAttribute('src') ? node : null;
+  if (!(node instanceof Element) || node.matches('.ProseMirror-separator, .ProseMirror-trailingBreak')) return null;
+  const images = node.querySelectorAll<HTMLImageElement>('img[src]');
+  if (images.length !== 1) return null;
+  const content = Array.from(node.childNodes).filter(child => {
+    if (child instanceof Element) return !child.matches('.ProseMirror-separator, .ProseMirror-trailingBreak');
+    return !(child instanceof Text && !/[^ \t]/.test(child.data));
+  });
+  return content.length === 1 && imageOf(content[0]!) === images[0] ? images[0]! : null;
+}
+
+function markImageLines(block: Element): void {
+  if (!block.querySelector('img[src]')) return;
+  const nodes = Array.from(block.childNodes).filter(node => {
     if (node instanceof Element) return !node.matches('.ProseMirror-separator, .ProseMirror-trailingBreak');
     return node instanceof Text && /[^ \t]/.test(node.data);
-  });
-  for (const [index, image] of nodes.entries()) {
-    if (!(image instanceof HTMLImageElement)) continue;
-    const before = nodes[index - 1];
-    const after = nodes[index + 1];
+  }).map(node => ({ node, image: imageOf(node) }));
+  for (const [index, { node, image }] of nodes.entries()) {
+    if (!image) {
+      if (node instanceof Element) {
+        // The wrapper is no longer a lone-image wrapper (for example
+        // <a><img>文字</a>). Its image is inline content now: drop the stale
+        // line marker so centring only follows real clicks/raw markup.
+        if (node instanceof HTMLImageElement) node.removeAttribute('data-image-line');
+        node.querySelectorAll('img[data-image-line]').forEach(img => img.removeAttribute('data-image-line'));
+      }
+      continue;
+    }
+    const before = nodes[index - 1]?.node;
+    const after = nodes[index + 1]?.node;
     const startsLine = !before || before instanceof HTMLBRElement ||
       (before instanceof Text && /\n[ \t]*$/.test(before.data));
     const endsLine = !after || after instanceof HTMLBRElement ||
@@ -36,23 +61,23 @@ function markImageLines(paragraph: Element): void {
 
 function observeImageLines(pane: HTMLElement): () => void {
   function scan(root: Element) {
-    root.querySelectorAll('.tiptap p:has(img[src])').forEach(markImageLines);
+    root.querySelectorAll(`${TEXT_BLOCK_SELECTOR}:has(img[src])`).forEach(markImageLines);
   }
   scan(pane);
   // Editors are replaced on tab/source changes. On ordinary keystrokes only
-  // inspect the edited paragraph, never walk the whole document.
+  // inspect the edited text block, never walk the whole document.
   const observer = new MutationObserver(records => {
     const changed = new Set<Element>();
     for (const { target, addedNodes } of records) {
       const parent = target instanceof Element ? target : target.parentElement;
-      const paragraph = parent?.closest('.tiptap p');
-      if (paragraph) {
-        changed.add(paragraph);
+      const block = parent?.closest(TEXT_BLOCK_SELECTOR);
+      if (block) {
+        changed.add(block);
         continue;
       }
       for (const node of addedNodes) {
         if (!(node instanceof Element)) continue;
-        if (node.matches('.tiptap p')) changed.add(node);
+        if (node.matches(TEXT_BLOCK_SELECTOR)) changed.add(node);
         else scan(node);
       }
     }

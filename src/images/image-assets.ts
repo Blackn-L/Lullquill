@@ -1766,10 +1766,13 @@ export function replaceImageReferencesInMarkdown(
   return rewriteMarkdownTokens(markdown, targets, to);
 }
 
+export function isInlineImage(node: ProseMirrorNode, imageType = node.type.schema.nodes.image): boolean {
+  return node.type === imageType || (node.type.name === 'preservedInline' && node.attrs.kind === 'reference-image');
+}
+
 function imageAttribute(node: ProseMirrorNode): 'href' | 'src' | null {
-  if (node.type.name === 'image') return 'src';
-  if (node.type.name === 'preservedInline' && node.attrs.kind === 'reference-image') return 'href';
-  return null;
+  if (!isInlineImage(node)) return null;
+  return node.type.name === 'image' ? 'src' : 'href';
 }
 
 /** A reference-style image is rendered inside the wrapper that retains its original Markdown. */

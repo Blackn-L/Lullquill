@@ -59,11 +59,12 @@ await section('input-rules', async () => {
   await press('Enter');
   await type('![像素图](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiI+PHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiBmaWxsPSIjMDk2OWRhIi8+PC9zdmc+)');
   await sleep(120);
-  let imgCount = await page.locator('.tiptap img').count();
+  // Only real images carry src; ProseMirror's caret-separator <img> does not.
+  let imgCount = await page.locator('.tiptap img[src]').count();
   if (imgCount === 0) {
     await type(' ');
     await sleep(120);
-    imgCount = await page.locator('.tiptap img').count();
+    imgCount = await page.locator('.tiptap img[src]').count();
   }
   check(imgCount >= 1, 'typing ![alt](url) creates an image');
   await page.screenshot({ path: path.join(shots, '41-inline-inputs.png') });

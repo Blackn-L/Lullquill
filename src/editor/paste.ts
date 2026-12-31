@@ -2,6 +2,7 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import { Fragment, Slice } from '@tiptap/pm/model';
 import { CellSelection, findTable, isInTable, selectedRect, TableMap } from '@tiptap/pm/tables';
 import { isInlineOnlyMarkdown, looksLikeMarkdown } from '../lib/markdown';
+import { parseClipboardTsv } from './tsv';
 import { dispatchBlockEdit } from './block-edit';
 import { preservedMarkdownFallback } from './preserved-markdown';
 
@@ -48,14 +49,11 @@ function pasteTsv(editor: Editor, text: string): boolean {
   const { selection, schema } = state;
   const { table, tableRow, tableCell, tableHeader, paragraph } = schema.nodes;
   if (!table || !text.includes('\t')) return false;
-  const rows = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map(line => line.split('\t'));
-  const width = rows[0].length;
-  if (width < 2 || rows.some(row => row.length !== width)) return false;
   const target = isInTable(state) ? selectedRect(state) : null;
   if (target && findTable(selection.$anchor)?.start !== target.tableStart) return false;
-  // In prose, tabs used only for indentation are ambiguous. In a table
-  // even a leading or trailing empty field explicitly clears a cell.
-  if (!target && rows.every(row => row.slice(0, -1).every(field => !field.trim()))) return false;
+  const rows = parseClipboardTsv(text, !!target);
+  if (!rows) return false;
+  const width = rows[0].length;
   const top = target?.top ?? 0;
   const left = target?.left ?? 0;
   const height = Math.max(target?.map.height ?? 0, top + rows.length);
@@ -75,7 +73,11 @@ function pasteTsv(editor: Editor, text: string): boolean {
       if (oldCell && value === undefined) return oldCell;
       const type = oldCell?.type ?? (y === 0 ? tableHeader : tableCell);
       const attrs = oldCell?.attrs ?? { align: previous?.firstChild?.maybeChild(x)?.attrs.align ?? null };
-      return type.create(attrs, paragraph.create(null, value ? schema.text(value) : null));
+      const content = (value ?? '').split('\n').flatMap((line, index) => [
+        ...(index ? [schema.nodes.hardBreak.create()] : []),
+        ...(line ? [schema.text(line)] : []),
+      ]);
+      return type.create(attrs, paragraph.create(null, content));
     });
     return tableRow.create(oldRow?.attrs, cells);
   });
@@ -95,6 +97,25 @@ function pasteTsv(editor: Editor, text: string): boolean {
   // already contain literal clipboard data, including asterisks and brackets.
   dispatchBlockEdit(view, tr.setMeta('paste', true).scrollIntoView());
   return true;
+}
+
+/**
+ * Insert clipboard text that has already been classified as tabular (TSV):
+ * through the table paste rules only. Inside a code block the text stays
+ * literal as with any other paste. Returns false when the text was not
+ * inserted (not editable, not rectangular, or the current table cannot take
+ * it), so the caller can fall back to literal plain-text insertion rather
+ * than letting a heading-looking first cell trigger Markdown conversion.
+ */
+export function insertTabularTextFromClipboard(editor: Editor, plainText: string): boolean {
+  if (!plainText || !editor.isEditable) return false;
+  const { state, view } = editor;
+  if (state.selection.$from.parent.type.spec.code) {
+    const tr = state.tr.insertText(plainText.replace(/\r\n?/g, '\n'));
+    dispatchBlockEdit(view, tr.setMeta('paste', true).scrollIntoView());
+    return true;
+  }
+  return pasteTsv(editor, plainText);
 }
 
 /**

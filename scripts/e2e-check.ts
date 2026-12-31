@@ -42,6 +42,7 @@ try {
   await import('./e2e/reflow.ts');
   await import('./e2e/outline-scroll.ts');
   await import('./e2e/outline-actions.ts');
+  await import('./e2e/outline-resize.ts');
   await import('./e2e/desktop-editor.ts');
   await import('./e2e/folder-focus.ts');
   await import('./e2e/desktop-close.ts');

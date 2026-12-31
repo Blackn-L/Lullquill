@@ -366,7 +366,11 @@ describe('preserved Markdown', () => {
   ])('ends the HTML at %s before the next Markdown table', html => {
     const raw = html + '\n| 需求 |\n| --- |\n| <Data> |\n\n尾段';
     const editor = mount(raw);
-    expect(editor.view.dom.querySelector('[data-preserved="html"] > div')?.textContent).toBe(html);
+    if (html === '<br>') {
+      expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('hardBreak');
+    } else {
+      expect(editor.view.dom.querySelector('[data-preserved="html"] > div')?.textContent).toBe(html);
+    }
     expect(editor.view.dom.querySelector('td')?.textContent).toBe('<Data>');
     const saved = editor.getMarkdown();
     expect(preservedMarkdownFallback(raw, saved)).toBeNull();

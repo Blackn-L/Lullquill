@@ -669,6 +669,18 @@
   overflow-wrap: anywhere;
 }
 
+/* Toast copy is light on a dark card in every theme. The global ::selection
+   rule swaps to dark ink on the light themes, which makes selected toast text
+   vanish into the inverse surface. Pin the card's own ink and mark the
+   selection with a translucent wash of that same ink instead; legacy sheets
+   may not hard-code colours, so the wash is mixed from the theme token. The
+   descendant selector covers .toast__text, where the message actually lives. */
+.toast::selection,
+.toast ::selection {
+  background: color-mix(in srgb, var(--lq-text-on-inverse) 28%, transparent);
+  color: var(--lq-text-on-inverse);
+}
+
 @media (max-width: 640px) {
   .modal-card {
     width: min(var(--lq-modal-width), calc(100vw - 32px));

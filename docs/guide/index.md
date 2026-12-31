@@ -24,8 +24,8 @@ Lullquill 是一张安静的白纸：没有源码/预览分栏，没有账号与
 **未签名提示**：Windows 可执行文件未代码签名；macOS 为 ad-hoc 签名且未公证，首次打开可能被 Gatekeeper 拦截，可在“系统设置 → 隐私与安全性”中允许；Linux 包未签名。请核对 `SHA256SUMS.txt` 中的摘要。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.9_x64-setup.exe
-Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.9_windows-x64-portable.zip
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.10_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Lullquill_0.1.10_windows-x64-portable.zip
 ```
 
 ### 更新提醒
@@ -71,7 +71,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 :::
 
 ::: info 当前版本
-当前发布版为 v0.1.9。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
+当前发布版为 v0.1.10。请从 [GitHub Releases](https://github.com/Blackn-L/Lullquill/releases/latest) 获取最新安装包与 `SHA256SUMS.txt`。
 :::
 
 将 Markdown 文件拖入桌面窗口即可打开，或在标签栏右侧的文件夹中搜索文件名。在“文件”菜单中可以打印、导出 PDF 或离线 HTML，也可以用[导出图文](/guide/files#导出图文)将全文或选区保存为图片。“编辑 → 复制为富文本”可复制选区或全文，“视图 → 专注写作”可暂时隐藏菜单、标签、大纲和状态栏。
