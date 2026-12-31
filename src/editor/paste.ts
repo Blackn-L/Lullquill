@@ -98,6 +98,25 @@ function pasteTsv(editor: Editor, text: string): boolean {
 }
 
 /**
+ * Insert clipboard text that has already been classified as tabular (TSV):
+ * through the table paste rules only. Inside a code block the text stays
+ * literal as with any other paste. Returns false when the text was not
+ * inserted (not editable, not rectangular, or the current table cannot take
+ * it), so the caller can fall back to literal plain-text insertion rather
+ * than letting a heading-looking first cell trigger Markdown conversion.
+ */
+export function insertTabularTextFromClipboard(editor: Editor, plainText: string): boolean {
+  if (!plainText || !editor.isEditable) return false;
+  const { state, view } = editor;
+  if (state.selection.$from.parent.type.spec.code) {
+    const tr = state.tr.insertText(plainText.replace(/\r\n?/g, '\n'));
+    dispatchBlockEdit(view, tr.setMeta('paste', true).scrollIntoView());
+    return true;
+  }
+  return pasteTsv(editor, plainText);
+}
+
+/**
  * Insert clipboard Markdown or tabular data. Returns false when the text is
  * ordinary plain text so the editor's default paste pipeline can handle it.
  */

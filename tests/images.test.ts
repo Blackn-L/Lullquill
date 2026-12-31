@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import { createEditorExtensions } from '../src/editor/extensions';
+import {
+  classifyClipboardContent,
+  type ClipboardTextKind,
+} from '../src/editor/clipboard-content';
 import { ImageAssetController, type ImageAssetHost } from '../src/images/image-asset-controller';
 import type { ImageAsset, ImageGateway } from '../src/images/image-bridge';
 import { ModalHost, preloadModalRuntime } from '../src/ui/modal';
@@ -382,12 +386,33 @@ function textItem(type: string): FakeClipboardItem {
 
 function dispatchPaste(
   target: EventTarget,
-  clipboard: { items?: FakeClipboardItem[]; files?: File[]; types?: string[] },
+  clipboard: unknown,
 ): Event {
   const event = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(event, 'clipboardData', { configurable: true, value: clipboard });
   target.dispatchEvent(event);
   return event;
+}
+
+const PREVIEW_PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+
+/** Synthetic clipboard mirroring what Office hands to a real paste event. */
+function makeClipboard(payload: {
+  text?: string;
+  html?: string;
+  uriList?: string;
+  files?: File[];
+} = {}): DataTransfer {
+  const clipboard = new DataTransfer();
+  if (payload.text !== undefined) clipboard.setData('text/plain', payload.text);
+  if (payload.html !== undefined) clipboard.setData('text/html', payload.html);
+  if (payload.uriList !== undefined) clipboard.setData('text/uri-list', payload.uriList);
+  for (const file of payload.files ?? []) clipboard.items.add(file);
+  return clipboard;
+}
+
+function previewImage(name = 'image.png', bytes: Uint8Array = PREVIEW_PNG_BYTES): File {
+  return new File([bytes as BlobPart], name, { type: 'image/png', lastModified: 1_700_000_000_000 });
 }
 
 interface FakeTransfer {
@@ -1112,6 +1137,1057 @@ describe('ImageAssetController clipboard paste', () => {
     expect(fixture.state.toasts).toEqual([{ message: '文档已变更，图片未插入', kind: 'info' }]);
   });
 });
+
+describe('clipboard content classification', () => {
+  const OFFICE_POWERPOINT_HTML = [
+    '<html xmlns:o="urn:schemas-microsoft-com:office:office"',
+    ' xmlns:p="urn:schemas-microsoft-com:office:powerpoint">',
+    '<head><meta name=ProgId content=PowerPoint.Slide>',
+    '<meta name=Generator content="Microsoft PowerPoint 16">',
+    '<style>p.MsoNormal{margin:0;font-family:Calibri;mso-fareast-font-family:Calibri}</style></head>',
+    '<body><!--StartFragment--><p class=MsoNormal><b><span>项目汇报</span></b><o:p></o:p></p><!--EndFragment--></body></html>',
+  ].join('');
+  const OFFICE_EXCEL_HTML = [
+    '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">',
+    '<head><meta name=ProgId content=Excel.Sheet><meta name=Generator content="Microsoft Excel 16"></head>',
+    '<body><table><tr><td>名称</td><td>数量</td></tr><tr><td>苹果</td><td>3</td></tr></table></body></html>',
+  ].join('');
+
+  it('leaves image-free clipboard payloads to the existing paste pipeline', () => {
+    expect(classifyClipboardContent(makeClipboard())).toEqual({ kind: 'default', text: '', images: [] });
+    expect(classifyClipboardContent(makeClipboard({ text: '**加粗** 纯文本 Markdown' })).kind).toBe('default');
+    expect(classifyClipboardContent(makeClipboard({
+      text: '网页正文',
+      html: '<p><strong>网页正文</strong></p>',
+    })).kind).toBe('default');
+    // The same Office HTML without an image file stays on the original path.
+    expect(classifyClipboardContent(makeClipboard({
+      text: '项目汇报',
+      html: OFFICE_POWERPOINT_HTML,
+    })).kind).toBe('default');
+  });
+
+  it('treats a pure screenshot as an image regardless of synthetic file names or empty text flavours', () => {
+    const plainImage = classifyClipboardContent(makeClipboard({ files: [previewImage('image.png')] }));
+    expect(plainImage.kind).toBe('image');
+    expect(plainImage.images.map(file => file.name)).toEqual(['image.png']);
+    for (const placeholder of [' ', '\r\n\t', '\u200b\u200c\u200d\u2060\ufeff', '\uFFFC', ' \uFFFC \u200B\r\n']) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: placeholder,
+        html: '',
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, JSON.stringify(placeholder)).toBe('image');
+      expect(classified.images).toHaveLength(1);
+      expect(classified.text).toBe(placeholder);
+    }
+  });
+
+  it('recognizes Office text with an HTML flavour and a PNG preview as plain text', () => {
+    const variants: Array<{ label: string; html: string }> = [
+      { label: 'plan sample with MsoNormal', html: '<p class="MsoNormal"><b>项目汇报</b></p>' },
+      { label: 'PowerPoint namespace/meta/style', html: OFFICE_POWERPOINT_HTML },
+      {
+        label: 'PowerPoint generator meta only',
+        html: '<html><head><meta name="Generator" content="Microsoft PowerPoint 16"></head><body><p><b>项目汇报</b></p></body></html>',
+      },
+      {
+        label: 'Word conditional comment and ProgId',
+        html: '<html><head><!--[if gte mso 9]><xml><w:WordDocument></w:WordDocument></xml><![endif]--><meta name=ProgId content=Word.Document></head><body><p><span>项目汇报</span></p></body></html>',
+      },
+      {
+        label: 'Office CSS property without Mso classes',
+        html: '<html><body><p style="font-family:Calibri;mso-fareast-font-family:Calibri">项目汇报</p></body></html>',
+      },
+    ];
+    for (const variant of variants) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: '项目汇报',
+        html: variant.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, variant.label).toBe('plain-text');
+      expect(classified.text, variant.label).toBe('项目汇报');
+      expect(classified.images, variant.label).toHaveLength(1);
+    }
+    // A single Excel cell is text, not a rectangular table.
+    expect(classifyClipboardContent(makeClipboard({
+      text: '合计',
+      html: OFFICE_EXCEL_HTML,
+      files: [previewImage('image.png')],
+    })).kind).toBe('plain-text');
+  });
+
+  it('still recognizes each Office marker family when it is the only evidence', () => {
+    const variants: Array<{ label: string; html: string }> = [
+      {
+        label: 'Office namespace declaration only',
+        html: '<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><p><span>项目汇报</span></p></body></html>',
+      },
+      {
+        label: 'ProgId meta only',
+        html: '<html><head><meta name=ProgId content=Word.Document></head><body><p>项目汇报</p></body></html>',
+      },
+      {
+        label: 'Generator meta only',
+        html: '<html><head><meta name="Generator" content="Microsoft Word 15"></head><body><p>项目汇报</p></body></html>',
+      },
+      {
+        label: 'conditional comment only',
+        html: '<html><head><!--[if gte mso 9]><xml><w:WordDocument></w:WordDocument></xml><![endif]--></head><body><p>项目汇报</p></body></html>',
+      },
+      {
+        label: 'mso-* CSS property in a stylesheet only',
+        html: '<html><head><style>p{font-family:Calibri;mso-fareast-font-family:Calibri}</style></head><body><p>项目汇报</p></body></html>',
+      },
+      {
+        label: 'mso-* CSS property in a style attribute only',
+        html: '<html><body><p style="mso-ansi-language:EN-US">项目汇报</p></body></html>',
+      },
+      {
+        label: 'Mso* class only',
+        html: '<html><body><p class="MsoTitle">项目汇报</p></body></html>',
+      },
+      {
+        label: 'VML element only',
+        html: '<html><body><p>项目汇报</p><v:shape><v:imagedata src="clip_image001.png"></v:imagedata></v:shape></body></html>',
+      },
+      {
+        label: 'WordprocessingML element only',
+        html: '<html><body><p>项目汇报</p><w:WordDocument><w:Body></w:Body></w:WordDocument></body></html>',
+      },
+      {
+        label: 'SpreadsheetML element only',
+        html: '<html><body><p>项目汇报</p><x:ExcelWorkbook></x:ExcelWorkbook></body></html>',
+      },
+      {
+        label: 'o:p Office paragraph element only',
+        html: '<html><body><p>项目汇报<o:p></o:p></p></body></html>',
+      },
+    ];
+    for (const variant of variants) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: '项目汇报',
+        html: variant.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, variant.label).toBe('plain-text');
+      expect(classified.text, variant.label).toBe('项目汇报');
+    }
+  });
+
+  it('decodes HTML entities in attribute values before Office detection, including without a DOM parser', () => {
+    const cases: Array<{ label: string; html: string }> = [
+      {
+        label: 'numeric hyphen in an mso-* style property',
+        html: '<html><body><p style="mso&#45;ansi-language:EN-US">项目汇报</p></body></html>',
+      },
+      {
+        label: 'numeric colon in the Office namespace URN',
+        html: '<html xmlns:o="urn&#58;schemas-microsoft-com:office:office"><body><p>项目汇报</p></body></html>',
+      },
+      {
+        label: 'hex colon in the Office namespace URN',
+        html: '<html xmlns:o="urn&#x3a;schemas-microsoft-com:office:office"><body><p>项目汇报</p></body></html>',
+      },
+      {
+        label: 'entity-encoded Mso* class',
+        html: '<html><body><p class="Mso&#78;ormal">项目汇报</p></body></html>',
+      },
+      {
+        label: 'entity-encoded Generator meta content',
+        html: '<html><head><meta name="Generator" content="Microsoft&#32;Word 15"></head><body><p>项目汇报</p></body></html>',
+      },
+    ];
+    for (const entry of cases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: '项目汇报',
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, `DOM: ${entry.label}`).toBe('plain-text');
+      expect(classified.text, `DOM: ${entry.label}`).toBe('项目汇报');
+    }
+
+    vi.stubGlobal('DOMParser', undefined);
+    try {
+      expect(typeof DOMParser).toBe('undefined');
+      for (const entry of cases) {
+        const classified = classifyClipboardContent(makeClipboard({
+          text: '项目汇报',
+          html: entry.html,
+          files: [previewImage('image.png')],
+        }));
+        expect(classified.kind, `fallback: ${entry.label}`).toBe('plain-text');
+        expect(classified.text, `fallback: ${entry.label}`).toBe('项目汇报');
+      }
+      // Without a DOM parser visible text cannot be judged, so valid text is
+      // conservatively inserted as plain text and rich HTML is never chosen.
+      const visibleCopy = classifyClipboardContent(makeClipboard({
+        text: '使用 mso-fareast-font-family:Calibri 属性',
+        html: '<p>使用 <strong>mso-fareast-font-family:Calibri</strong> <a href="https://example.org/">属性</a></p>',
+        files: [previewImage('image.png')],
+      }));
+      expect(visibleCopy.kind).toBe('plain-text');
+      expect(visibleCopy.text).toBe('使用 mso-fareast-font-family:Calibri 属性');
+      const scriptOnly = classifyClipboardContent(makeClipboard({
+        text: '网页正文',
+        html: '<script>var x = "MsoNormal mso-fareast-font-family:Calibri urn:schemas-microsoft-com:office:office";</script><p><strong>网页正文</strong></p>',
+        files: [previewImage('image.png')],
+      }));
+      expect(scriptOnly.kind).toBe('plain-text');
+      // The fallback collects only source-type metadata (and uri-list); alt,
+      // title and outer anchor href never turn matching plain text into an image.
+      for (const entry of [
+        {
+          text: '演示图片',
+          html: '<p><img src="https://cdn.example.com/pic.png" alt="演示图片" title="演示图片"></p>',
+        },
+        {
+          text: 'https://example.org/gallery?id=42',
+          html: '<a href="https://example.org/gallery?id=42"><img src="https://cdn.example.com/pic.png" alt="横幅"></a>',
+        },
+      ]) {
+        const classified = classifyClipboardContent(makeClipboard({
+          text: entry.text,
+          html: entry.html,
+          files: [previewImage('image.png')],
+        }));
+        expect(classified.kind, entry.text).toBe('plain-text');
+        expect(classified.text, entry.text).toBe(entry.text);
+      }
+      const sourceUrlStillMatches = classifyClipboardContent(makeClipboard({
+        text: 'https://cdn.example.com/pic.png',
+        html: '<p><img src="https://cdn.example.com/pic.png" alt="横幅"></p>',
+        files: [previewImage('image.png')],
+      }));
+      expect(sourceUrlStillMatches.kind).toBe('image');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(typeof DOMParser).toBe('function');
+  });
+
+  it('keeps genuine web rich text when Office-looking words appear only in visible copy or scripts', () => {
+    const cases: Array<{ label: string; text: string; html: string }> = [
+      {
+        label: 'mso-* CSS property name',
+        text: '使用 mso-fareast-font-family:Calibri 属性',
+        html: '<p>使用 <strong>mso-fareast-font-family:Calibri</strong> <a href="https://example.org/">属性</a></p>',
+      },
+      {
+        label: 'Office namespace URN',
+        text: '命名空间 urn:schemas-microsoft-com:office:office 说明',
+        html: '<p><strong>命名空间</strong> <a href="https://example.org/">urn:schemas-microsoft-com:office:office</a> 说明</p>',
+      },
+      {
+        label: 'Word.Document ProgId spelling',
+        text: '标识 Word.Document 说明',
+        html: '<p><strong>标识</strong> <a href="https://example.org/">Word.Document</a> 说明</p>',
+      },
+      {
+        label: 'Office-looking markup shown in prose',
+        text: '示例 <w:WordDocument> <v:shape> [if gte mso 9]',
+        html: '<p><strong>示例</strong> &lt;w:WordDocument&gt; &lt;v:shape&gt; <a href="https://example.org/">[if gte mso 9]</a></p>',
+      },
+    ];
+    for (const entry of cases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, entry.label).toBe('rich-html');
+      expect(classified.text, entry.label).toBe(entry.text);
+      expect(classified.images, entry.label).toHaveLength(1);
+    }
+    const scriptOnly = classifyClipboardContent(makeClipboard({
+      text: '网页正文 链接',
+      html: [
+        '<html><head><script>var example = "mso-fareast-font-family:Calibri urn:schemas-microsoft-com:office:office ',
+        'Word.Document <w:WordDocument> <v:shape> MsoNormal";</script></head>',
+        '<body><p><strong>网页正文</strong> <a href="https://example.org/">链接</a></p></body></html>',
+      ].join(''),
+      files: [previewImage('image.png')],
+    }));
+    expect(scriptOnly.kind).toBe('rich-html');
+  });
+
+  it('treats non-Office HTML without actual visible text as plain or tabular text, never rich HTML', () => {
+    const cases: Array<{ label: string; text: string; html: string }> = [
+      {
+        label: 'comment skeleton only',
+        text: '项目汇报',
+        html: '<!--StartFragment--><!-- <p><strong>注释里的假正文</strong></p> --><!--EndFragment-->',
+      },
+      {
+        label: 'empty paragraphs only',
+        text: '项目汇报',
+        html: '<html><body><p></p><p>   </p><p><br></p></body></html>',
+      },
+      {
+        label: 'script only',
+        text: '项目汇报',
+        html: '<html><head><script>var note = "脚本里的文字";</script><title>标题文字</title><style>.x{color:red}</style></head><body><script>document.write("脚本正文")</script><template><p>模板文字</p></template></body></html>',
+      },
+      {
+        label: 'hidden-only text',
+        text: '项目汇报',
+        html: '<div style="display:none"><p><strong>隐藏元数据</strong></p></div><p style="visibility:hidden">也不可见</p>',
+      },
+      {
+        label: 'image-only HTML with non-matching plain text',
+        text: '项目汇报',
+        html: '<p><img src="https://cdn.example.com/pic.png" alt="横幅" title="封面"></p>',
+      },
+      {
+        label: 'whitespace and zero-width text only',
+        text: '项目汇报',
+        html: '<p> \u00a0\u200b\u200d\ufeff </p>',
+      },
+    ];
+    for (const entry of cases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, entry.label).toBe('plain-text');
+      expect(classified.text, entry.label).toBe(entry.text);
+      expect(classified.images, entry.label).toHaveLength(1);
+    }
+    const tsv = '名称\t数量\r\n苹果\t3\r\n';
+    const tabular = classifyClipboardContent(makeClipboard({
+      text: tsv,
+      html: '<p></p><script>var ignored = "表格外文字";</script>',
+      files: [previewImage('image.png')],
+    }));
+    expect(tabular.kind).toBe('tabular-text');
+    expect(tabular.text).toBe(tsv);
+  });
+
+  it('evaluates reliable inline visibility signals without parsing stylesheet rules', () => {
+    const visibleCases: Array<{ label: string; text: string; html: string }> = [
+      {
+        label: 'later display:block overrides earlier display:none',
+        text: '可见正文',
+        html: '<p style="display:none;display:block"><strong>可见正文</strong></p>',
+      },
+      {
+        label: 'later important display:block overrides earlier normal display:none',
+        text: '可见正文',
+        html: '<p style="display:none;display:block !important"><strong>可见正文</strong></p>',
+      },
+      {
+        label: 'child visibility:visible overrides hidden parent',
+        text: '可见正文',
+        html: '<div style="visibility:hidden"><span>隐藏文字</span><span style="visibility:visible"><strong>可见正文</strong></span></div>',
+      },
+      {
+        label: 'later visibility:visible overrides earlier hidden',
+        text: '可见正文',
+        html: '<p style="visibility:hidden;visibility:visible"><strong>可见正文</strong></p>',
+      },
+      {
+        label: 'stylesheet class rules are not interpreted',
+        text: '可见正文',
+        html: '<style>.hidden{display:none} #secret{visibility:hidden}</style><p class="hidden" id="secret"><strong>可见正文</strong></p>',
+      },
+    ];
+    for (const entry of visibleCases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, entry.label).toBe('rich-html');
+      expect(classified.text, entry.label).toBe(entry.text);
+    }
+    const hiddenCases: Array<{ label: string; text: string; html: string }> = [
+      {
+        label: 'display:none;display:block final hidden',
+        text: '可见正文',
+        html: '<p style="display:none;display:block"></p><p style="display:block;display:none"><strong>可见正文</strong></p>',
+      },
+      {
+        label: 'earlier important display:none beats later normal display:block',
+        text: '可见正文',
+        html: '<p style="display:none !important;display:block"><strong>可见正文</strong></p>',
+      },
+      {
+        label: 'earlier important visibility:hidden beats later visible',
+        text: '可见正文',
+        html: '<p style="visibility:hidden !important;visibility:visible"><strong>可见正文</strong></p>',
+      },
+      {
+        label: 'visibility:hidden without visible descendant',
+        text: '可见正文',
+        html: '<div style="visibility:hidden"><p><strong>可见正文</strong></p></div>',
+      },
+      {
+        label: 'visibility:collapse hides subtree',
+        text: '可见正文',
+        html: '<div style="visibility:collapse"><p>可见正文</p></div>',
+      },
+      {
+        label: 'HTML hidden attribute hides subtree even with inline display:block',
+        text: '可见正文',
+        html: '<div hidden><p style="display:block"><strong>可见正文</strong></p></div>',
+      },
+      {
+        label: 'mso-hide:all inline style hides subtree',
+        text: '可见正文',
+        html: '<div style="mso-hide:all"><p><strong>可见正文</strong></p></div>',
+      },
+    ];
+    for (const entry of hiddenCases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, entry.label).toBe('plain-text');
+      expect(classified.text, entry.label).toBe(entry.text);
+    }
+    // Office HTML with only an mso-hide:all subtree has no visible text, so
+    // the picture's alt text still counts as metadata for that image-only flavour.
+    const msoHidden = classifyClipboardContent(makeClipboard({
+      text: '项目汇报',
+      html: '<p class="MsoNormal"><span style="mso-hide:all"><strong>项目汇报</strong></span></p><p><img src="https://cdn.example.com/logo.png" alt="项目汇报"></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(msoHidden.kind).toBe('image');
+  });
+
+  it('keeps alt, title and text-bearing image links out of metadata when HTML has visible body text', () => {
+    const cases: Array<{ label: string; text: string; html: string }> = [
+      {
+        label: 'alt equals visible heading',
+        text: '项目汇报',
+        html: '<h1><strong>项目汇报</strong></h1><p><img src="https://cdn.example.com/pic.png" alt="项目汇报"></p>',
+      },
+      {
+        label: 'title equals visible text',
+        text: '项目汇报',
+        html: '<p><em>项目汇报</em></p><p><img src="https://cdn.example.com/pic.png" title="项目汇报"></p>',
+      },
+      {
+        label: 'single-character body equals default alt',
+        text: '图片',
+        html: '<p>图片</p><p><img src="https://cdn.example.com/pic.png" alt="图片"></p>',
+      },
+      {
+        label: 'visible link text inside the anchor wrapping an image',
+        text: 'https://example.org/download?id=42',
+        html: '<p><a href="https://example.org/download?id=42"><img src="https://cdn.example.com/pic.png" alt="插图">https://example.org/download?id=42</a></p>',
+      },
+    ];
+    for (const entry of cases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, entry.label).toBe('rich-html');
+      expect(classified.text, entry.label).toBe(entry.text);
+      expect(classified.images, entry.label).toHaveLength(1);
+    }
+  });
+
+  it('keeps text with a preview and no usable HTML literal, including Markdown syntax and line breaks', () => {
+    const text = '**保持字面** [链接](https://example.org)\r\n第二行\n# 不是标题';
+    for (const html of [undefined, '', '<p class="MsoNormal"><o:p>&nbsp;</o:p></p>']) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text,
+        html,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, JSON.stringify(html)).toBe('plain-text');
+      expect(classified.text).toBe(text);
+      expect(classified.images).toHaveLength(1);
+    }
+  });
+
+  it('routes rectangular Excel TSV with a preview to the table paste pipeline', () => {
+    const tsv = '名称\t数量\t备注\r\n苹果\t3\t\r\n梨\t5\t新品\r\n';
+    const office = classifyClipboardContent(makeClipboard({
+      text: tsv,
+      html: OFFICE_EXCEL_HTML,
+      files: [previewImage('image.png')],
+    }));
+    expect(office.kind).toBe('tabular-text');
+    expect(office.text).toBe(tsv);
+    const noHtml = classifyClipboardContent(makeClipboard({
+      text: '品种\t价格\n苹果\t3',
+      files: [previewImage('image.png')],
+    }));
+    expect(noHtml.kind).toBe('tabular-text');
+    expect(noHtml.text).toBe('品种\t价格\n苹果\t3');
+    expect(classifyClipboardContent(makeClipboard({
+      text: '品种\t价格',
+      files: [previewImage('image.png')],
+    })).kind).toBe('tabular-text');
+    // Markdown-looking first cells are still table data once TSV is rectangular.
+    expect(classifyClipboardContent(makeClipboard({
+      text: '# 名称\t数量\n苹果\t3',
+      files: [previewImage('image.png')],
+    })).kind).toBe('tabular-text');
+    // Ragged rows and leading-tab prose stay literal plain text.
+    for (const text of ['姓名\t年龄\n张三', '\tif a\n\tthen b', 'a b\nc d']) {
+      expect(classifyClipboardContent(makeClipboard({
+        text,
+        files: [previewImage('image.png')],
+      })).kind, JSON.stringify(text)).toBe('plain-text');
+    }
+  });
+
+  it('does not let Office markers alone turn placeholder text into a text paste', () => {
+    const emptyOfficeHtml = [
+      '<html xmlns:o="urn:schemas-microsoft-com:office:office"><head>',
+      '<style>p.MsoNormal{mso-style-name:Normal;mso-fareast-font-family:Calibri}</style></head>',
+      '<body><p class=MsoNormal><o:p>&nbsp;</o:p></p></body></html>',
+    ].join('');
+    for (const text of [undefined, '', ' \u200b\uFFFC\r\n', 'image.png']) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text,
+        html: emptyOfficeHtml,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, JSON.stringify(text)).toBe('image');
+      expect(classified.images).toHaveLength(1);
+    }
+  });
+
+  it('never recovers Office text from HTML when text/plain has no valid body', () => {
+    const officeHtml = '<p class=MsoNormal><b>第一段</b></p><p class=MsoNormal>第二段</p>';
+    for (const text of ['\uFFFC', ' \u200b\uFFFC\r\n', '', 'image.png']) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text,
+        html: officeHtml,
+        files: [previewImage('image.png')],
+      }));
+      expect(classified.kind, JSON.stringify(text)).toBe('image');
+      expect(classified.text, JSON.stringify(text)).toBe(text);
+      expect(classified.images, JSON.stringify(text)).toHaveLength(1);
+    }
+    // Visible or hidden-looking markup alike: HTML text is never body text.
+    const metadataOnlyHtml = classifyClipboardContent(makeClipboard({
+      text: '\u200b',
+      html: '<div style="display:none">隐藏元数据</div><style>.MsoNormal{mso-style-name:x}</style>',
+      files: [previewImage('image.png')],
+    }));
+    expect(metadataOnlyHtml.kind).toBe('image');
+    expect(metadataOnlyHtml.text).toBe('\u200b');
+  });
+
+  it('treats image-only HTML plus URL, path, file name or alt metadata as an image', () => {
+    const url = 'https://cdn.example.com/assets/photo.webp?w=800&h=600';
+    const cases: Array<{ label: string; text: string; html?: string; uriList?: string; name?: string }> = [
+      {
+        label: 'same URL as the img source',
+        text: url,
+        html: `<p><img src="https://cdn.example.com/assets/photo.webp?w=800&amp;h=600" alt="演示照片"></p>`,
+      },
+      { label: 'bare image URL', text: 'https://cdn.example.com/assets/photo.png' },
+      {
+        label: 'Windows path with spaces',
+        text: 'C:\\Users\\me\\Pictures\\项目 图.png',
+        html: '<p><img src="file:///C:/Users/me/Pictures/%E9%A1%B9%E7%9B%AE%20%E5%9B%BE.png"></p>',
+      },
+      { label: 'POSIX path with spaces', text: '/Users/me/My Pictures/shot.png' },
+      { label: 'bare file name', text: 'image.png' },
+      { label: 'collected file name with spaces', text: 'my photo (1).PNG', name: 'my photo (1).PNG' },
+      { label: 'file URI', text: 'file:///C:/Users/me/Pictures/shot.png' },
+      { label: 'data URL', text: 'data:image/png;base64,iVBORw0KGgo=' },
+      {
+        label: 'alt text of an image-only fragment',
+        text: '演示照片',
+        html: '<p><img src="https://cdn.example.com/assets/photo.webp" alt="演示照片"></p>',
+      },
+      {
+        label: 'title text of an image-only fragment',
+        text: '封面标题',
+        html: '<p><img src="https://cdn.example.com/assets/photo.webp" title="封面标题"></p>',
+      },
+      {
+        label: 'o:title text of a VML image in an image-only fragment',
+        text: '图表标题',
+        html: '<p><v:imagedata src="https://cdn.example.com/assets/chart.png" o:title="图表标题"></v:imagedata></p>',
+      },
+      { label: 'URI list metadata without an extension', text: 'https://example.com/download?id=42', uriList: 'https://example.com/download?id=42' },
+      {
+        label: 'same URL without an extension',
+        text: 'https://images.example.com/render/abc123',
+        html: '<p><img src="https://images.example.com/render/abc123"></p>',
+      },
+      {
+        label: 'link target wrapping an image-only fragment',
+        text: 'https://example.com/articles/sunset',
+        html: '<a href="https://example.com/articles/sunset"><img src="https://cdn.example.com/assets/sunset.jpg" alt="日落"></a>',
+      },
+    ];
+    for (const entry of cases) {
+      const classified = classifyClipboardContent(makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        uriList: entry.uriList,
+        files: [previewImage(entry.name ?? 'image.png')],
+      }));
+      expect(classified.kind, entry.label).toBe('image');
+      expect(classified.images, entry.label).toHaveLength(1);
+    }
+  });
+
+  it('keeps genuine web rich text as rich HTML even when preview files share the gesture', () => {
+    const text = '网页正文 第一段\n第二段 链接';
+    const classified = classifyClipboardContent(makeClipboard({
+      text,
+      html: [
+        '<div><p><strong>网页正文</strong> <em>第一段</em></p>',
+        '<p>第二段 <a href="https://example.org/">链接</a></p>',
+        '<img src="https://cdn.example.com/banner.png" alt="横幅"></div>',
+      ].join(''),
+      files: [previewImage('image.png')],
+    }));
+    expect(classified.kind).toBe('rich-html');
+    expect(classified.text).toBe(text);
+    expect(classified.images).toHaveLength(1);
+    // A plain flavour that is only the picture's file name is not body text;
+    // nothing is recovered from the HTML flavour, so this stays an image.
+    expect(classifyClipboardContent(makeClipboard({
+      text: 'image.png',
+      html: '<p><strong>网页正文</strong></p>',
+      files: [previewImage('image.png')],
+    })).kind).toBe('image');
+    // Placeholder text plus rich HTML is likewise an image, not recovered text.
+    expect(classifyClipboardContent(makeClipboard({
+      text: '\uFFFC',
+      html: '<p><strong>网页正文</strong></p>',
+      files: [previewImage('image.png')],
+    })).kind).toBe('image');
+    // A webpage table that arrives as rich HTML is not demoted by a preview.
+    expect(classifyClipboardContent(makeClipboard({
+      text: '姓名\t年龄\n张三\t30',
+      html: '<table><tr><th>姓名</th><th>年龄</th></tr><tr><td>张三</td><td>30</td></tr></table>',
+      files: [previewImage('image.png')],
+    })).kind).toBe('rich-html');
+  });
+
+  it('treats only an anchor wrapping the picture as image metadata, not ordinary links in rich copy', () => {
+    const linkUrl = 'https://example.org/download?id=42';
+    const classified = classifyClipboardContent(makeClipboard({
+      text: linkUrl,
+      html: `<p><a href="${linkUrl}">下载</a></p><p><img src="https://cdn.example.com/banner.png" alt="横幅"></p>`,
+      files: [previewImage('image.png')],
+    }));
+    expect(classified.kind).toBe('rich-html');
+    expect(classified.text).toBe(linkUrl);
+    expect(classified.images).toHaveLength(1);
+  });
+
+  it('keeps prose that merely mentions an image URL as text and recognizes several copied file names', () => {
+    const prose = classifyClipboardContent(makeClipboard({
+      text: '说明文字 https://cdn.example.com/a.png',
+      files: [previewImage('image.png')],
+    }));
+    expect(prose.kind).toBe('plain-text');
+    expect(prose.text).toBe('说明文字 https://cdn.example.com/a.png');
+    // A bare web address that is not advertised as the image source stays text
+    // (for example a slide whose only content is a hyperlink).
+    const bareUrl = classifyClipboardContent(makeClipboard({
+      text: 'https://example.com/download?id=42',
+      files: [previewImage('image.png')],
+    }));
+    expect(bareUrl.kind).toBe('plain-text');
+    expect(bareUrl.text).toBe('https://example.com/download?id=42');
+    const names = classifyClipboardContent(makeClipboard({
+      text: 'alpha.png\nbeta.png',
+      files: [previewImage('alpha.png'), previewImage('beta.png')],
+    }));
+    expect(names.kind).toBe('image');
+    expect(names.images).toHaveLength(2);
+  });
+});
+
+describe('ImageAssetController clipboard content routing', () => {
+  interface InsertedText {
+    text: string;
+    kind: ClipboardTextKind;
+  }
+
+  function textHost(fixture: HostFixture, inserted: InsertedText[], overrides: Partial<ImageAssetHost> = {}): ImageAssetHost {
+    return {
+      ...fixture.host,
+      insertClipboardText: (text, kind) => {
+        inserted.push({ text, kind });
+      },
+      ...overrides,
+    };
+  }
+
+  it('inserts Office text in a saved document without saving the preview image', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    let bubbled = 0;
+    fixture.editorDom.addEventListener('paste', () => {
+      bubbled += 1;
+    });
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: '项目汇报',
+      html: '<p class="MsoNormal"><b>项目汇报</b></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    expect(bubbled).toBe(0);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([{ text: '项目汇报', kind: 'plain-text' }]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.fakeEditor.images).toEqual([]);
+    expect(fixture.fakeEditor.calls).toEqual([]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('inserts Office text into an unsaved document without a save prompt or gateway call', async () => {
+    const fixture = createHost();
+    fixture.state.docPath = null;
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: '项目汇报',
+      html: '<p class="MsoNormal"><b>项目汇报</b></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([{ text: '项目汇报', kind: 'plain-text' }]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('forwards the original multi-line text and line breaks for plain and tabular insertion', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+
+    const multiLine = '第一段\r\n\r\n第二段\n第三段';
+    dispatchPaste(fixture.editorDom, makeClipboard({
+      text: multiLine,
+      files: [previewImage('image.png')],
+    }));
+    const tsv = '名称\t数量\r\n苹果\t3\r\n';
+    dispatchPaste(fixture.editorDom, makeClipboard({
+      text: tsv,
+      html: '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><body><table><tr><td>名称</td><td>数量</td></tr></table></body></html>',
+      files: [previewImage('image.png')],
+    }));
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([
+      { text: multiLine, kind: 'plain-text' },
+      { text: tsv, kind: 'tabular-text' },
+    ]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('leaves genuine web rich HTML with preview files to the editor pipeline', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    let bubbled = 0;
+    fixture.editorDom.addEventListener('paste', () => {
+      bubbled += 1;
+    });
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: '网页正文',
+      html: '<p><strong>网页正文</strong> <em>说明</em></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(false);
+    expect(bubbled).toBe(1);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.fakeEditor.images).toEqual([]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('leaves web rich text with Office-looking words and a preview file to the editor pipeline', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    let bubbled = 0;
+    fixture.editorDom.addEventListener('paste', () => {
+      bubbled += 1;
+    });
+    const cases = [
+      {
+        text: '使用 mso-fareast-font-family:Calibri 属性',
+        html: '<p>使用 <strong>mso-fareast-font-family:Calibri</strong> <a href="https://example.org/">属性</a></p>',
+      },
+      {
+        text: '命名空间 urn:schemas-microsoft-com:office:office 说明',
+        html: '<p><strong>命名空间</strong> <a href="https://example.org/">urn:schemas-microsoft-com:office:office</a> 说明</p>',
+      },
+      {
+        text: '标识 Word.Document 说明',
+        html: '<p><strong>标识</strong> <a href="https://example.org/">Word.Document</a> 说明</p>',
+      },
+    ];
+    for (const entry of cases) {
+      const event = dispatchPaste(fixture.editorDom, makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(event.defaultPrevented, entry.text).toBe(false);
+    }
+    await controller.whenIdle();
+    expect(bubbled).toBe(cases.length);
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.fakeEditor.images).toEqual([]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('inserts valid plain text when non-Office HTML has no actual visible body text', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    const cases = [
+      { text: '汇报一', html: '<!--StartFragment--><!-- <p>注释里的假正文</p> --><!--EndFragment-->' },
+      { text: '汇报二', html: '<html><body><p></p><p>   </p></body></html>' },
+      { text: '汇报三', html: '<html><head><script>var note = "脚本文字";</script></head><body><script>document.write("脚本正文")</script></body></html>' },
+      { text: '汇报四', html: '<div style="display:none"><p><strong>隐藏元数据</strong></p></div>' },
+      { text: '汇报五', html: '<p><img src="https://cdn.example.com/pic.png" alt="横幅" title="封面"></p>' },
+    ];
+    for (const entry of cases) {
+      const event = dispatchPaste(fixture.editorDom, makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(event.defaultPrevented, entry.text).toBe(true);
+    }
+    await controller.whenIdle();
+
+    expect(inserted).toEqual(cases.map(entry => ({ text: entry.text, kind: 'plain-text' })));
+    expect(calls.save).toHaveLength(0);
+    expect(calls.importFile).toHaveLength(0);
+    expect(fixture.fakeEditor.images).toEqual([]);
+    expect(fixture.fakeEditor.calls).toEqual([]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('leaves text matching visible-page alt/title or a text-bearing image link on the rich HTML path with zero gateway calls', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    let bubbled = 0;
+    fixture.editorDom.addEventListener('paste', () => {
+      bubbled += 1;
+    });
+    const cases = [
+      {
+        text: '项目汇报',
+        html: '<h1><strong>项目汇报</strong></h1><p><img src="https://cdn.example.com/pic.png" alt="项目汇报"></p>',
+      },
+      {
+        text: '项目汇报',
+        html: '<p><em>项目汇报</em></p><p><img src="https://cdn.example.com/pic.png" title="项目汇报"></p>',
+      },
+      {
+        text: '图片',
+        html: '<p>图片</p><p><img src="https://cdn.example.com/pic.png" alt="图片"></p>',
+      },
+      {
+        text: 'https://example.org/download?id=42',
+        html: '<p><a href="https://example.org/download?id=42"><img src="https://cdn.example.com/pic.png" alt="插图">https://example.org/download?id=42</a></p>',
+      },
+    ];
+    for (const entry of cases) {
+      const event = dispatchPaste(fixture.editorDom, makeClipboard({
+        text: entry.text,
+        html: entry.html,
+        files: [previewImage('image.png')],
+      }));
+      expect(event.defaultPrevented, entry.text).toBe(false);
+    }
+    await controller.whenIdle();
+
+    expect(bubbled).toBe(cases.length);
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(0);
+    expect(calls.importFile).toHaveLength(0);
+    expect(fixture.fakeEditor.images).toEqual([]);
+    expect(fixture.fakeEditor.calls).toEqual([]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('imports the preview instead of recovering Office text from HTML for a placeholder plain flavour', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: '\uFFFC',
+      html: '<p class="MsoNormal"><b>项目汇报</b></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(1);
+    expect(calls.save[0]).toMatchObject({ documentPath: 'C:\\docs\\note.md', suggestedName: 'image.png' });
+    expect(fixture.fakeEditor.images).toEqual([{ src: 'assets/saved-1.png', alt: 'image' }]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('imports the preview when the gesture is HTML-only image data with metadata text', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    let bubbled = 0;
+    fixture.editorDom.addEventListener('paste', () => {
+      bubbled += 1;
+    });
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: 'https://cdn.example.com/assets/photo.png?w=800',
+      html: '<p><img src="https://cdn.example.com/assets/photo.png?w=800" alt="演示照片"></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    expect(bubbled).toBe(0);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(1);
+    expect(calls.save[0]).toMatchObject({ documentPath: 'C:\\docs\\note.md', suggestedName: 'image.png' });
+    expect(fixture.fakeEditor.images).toEqual([{ src: 'assets/saved-1.png', alt: 'image' }]);
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('still asks to save before importing a pure screenshot with placeholder text', async () => {
+    const fixture = createHost();
+    fixture.state.docPath = null;
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: ' \u200b\uFFFC\r\n',
+      html: '',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.state.toasts).toEqual([{ message: '请先保存文档后再粘贴图片', kind: 'info' }]);
+    expect(fixture.fakeEditor.images).toEqual([]);
+  });
+
+  it('routes source-mode text to the host without touching the image gateway', async () => {
+    const fixture = createHost();
+    fixture.state.mode = 'source';
+    fixture.state.editor = null;
+    fixture.textarea.value = '原文';
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+
+    const event = dispatchPaste(fixture.textarea, makeClipboard({
+      text: '项目汇报',
+      html: '<p class="MsoNormal"><b>项目汇报</b></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([{ text: '项目汇报', kind: 'plain-text' }]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.textarea.value).toBe('原文');
+    expect(fixture.state.toasts).toEqual([]);
+  });
+
+  it('keeps the modal guard for text that shares the gesture with an image preview', async () => {
+    const fixture = createHost();
+    const inserted: InsertedText[] = [];
+    const { gateway, calls } = createFakeGateway();
+    const controller = track(new ImageAssetController(
+      textHost(fixture, inserted, { isInteractionBlocked: () => true }),
+      { gateway },
+    ));
+
+    const event = dispatchPaste(fixture.editorDom, makeClipboard({
+      text: '项目汇报',
+      html: '<p class="MsoNormal"><b>项目汇报</b></p>',
+      files: [previewImage('image.png')],
+    }));
+    expect(event.defaultPrevented).toBe(true);
+    await controller.whenIdle();
+
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.state.toasts).toEqual([]);
+    expect(fixture.fakeEditor.images).toEqual([]);
+  });
+
+  it('leaves text-sharing pastes to the original pipeline when no text handler is wired or the target is outside the editor', async () => {
+    const fixture = createHost();
+    const { gateway, calls } = createFakeGateway();
+    const legacy = track(new ImageAssetController(fixture.host, { gateway }));
+    let bubbled = 0;
+    fixture.editorDom.addEventListener('paste', () => {
+      bubbled += 1;
+    });
+    const payload = () => makeClipboard({
+      text: '项目汇报',
+      html: '<p class="MsoNormal"><b>项目汇报</b></p>',
+      files: [previewImage('image.png')],
+    });
+    const legacyEvent = dispatchPaste(fixture.editorDom, payload());
+    expect(legacyEvent.defaultPrevented).toBe(false);
+    expect(bubbled).toBe(1);
+    await legacy.whenIdle();
+    expect(calls.save).toHaveLength(0);
+    expect(fixture.state.toasts).toEqual([]);
+    legacy.dispose();
+
+    const inserted: InsertedText[] = [];
+    const routed = track(new ImageAssetController(textHost(fixture, inserted), { gateway }));
+    const outside = document.createElement('input');
+    document.body.append(outside);
+    const outsideEvent = dispatchPaste(outside, payload());
+    expect(outsideEvent.defaultPrevented).toBe(false);
+    await routed.whenIdle();
+    expect(inserted).toEqual([]);
+    expect(calls.save).toHaveLength(0);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Controller: drag-and-drop and native import                                */
+/* -------------------------------------------------------------------------- */
 
 describe('ImageAssetController drag-and-drop', () => {
   it('accepts image file drops on the editor pane and inserts them', async () => {

@@ -63,3 +63,45 @@ await section('image-manager-smoke', async () => {
   await sleep(180);
   eq((await state()).mode, 'wysiwyg', 'returns to rich mode after the manager smoke');
 });
+
+await section('clipboard-image-metadata', async () => {
+  await page.setViewportSize({ width: 1180, height: 800 });
+
+  // A real screenshot can also be called image.png: no text means image.
+  await resetClean();
+  const beforeScreenshot = await markdown();
+  const screenshotPrevented = await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'image.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true });
+    window.__lqTest.element('.tiptap').dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  await sleep(200);
+  check(screenshotPrevented, 'a pure screenshot named image.png is still owned by the image import path');
+  check((await page.locator('.toast').innerText()).includes('浏览器预览模式不支持保存本地图片'), 'the screenshot keeps the existing preview-mode notice');
+  eq(await markdown(), beforeScreenshot, 'the screenshot gesture inserts no text or image into the document');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'no preview image node is inserted without a gateway');
+
+  // HTML that wraps only a picture plus its address metadata is still an image,
+  // not body text: the text flavour is the picture URL, the HTML is an <img>.
+  await resetClean();
+  const beforeMetadata = await markdown();
+  const metadataPrevented = await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    const url = 'https://cdn.example.com/assets/photo.png?w=800&h=600';
+    transfer.setData('text/plain', url);
+    transfer.setData('text/uri-list', url);
+    transfer.setData('text/html', `<a href="https://example.com/gallery"><img src="https://cdn.example.com/assets/photo.png?w=800&amp;h=600" alt="演示照片"></a>`);
+    transfer.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'image.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true });
+    window.__lqTest.element('.tiptap').dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  await sleep(200);
+  check(metadataPrevented, 'an image-only HTML fragment with URL metadata is routed to the image path');
+  check((await page.locator('.toast').innerText()).includes('浏览器预览模式不支持保存本地图片'), 'the metadata-only image paste shows the existing preview-mode notice');
+  eq(await markdown(), beforeMetadata, 'the URL metadata is not inserted as body text');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'no HTML picture or preview file is inserted without a gateway');
+  eq(await page.locator('#source-editor').inputValue(), '', 'no Markdown image or URL text leaks into the source buffer');
+});

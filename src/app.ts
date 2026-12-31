@@ -11,7 +11,7 @@ import { EditorSession, type DocumentState } from './editor/editor-session';
 import { codeBlockConversionBlockedByImage } from './editor/extensions';
 import { insertMath, insertMermaid, installMathEditing } from './editor/math';
 import { moveOutlineSection, outlineMoveTarget, sourceHeadingCaret } from './editor/outline-move';
-import { insertMarkdownFromClipboard, insertPlainText, readPlainPaste } from './editor/paste';
+import { insertMarkdownFromClipboard, insertPlainText, insertTabularTextFromClipboard, readPlainPaste } from './editor/paste';
 import { insertTextareaTextUndoable, replaceWholeTextareaUndoable, type TextareaEditFallbackInfo } from './editor/source-edit';
 import { outputDocument, type OutputCommand } from './export/output';
 import { ImageAssetController } from './images/image-asset-controller';
@@ -541,6 +541,21 @@ export class LullquillApp {
       getSourceTextarea: () => this.sourceEditor,
       onToast: (message, kind) => this.toast(message, kind),
       dropTarget: this.editorPane,
+      // Editable text that arrives with an image preview (Word / PowerPoint /
+      // Excel): insert the text the paste event already delivered. Nothing
+      // here reads the clipboard again or checks whether the document is saved.
+      insertClipboardText: (text, kind) => {
+        if (this.mode === 'source') {
+          const textarea = this.sourceEditor;
+          const outcome = insertTextareaTextUndoable(textarea, text.replace(/\r\n?/g, '\n'));
+          if (!outcome.applied) this.toast('无法粘贴到源码编辑区', 'error');
+          return;
+        }
+        const editor = this.editor;
+        if (!editor || editor.isDestroyed) return;
+        if (kind === 'tabular-text' && insertTabularTextFromClipboard(editor, text)) return;
+        insertPlainText(editor, text);
+      },
     });
     this.disposers.push(() => {
       this.findReplace.dispose();

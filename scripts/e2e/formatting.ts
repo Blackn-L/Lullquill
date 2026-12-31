@@ -88,6 +88,208 @@ await section('paste-plain', async () => {
   }
 });
 
+interface ClipboardFileFixture {
+  name?: string;
+  type?: string;
+}
+
+/**
+ * Dispatch a synthetic paste carrying real DataTransfer flavours plus optional
+ * image-preview files, the same shape Office puts on the system clipboard.
+ */
+async function pasteClipboardFixture(
+  payload: { text?: string; html?: string; uriList?: string; files?: ClipboardFileFixture[] },
+  targetSelector = '.tiptap',
+) {
+  const outcome = await page.evaluate(({ payload, targetSelector }) => {
+    const transfer = new DataTransfer();
+    if (typeof payload.text === 'string') transfer.setData('text/plain', payload.text);
+    if (typeof payload.html === 'string') transfer.setData('text/html', payload.html);
+    if (typeof payload.uriList === 'string') transfer.setData('text/uri-list', payload.uriList);
+    for (const file of payload.files ?? []) {
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+      transfer.items.add(new File([bytes], file.name ?? 'image.png', { type: file.type ?? 'image/png' }));
+    }
+    const target = document.querySelector(targetSelector);
+    if (!(target instanceof HTMLElement)) throw new Error(`Missing paste target: ${targetSelector}`);
+    const event = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return { prevented: event.defaultPrevented };
+  }, { payload, targetSelector });
+  await sleep(180);
+  return outcome;
+}
+
+const richText = () => page.evaluate(() => window.__lqTest.editor.getText({ blockSeparator: '\n' }));
+
+const OFFICE_POWERPOINT_HTML = [
+  '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:p="urn:schemas-microsoft-com:office:powerpoint">',
+  '<head><meta name=ProgId content=PowerPoint.Slide><meta name=Generator content="Microsoft PowerPoint 16">',
+  '<style>p.MsoNormal{margin:0;font-family:Calibri;color:#C00000;mso-fareast-font-family:Calibri}</style></head>',
+  '<body><!--StartFragment--><p class=MsoNormal style="background:yellow"><b><span style="font-size:40.0pt;color:#C00000">项目汇报</span></b><o:p></o:p></p><!--EndFragment--></body></html>',
+].join('');
+
+await section('clipboard-paste-routing', async () => {
+  await page.setViewportSize({ width: 1180, height: 800 });
+
+  // Office text + HTML + PNG preview in an untitled/unsaved document.
+  await resetClean();
+  await page.locator('.tiptap').click();
+  const officePaste = await pasteClipboardFixture({
+    text: '项目汇报',
+    html: OFFICE_POWERPOINT_HTML,
+    files: [{ name: 'image.png' }],
+  });
+  check(officePaste.prevented, 'Office text with an image preview is claimed by clipboard routing');
+  eq(await richText(), '项目汇报', 'untitled document inserts the Office text directly without a save prompt');
+  eq((await markdown()).trim(), '项目汇报', 'Office text serialises as one plain paragraph');
+  eq(await page.locator('.tiptap :is(strong, em, b, i, span[style], img[src])').count(), 0,
+    'Office fonts, colors, bold styling and the preview picture never enter the document');
+  eq(await page.locator('.toast').count(), 0, 'no save prompt, preview notice or error toast appears for the text paste');
+
+  // Valid multi-line text + preview, no HTML flavour: literal plain text wins.
+  await clearDoc();
+  const multiLine = '第一行 **原样**\r\n第二行\n\n- 第三行';
+  const multiPaste = await pasteClipboardFixture({
+    text: multiLine,
+    files: [{ name: 'image.png' }],
+  });
+  check(multiPaste.prevented, 'plain text with only a preview file is still claimed for text insertion');
+  eq(await richText(), '第一行 **原样**\n第二行\n\n- 第三行', 'multi-line text with a preview keeps every line break');
+  eq(await page.locator('.tiptap :is(strong, ul, li, h1, h2, img[src])').count(), 0,
+    'Markdown-looking text with a preview stays literal and inserts no image');
+  eq(await page.locator('.toast').count(), 0, 'multi-line plain text needs no saved document and raises no toast');
+
+  // Replace a selection, then undo once.
+  await resetClean();
+  await page.locator('.tiptap').click();
+  await insert('前文旧词后文');
+  await sleep(80);
+  const selected = await page.evaluate(() => {
+    const { editor } = window.__lqTest;
+    editor.chain().focus().setTextSelection({ from: 3, to: 5 }).run();
+    return editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to);
+  });
+  eq(selected, '旧词', 'setup: the word to replace is selected');
+  const replacePaste = await pasteClipboardFixture({
+    text: '项目汇报',
+    html: OFFICE_POWERPOINT_HTML,
+    files: [{ name: 'image.png' }],
+  });
+  check(replacePaste.prevented, 'Office text replaces an existing selection');
+  eq(await richText(), '前文项目汇报后文', 'pasting Office text replaces exactly the selected range');
+  eq(await page.locator('.tiptap :is(strong, em, img[src])').count(), 0, 'replacement adds neither Office marks nor an image');
+  eq(await page.locator('.toast').count(), 0, 'selection replacement raises no toast');
+  await press(editKeys.undo);
+  await sleep(140);
+  eq(await richText(), '前文旧词后文', 'one undo restores the replaced selection');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'undo leaves no preview image behind');
+
+  // Excel rectangular TSV + Office HTML + PNG preview -> table.
+  await resetClean();
+  await page.locator('.tiptap').click();
+  const excelHtml = [
+    '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">',
+    '<head><meta name=ProgId content=Excel.Sheet><meta name=Generator content="Microsoft Excel 16">',
+    '<style>table{mso-displayed-decimal-separator:"\\.";} td{mso-number-format:General;color:red}</style></head>',
+    '<body><table><tr><td>名称</td><td>数量</td><td>备注</td></tr><tr><td>苹果</td><td>3</td><td></td></tr></table></body></html>',
+  ].join('');
+  const tsv = '名称\t数量\t备注\r\n苹果\t3\t\r\n梨\t5\t新品\r\n';
+  const excelPaste = await pasteClipboardFixture({
+    text: tsv,
+    html: excelHtml,
+    files: [{ name: 'image.png' }],
+  });
+  check(excelPaste.prevented, 'Excel TSV with a preview is handled as text/table paste');
+  eq(await page.locator('.tiptap table').count(), 1, 'Excel TSV with a preview creates one table');
+  eq(await page.locator('.tiptap th').count(), 3, 'the first Excel row becomes three header cells');
+  eq(await page.locator('.tiptap td').count(), 6, 'both remaining Excel rows become body cells');
+  const excelCells = await page.locator('.tiptap tr').evaluateAll(rows =>
+    rows.map(row => Array.from(row.children).map(cell => cell.textContent ?? '')));
+  eq(JSON.stringify(excelCells), JSON.stringify([['名称', '数量', '备注'], ['苹果', '3', ''], ['梨', '5', '新品']]),
+    'Excel cells keep their text and empty cells');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'the Excel preview bitmap is not imported');
+  eq(await page.locator('.toast').count(), 0, 'Excel table paste raises no toast');
+  check((await markdown()).includes('| 梨'), 'the Excel table serialises to Markdown');
+  await press(editKeys.undo);
+  await sleep(140);
+  eq(await page.locator('.tiptap table').count(), 0, 'one undo removes the complete pasted Excel table');
+  eq(await richText(), '', 'undoing the Excel paste restores the empty document');
+
+  // Source mode: same Office payload, native undo.
+  await resetClean();
+  await press('ControlOrMeta+/');
+  await sleep(160);
+  const source = page.locator('#source-editor');
+  await source.waitFor();
+  await source.fill('前文旧词后文');
+  await source.evaluate(el => {
+    el.focus();
+    if (!(el instanceof HTMLTextAreaElement)) throw new Error('Source surface is not a textarea');
+    el.setSelectionRange(2, 4);
+  });
+  await sleep(60);
+  const sourcePaste = await pasteClipboardFixture({
+    text: '项目汇报',
+    html: OFFICE_POWERPOINT_HTML,
+    files: [{ name: 'image.png' }],
+  }, '#source-editor');
+  check(sourcePaste.prevented, 'source-mode Office text with a preview is routed to the textarea');
+  eq(await source.inputValue(), '前文项目汇报后文', 'source mode inserts Office text at the selection without a save prompt');
+  eq(await page.locator('.toast').count(), 0, 'source-mode text paste raises no save prompt, preview notice or error');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'source-mode text paste saves no preview image');
+  await press(editKeys.undo);
+  await sleep(140);
+  eq(await source.inputValue(), '前文旧词后文', 'one native undo restores the replaced source selection');
+
+  // Genuine web rich HTML + text + attached preview file stays rich HTML.
+  await resetClean();
+  await page.locator('.tiptap').click();
+  await pasteClipboardFixture({
+    text: '**不应转换**',
+    html: '<p><strong>网页</strong> <em>内容</em></p>',
+    files: [{ name: 'image.png' }],
+  });
+  const webRich = await page.evaluate(() => ({
+    strong: document.querySelector('.tiptap strong')?.textContent,
+    em: document.querySelector('.tiptap em')?.textContent,
+    text: window.__lqTest.editor.getText({ blockSeparator: '\n' }),
+  }));
+  eq(webRich.strong, '网页', 'rich web HTML with an attached preview still keeps <strong>');
+  eq(webRich.em, '内容', 'rich web HTML with an attached preview still keeps <em>');
+  check(!webRich.text.includes('不应转换'), 'rich web HTML is not downgraded to the plain text flavour');
+  eq(await page.locator('.tiptap img[src]').count(), 0, 'the preview file is not imported a second time over rich HTML');
+  eq(await page.locator('.toast').count(), 0, 'rich HTML with an attached preview raises no preview notice');
+  check((await markdown()).includes('**网页**') && (await markdown()).includes('*内容*'), 'rich web paste still serialises its marks');
+
+  // Pure Markdown text without any attached image keeps the existing smart paste.
+  await clearDoc();
+  await page.locator('.tiptap').click();
+  await pasteText('**智能加粗**');
+  eq(await page.locator('.tiptap strong').textContent(), '智能加粗', 'Markdown smart paste still works when no image shares the gesture');
+
+  // Explicit plain-text shortcut always keeps the existing literal insertion,
+  // even when the clipboard also carries Office HTML and a preview bitmap.
+  await resetClean();
+  await page.locator('.tiptap').focus();
+  await page.evaluate(({ html }) => {
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', '项目汇报 **原样**');
+    transfer.setData('text/html', html);
+    transfer.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'image.png', { type: 'image/png' }));
+    const target = window.__lqTest.editor.view.dom;
+    target.dispatchEvent(new KeyboardEvent('keydown', {
+      code: 'KeyV', key: 'V', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, { html: OFFICE_POWERPOINT_HTML });
+  await sleep(220);
+  eq(await richText(), '项目汇报 **原样**', 'explicit plain paste inserts the original text exactly once with a preview attached');
+  eq(await page.locator('.tiptap :is(strong, em, img[src])').count(), 0, 'explicit plain paste adds no Office marks or preview image');
+  eq(await page.locator('.toast').count(), 0, 'explicit plain paste raises no toast');
+  eq(await page.locator('.tiptap > p').count(), 1, 'explicit plain paste does not duplicate its paragraph');
+});
+
 await section('links-and-images', async () => {
   await resetClean();
   await page.locator('.tiptap').click();
