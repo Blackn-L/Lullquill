@@ -1,6 +1,7 @@
 import { decodeHtmlEntities } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { markdownImageEnd, markdownLinkTargetEnd } from '../images/image-assets';
+import { EMPTY_PARAGRAPH_MARKDOWN } from './hard-break-placeholder';
 
 // Bound the search for the next visible character when syntax changes a run.
 const TEXT_LOOKAHEAD = 128;
@@ -11,6 +12,17 @@ const RAW_NODES = new Set(['preservedBlock', 'preservedInline', 'mathBlock', 'ma
 const SYNTAX_GAP_CHARS = new Set(['*', '_', '~', '`', '[', ']', '(', ')', '!', '<', '>', '|', '#', '+', '-', ' ', '\t', '\n', '\r']);
 const ENTITY_RE = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|lt|gt|quot|amp);/;
 const BLOCKQUOTE_LINE_PREFIX_RE = /(?: {0,3}>[ \t]?)+/y;
+// MarkdownParagraph writes this exact prefix once for a paragraph made only of
+// hard breaks, then one `<br>` per break. The prefix has no rich-text node.
+const HARD_BREAK_PARAGRAPH_PREFIX = `${EMPTY_PARAGRAPH_MARKDOWN}<br>`;
+
+function isHardBreakOnlyParagraph(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
+  if (!node || node.type.name !== 'paragraph' || node.childCount === 0) return false;
+  for (let index = 0; index < node.childCount; index += 1) {
+    if (node.child(index).type.name !== 'hardBreak') return false;
+  }
+  return true;
+}
 
 interface TextRun {
   rich: number;
@@ -288,7 +300,22 @@ export function sourcePositions(doc: ProseMirrorNode, markdown: string) {
         if (node.marks.some(mark => mark.type.name === 'link')) skipOuterLinkSuffix();
       }
     } else if (node.type.name === 'hardBreak') {
-      skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
+      if (isHardBreakOnlyParagraph(parent)) {
+        const start = cursor;
+        // Consume the serializer's leading placeholder only for the first
+        // child of a paragraph made solely of hard breaks, and only when the
+        // source really starts with the exact emitted prefix. Real NBSP text
+        // and escaped/HTML entities in ordinary paragraphs stay untouched.
+        if (index === 0 && markdown.startsWith(HARD_BREAK_PARAGRAPH_PREFIX, cursor)) {
+          cursor += EMPTY_PARAGRAPH_MARKDOWN.length;
+        }
+        skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
+        // The first break owns the placeholder prefix as part of its source
+        // encoding; every break in this paragraph owns the `<br>` it consumed.
+        if (cursor > start) record(pos, start, node.nodeSize, cursor - start);
+      } else {
+        skip(/(?: {2,}|\\)?\n|<br\s*\/?>/iy);
+      }
     } else if (node.type.name === 'horizontalRule') {
       skip(/\s*[-*_][ \t*_-]*(?=\n|$)/y);
     }

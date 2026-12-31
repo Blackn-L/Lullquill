@@ -3724,27 +3724,43 @@ export class LullquillApp {
     // Capture the target before awaiting the lazy chunk: opening the dialog may
     // otherwise let a caret/selection change retarget the link afterwards.
     const selection = editor.state.selection;
-    const { from, to, empty } = selection;
+    const { from: selectionFrom, to: selectionTo, empty } = selection;
+    const docAtOpen = editor.state.doc;
+    const activeLink = this.findActiveLink();
+    // The range that will actually be edited for an empty caret is the whole
+    // active link, which may include an image the caret only sits beside. A
+    // non-empty selection is always kept as the user drew it: a link mark can
+    // extend past either edge of that selection, and truncating to its first
+    // link would leave part of the selected content untouched (or misclassify
+    // an image as plain text).
+    const effectiveRange = empty && activeLink
+      ? { from: activeLink.from, to: activeLink.to }
+      : { from: selectionFrom, to: selectionTo };
     // Inline images are leaves: a selection may cover them as a NodeSelection,
-    // an AllSelection (Ctrl/Cmd+A) or a plain TextSelection. Classify by the
-    // content the ranges actually cover instead of by selection class.
-    const selectedInline = empty
-      ? { imagePositions: [], hasOtherContent: false }
-      : inspectSelectedInlineContent(editor.state.doc, from, to);
-    const imageOnlySelection = !empty && selectedInline.imagePositions.length > 0 && !selectedInline.hasOtherContent;
-    const mixedImageSelection = !empty && selectedInline.imagePositions.length > 0 && selectedInline.hasOtherContent;
+    // an AllSelection (Ctrl/Cmd+A) or a plain TextSelection. Classify the final
+    // edit range by the content it actually covers, never by the raw caret.
+    const selectedInline = inspectSelectedInlineContent(docAtOpen, effectiveRange.from, effectiveRange.to);
+    const coversImages = selectedInline.imagePositions.length > 0;
+    const imageOnlySelection = coversImages && !selectedInline.hasOtherContent;
+    const mixedImageSelection = coversImages && selectedInline.hasOtherContent;
     const firstImage = imageOnlySelection
-      ? editor.state.doc.nodeAt(selectedInline.imagePositions[0])
+      ? docAtOpen.nodeAt(selectedInline.imagePositions[0])
       : null;
     const imageLink = firstImage?.type.name === 'image'
       ? firstImage.marks.find(mark => mark.type.name === 'link') ?? null
       : null;
     const imageHref = imageLink ? String(imageLink.attrs.href ?? '') : '';
     const existing: ActiveLinkInfo | null = imageOnlySelection
-      ? imageHref ? { from, to, href: imageHref, text: '' } : null
-      : this.findActiveLink();
-    const selectedText = imageOnlySelection || empty ? '' : editor.state.doc.textBetween(from, to, ' ', ' ');
-    const docAtOpen = editor.state.doc;
+      ? imageHref ? { from: effectiveRange.from, to: effectiveRange.to, href: imageHref, text: '' } : null
+      : activeLink;
+    const selectedText = effectiveRange.from >= effectiveRange.to || imageOnlySelection
+      ? ''
+      : docAtOpen.textBetween(effectiveRange.from, effectiveRange.to, ' ', ' ');
+    const selectionWithinActiveLink = !empty && activeLink !== null &&
+      selectionFrom >= activeLink.from && selectionTo <= activeLink.to;
+    const originalText = imageOnlySelection
+      ? ''
+      : activeLink && (empty || selectionWithinActiveLink) ? activeLink.text : selectedText;
     const dialogs = await this.dialogsOrNotify();
     if (!dialogs) {
       if (this.editor === editor) {
@@ -3761,46 +3777,65 @@ export class LullquillApp {
 
     const result = await dialogs.openLinkDialog(this.modalHost, {
       editing: existing !== null,
-      initialText: existing ? existing.text : selectedText,
+      initialText: originalText,
       initialHref: existing ? existing.href : '',
       focus: existing || !empty ? 'href' : 'text',
     });
 
-    const currentEditor = this.editor;
-    if (!currentEditor) {
+    // The dialog resolves after an arbitrary wait. A concurrent save (for
+    // example "save with images") can replace the document and move image
+    // attributes, invalidating the captured selection. Abort the whole action
+    // on any identity change instead of remapping positions or swallowing the
+    // resulting RangeError. Cancellation is not an edit and needs no warning.
+    if (!result) {
+      if (this.editor && !this.editor.isDestroyed) {
+        this.editor.commands.focus();
+      }
       return;
     }
-    if (!result || result.action === 'open') {
+    if (
+      this.editor !== editor ||
+      editor.isDestroyed ||
+      this.mode !== 'wysiwyg' ||
+      editor.state.doc !== docAtOpen
+    ) {
+      this.toast('文档已更新，请重新选择内容后编辑链接', 'info');
+      if (this.editor && !this.editor.isDestroyed) {
+        this.editor.commands.focus();
+      }
+      return;
+    }
+
+    const currentEditor = editor;
+    if (result.action === 'open') {
       currentEditor.commands.focus();
-      if (result && existing) await this.openLink(existing.href);
+      if (existing) await this.openLink(existing.href);
       return;
     }
     if (result.action === 'remove') {
-      if (imageOnlySelection) {
-        if (existing) {
-          currentEditor
-            .chain()
-            .focus()
-            .command(({ tr }) => {
-              tr.setSelection(selection);
-              return true;
-            })
-            .unsetLink()
-            .run();
-        } else {
-          currentEditor.commands.focus();
-        }
+      if (!existing) {
+        currentEditor.commands.focus();
         return;
       }
-      if (existing) {
+      if (coversImages && !empty) {
+        // Restore the exact NodeSelection / AllSelection / TextSelection that
+        // was validated above; only its link marks are removed.
         currentEditor
           .chain()
           .focus()
-          .setTextSelection({ from: existing.from, to: existing.to })
+          .command(({ tr }) => {
+            tr.setSelection(selection);
+            return true;
+          })
           .unsetLink()
           .run();
       } else {
-        currentEditor.commands.focus();
+        currentEditor
+          .chain()
+          .focus()
+          .setTextSelection(effectiveRange)
+          .unsetLink()
+          .run();
       }
       return;
     }
@@ -3813,33 +3848,39 @@ export class LullquillApp {
     }
 
     // The dialog trims its text field and substitutes the URL when it is
-    // empty, so comparing `text` with the raw selected text misjudges
-    // untouched selections with leading/trailing whitespace or image leaves.
-    // Prefer the explicit flag; older injected dialog results fall back to the
-    // previous comparison.
-    const originalText = existing ? existing.text : selectedText;
+    // empty, so comparing `text` with the raw initial text misjudges untouched
+    // selections with leading/trailing whitespace or image leaves. Prefer the
+    // explicit flag; older injected dialog results fall back to the comparison.
     const textEdited = typeof result.values.textEdited === 'boolean'
       ? result.values.textEdited
       : text !== originalText;
 
     if (imageOnlySelection) {
-      // Ignore the dialog's text field: restore the exact original selection
-      // (NodeSelection / TextSelection / AllSelection) and only touch the link
-      // marks of the images it covers, never their content.
-      currentEditor
-        .chain()
-        .focus()
-        .command(({ tr }) => {
-          tr.setSelection(selection);
-          return true;
-        })
-        .setLink({ href })
-        .run();
+      // The final range holds only images. Ignore the dialog's text field and
+      // only touch link marks, never node content. For an empty caret beside
+      // the active image link the effective range, not the caret, is selected.
+      if (empty) {
+        currentEditor
+          .chain()
+          .focus()
+          .setTextSelection(effectiveRange)
+          .setLink({ href })
+          .run();
+      } else {
+        currentEditor
+          .chain()
+          .focus()
+          .command(({ tr }) => {
+            tr.setSelection(selection);
+            return true;
+          })
+          .setLink({ href })
+          .run();
+      }
       this.scheduleTableUpdate();
       return;
     }
 
-    const range = existing ? { from: existing.from, to: existing.to } : { from, to };
     if (mixedImageSelection) {
       if (textEdited) {
         // Replacing a mixed text+image range would delete the images, so refuse
@@ -3849,24 +3890,41 @@ export class LullquillApp {
         return;
       }
       // Untouched text next to images keeps the original markup and only
-      // receives the link mark.
-      currentEditor
-        .chain()
-        .focus()
-        .setTextSelection({ from: range.from, to: range.to })
-        .setLink({ href })
-        .run();
+      // receives the link mark across the complete effective range.
+      if (empty) {
+        currentEditor
+          .chain()
+          .focus()
+          .setTextSelection(effectiveRange)
+          .setLink({ href })
+          .run();
+      } else {
+        currentEditor
+          .chain()
+          .focus()
+          .command(({ tr }) => {
+            tr.setSelection(selection);
+            return true;
+          })
+          .setLink({ href })
+          .run();
+      }
       this.scheduleTableUpdate();
       return;
     }
 
+    // No image is covered by the range from here on. Edits use the effective
+    // range captured above, never an active link that extends beyond it.
+    // Plain text keeps its original rule: rebuild the link text only when the
+    // submitted (trimmed) text differs from the original. `textEdited` would
+    // rebuild it after a whitespace-only edit and strip the existing marks.
     const keepMarkup = (existing !== null || !empty) && text === originalText;
 
     if (keepMarkup) {
       currentEditor
         .chain()
         .focus()
-        .setTextSelection({ from: range.from, to: range.to })
+        .setTextSelection(effectiveRange)
         .setLink({ href })
         .run();
     } else {
@@ -3879,7 +3937,7 @@ export class LullquillApp {
         .chain()
         .focus()
         .insertContentAt(
-          empty && !existing ? range.from : { from: range.from, to: range.to },
+          empty && !existing ? effectiveRange.from : { from: effectiveRange.from, to: effectiveRange.to },
           replacement,
         )
         .run();

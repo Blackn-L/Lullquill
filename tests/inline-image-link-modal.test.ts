@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Editor } from '@tiptap/core';
+import { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { AllSelection, NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { desktop } from '../src/bridge';
+import { createEditorExtensions } from '../src/editor/extensions';
 import { loadDialogs } from '../src/ui/lazy-dialogs';
 
 type AppRecord = Record<string, any>;
@@ -43,6 +45,9 @@ afterEach(() => {
   }
   appRoot?.remove();
   appRoot = null;
+  const invoke = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: ReturnType<typeof vi.fn> } })
+    .__TAURI_INTERNALS__?.invoke;
+  invoke?.mockReset();
   vi.restoreAllMocks();
 });
 
@@ -853,6 +858,337 @@ describe('混选链接弹窗的 textEdited 判定', () => {
   });
 });
 
+describe('链接弹窗按最终编辑范围处理图片', () => {
+  const oldHref = 'https://old.example';
+  const newHref = 'https://new.example';
+
+  function pressEditorKey(editor: Editor, key: string): void {
+    // ProseMirror's arrow bindings live in the view's keyCode-based capture handler.
+    const keyCode = key === 'ArrowRight' ? 39 : key === 'ArrowLeft' ? 37 : 0;
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    if (keyCode) {
+      Object.defineProperty(event, 'keyCode', { value: keyCode });
+      Object.defineProperty(event, 'which', { value: keyCode });
+    }
+    editor.view.dom.dispatchEvent(event);
+  }
+
+  function reopenedImages(markdown: string): Array<{ src: string; alt: string; marks: string[]; href: string | null }> {
+    const reopened = new Editor({
+      element: document.createElement('div'),
+      extensions: createEditorExtensions(),
+      content: markdown,
+      contentType: 'markdown',
+    });
+    try {
+      const images: Array<{ src: string; alt: string; marks: string[]; href: string | null }> = [];
+      reopened.state.doc.descendants(node => {
+        if (node.type.name !== 'image') return;
+        const link = node.marks.find(mark => mark.type.name === 'link');
+        images.push({
+          src: String(node.attrs.src), alt: String(node.attrs.alt),
+          marks: node.marks.map(mark => mark.type.name), href: link ? String(link.attrs.href) : null,
+        });
+      });
+      return images;
+    } finally {
+      reopened.destroy();
+    }
+  }
+
+  function inlineDetails(editor: Editor): Array<{ kind: string; href: string | null }> {
+    const result: Array<{ kind: string; href: string | null }> = [];
+    editor.state.doc.descendants(node => {
+      if (!node.isInline) return;
+      const link = node.marks.find(mark => mark.type.name === 'link');
+      result.push({
+        kind: node.isText ? node.text ?? '' : node.type.name,
+        href: link ? String(link.attrs.href) : null,
+      });
+    });
+    return result;
+  }
+
+  it.each([
+    ['右方向键', 'ArrowRight'],
+    ['左方向键', 'ArrowLeft'],
+  ])('单击链接图片后按%s打开弹窗只改地址：图片与链接都保留，保存重开一致', async (_directionName, key) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, `[![图](assets/a.png)](${oldHref})\n`);
+    selectImage(editor);
+    pressEditorKey(editor, key);
+    expect(editor.state.selection.empty).toBe(true);
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    expect(dialogInput('link-text').value).toBe('');
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a.png'] }] });
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: newHref }]);
+    const saved = mounted.session.getCurrentMarkdown();
+    expect(saved).toBe(`[![图](assets/a.png)](${newHref})\n`);
+    expect(reopenedImages(saved)).toEqual([{ src: 'assets/a.png', alt: '图', marks: ['link'], href: newHref }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('在链接图片后继续输入文字，再打开弹窗只改地址：图片和后续文字都保留并更新链接', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, `[![图](assets/a.png)](${oldHref})\n`);
+    selectImage(editor);
+    pressEditorKey(editor, 'ArrowRight');
+    editor.view.dispatch(editor.state.tr.insertText('后续'));
+    expect(editor.state.doc.textContent).toBe('后续');
+    expect(inlineDetails(editor)).toEqual([
+      { kind: 'image', href: oldHref },
+      { kind: '后续', href: oldHref },
+    ]);
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    expect(dialogInput('link-text').value).toContain('后续');
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(inlineDetails(editor)).toEqual([
+      { kind: 'image', href: newHref },
+      { kind: '后续', href: newHref },
+    ]);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: newHref }]);
+    const saved = mounted.session.getCurrentMarkdown();
+    expect(saved).toContain('![图](assets/a.png)');
+    expect(saved).toContain(newHref);
+    expect(saved).toContain('后续');
+    expect(saved).not.toContain(oldHref);
+    expect(reopenedImages(saved)).toEqual([{ src: 'assets/a.png', alt: '图', marks: ['link'], href: newHref }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('图文同一活动链接且光标在图片与文字之间：修改显示文字被拒绝并提示，文档不变', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const markdown = `[![图](assets/a.png) 乙](${oldHref})\n`;
+    setContent(editor, markdown);
+    const savedBefore = mounted.session.getCurrentMarkdown();
+    selectImage(editor);
+    pressEditorKey(editor, 'ArrowRight');
+    expect(editor.state.selection.empty).toBe(true);
+    const before = editor.state.doc.toJSON();
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    expect(dialogInput('link-text').value).toContain('乙');
+    await setField('link-text', '新的链接文字');
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(editor.state.doc.toJSON()).toEqual(before);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: oldHref }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(savedBefore);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it.each([
+    ['文字在前', `[T](${oldHref})[![图](assets/a.png)](${oldHref})\n`, 1, 2, 3],
+    ['图片在前', `[![图](assets/a.png)](${oldHref})[T](${oldHref})\n`, 2, 3, 1],
+  ])('%s：只选中文字修改地址，只更新文字链接，相邻图片保持原链接与内容', async (_order, markdown, textFrom, textTo, imagePos) => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, markdown);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: oldHref }]);
+    selectTextRange(editor, textFrom, textTo);
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(inlineDetails(editor)).toEqual([
+      imagePos === 1
+        ? { kind: 'image', href: oldHref }
+        : { kind: 'T', href: newHref },
+      imagePos === 1
+        ? { kind: 'T', href: newHref }
+        : { kind: 'image', href: oldHref },
+    ]);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: oldHref }]);
+    const saved = mounted.session.getCurrentMarkdown();
+    expect(saved).toBe(imagePos === 1
+      ? `[![图](assets/a.png)](${oldHref})[T](${newHref})\n`
+      : `[T](${newHref})[![图](assets/a.png)](${oldHref})\n`);
+    expect(reopenedImages(saved)).toEqual([{ src: 'assets/a.png', alt: '图', marks: ['link'], href: oldHref }]);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('从文字链接开始扩选到后面的普通图片：只改地址会覆盖完整选区，保存重开图片与标记完整', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, `[开始](${oldHref}) 中间 ![图](assets/a.png) 结尾\n`);
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    expect(dialogInput('link-href').value).toBe(oldHref);
+    await setField('link-href', newHref);
+    dialogButton('确定').click();
+    await pending;
+
+    expect(toast).not.toHaveBeenCalledWith('选区包含图片，无法替换为链接文字', 'info');
+    expect(inlineDetails(editor)).toEqual([
+      { kind: '开始 中间 ', href: newHref },
+      { kind: 'image', href: newHref },
+      { kind: ' 结尾', href: newHref },
+    ]);
+    expect(imageInfo(editor)).toEqual([{ src: 'assets/a.png', marks: ['link'], href: newHref }]);
+    const saved = mounted.session.getCurrentMarkdown();
+    expect(saved).toContain('开始');
+    expect(saved).toContain('中间');
+    expect(saved).toContain('结尾');
+    expect(saved).not.toContain(oldHref);
+    expect(reopenedImages(saved)).toEqual([{ src: 'assets/a.png', alt: '图', marks: ['link'], href: newHref }]);
+    const reopened = new Editor({
+      element: document.createElement('div'),
+      extensions: createEditorExtensions(),
+      content: saved,
+      contentType: 'markdown',
+    });
+    try {
+      const links = inlineDetails(reopened);
+      // Markdown cannot keep leading/trailing label spaces inside a link, so
+      // reopened layout spaces are plain text; every visible character and the
+      // image still carry the updated link.
+      expect(links.filter(item => item.kind !== 'image' && item.kind.trim() !== '').map(item => item.href)).toEqual([
+        newHref, newHref,
+      ]);
+      expect(links.filter(item => item.kind === 'image')).toEqual([{ kind: 'image', href: newHref }]);
+    } finally {
+      reopened.destroy();
+    }
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+});
+
+describe('链接弹窗等待期间文档被另存更新', () => {
+  const staleMessage = '文档已更新，请重新选择内容后编辑链接';
+
+  async function openWhileDelayedSaveRewritesImagePath(
+    initialMarkdown: string,
+  ): Promise<{ mounted: AppRecord; editor: Editor; pending: Promise<void> }> {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    const sourcePath = '/old/原稿.md';
+    const targetPath = '/new/副本.md';
+    const tab = mounted.workspace.active;
+    expect(tab).toBeTruthy();
+    Object.assign(tab, {
+      path: sourcePath, title: '原稿.md', baselineMarkdown: initialMarkdown,
+      diskFingerprint: 'original', isDirty: false, forceDirty: false,
+    });
+    Object.assign(mounted.state, {
+      path: sourcePath, title: '原稿.md', diskFingerprint: 'original', isDirty: false,
+    });
+    setContent(editor, initialMarkdown);
+    vi.spyOn(desktop, 'pickSaveFile').mockResolvedValue(targetPath);
+    vi.spyOn(desktop, 'fileStamp').mockResolvedValue({
+      path: targetPath, exists: false, size: null, fingerprint: null, modifiedMs: null,
+    });
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: ReturnType<typeof vi.fn> };
+    }).__TAURI_INTERNALS__;
+    let resolveWrite!: (value: unknown) => void;
+    const delayedWrite = new Promise(resolve => { resolveWrite = resolve; });
+    internals.invoke.mockImplementation((command: string) =>
+      command === 'write_markdown_with_images_checked' ? delayedWrite : Promise.resolve(undefined));
+    selectImage(editor);
+
+    const saving = mounted.saves.saveActive(true);
+    const copyButton = await vi.waitFor(() => {
+      const found = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+        .find(button => button.textContent === '连同图片另存');
+      expect(found).toBeInstanceOf(HTMLButtonElement);
+      return found!;
+    });
+    copyButton.click();
+    await vi.waitFor(() => {
+      expect(internals.invoke.mock.calls.some(call => call[0] === 'write_markdown_with_images_checked')).toBe(true);
+    });
+
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+    resolveWrite({
+      outcome: { status: 'written', path: targetPath, fingerprint: 'new' },
+      paths: { 'assets/a.png': 'assets/a-1.png' },
+    });
+    await expect(saving).resolves.toBe(true);
+    await vi.waitFor(() => {
+      expect(imageInfo(editor)).toEqual([expect.objectContaining({ src: 'assets/a-1.png' })]);
+    });
+    return { mounted, editor, pending };
+  }
+
+  it.each([
+    ['修改链接', 'modify', `[![图](assets/a.png)](https://old.example)\n`, true],
+    ['移除链接', 'remove', `[![图](assets/a.png)](https://old.example)\n`, true],
+    ['添加链接', 'add', '![图](assets/a.png)\n', false],
+  ] as const)('另存延迟返回并更新图片路径后确认%s：安全中止，不抛异常、不误改并明确提示', async (_label, action, markdown, linked) => {
+    const { mounted, editor, pending } = await openWhileDelayedSaveRewritesImagePath(markdown);
+    if (action === 'remove') {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain('移除链接');
+    } else {
+      expect(dialogInput('link-href').value).toBe(linked ? 'https://old.example' : '');
+      await setField('link-href', 'https://new.example');
+    }
+    const afterSaveDoc = editor.state.doc;
+    if (action === 'remove') dialogButton('移除链接').click();
+    else dialogButton('确定').click();
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(toast).toHaveBeenCalledWith(staleMessage, 'info');
+    expect(editor.state.doc).toBe(afterSaveDoc);
+    expect(shape(editor.state.doc)).toEqual({ doc: [{ paragraph: ['image:assets/a-1.png'] }] });
+    expect(imageInfo(editor)).toEqual([{
+      src: 'assets/a-1.png',
+      marks: linked ? ['link'] : [],
+      href: linked ? 'https://old.example' : null,
+    }]);
+    expect(mounted.session.getCurrentMarkdown()).toBe(
+      linked ? '[![图](assets/a-1.png)](https://old.example)\n' : '![图](assets/a-1.png)\n',
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('保存失败'), 'error');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('另存完成导致文档更新后取消弹窗：直接关闭，不提示文档已更新', async () => {
+    const { editor, pending } = await openWhileDelayedSaveRewritesImagePath(
+      `[![图](assets/a.png)](https://old.example)\n`,
+    );
+    const afterSaveDoc = editor.state.doc;
+    dialogButton('取消').click();
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(toast).not.toHaveBeenCalledWith(staleMessage, 'info');
+    expect(editor.state.doc).toBe(afterSaveDoc);
+    expect(imageInfo(editor)).toEqual([{
+      src: 'assets/a-1.png', marks: ['link'], href: 'https://old.example',
+    }]);
+  });
+});
+
 describe('图片段落转换为代码块的应用层提示', () => {
   const message = '包含图片的段落不能转换为代码块';
 
@@ -958,5 +1294,107 @@ describe('图片段落转换为代码块的应用层提示', () => {
     expect(toast).not.toHaveBeenCalled();
     expect(editor.state.doc.toJSON()).toEqual(before);
     expect(editor.state.doc.firstChild?.type.name).toBe(typeName);
+  });
+});
+
+describe('纯文字链接弹窗保持原有编辑行为', () => {
+  function textMarks(editor: Editor): string[][] {
+    const result: string[][] = [];
+    editor.state.doc.firstChild?.forEach(child => {
+      if (child.isText) result.push(child.marks.map(mark => mark.type.name).sort());
+    });
+    return result;
+  }
+
+  async function openLegacyInjected(mounted: AppRecord, values: Record<string, unknown>): Promise<void> {
+    const openLinkDialog = vi.fn((_host: unknown, _options: Record<string, any>) =>
+      Promise.resolve({ action: 'submit', values }));
+    vi.spyOn(mounted, 'dialogsOrNotify').mockResolvedValue({ openLinkDialog });
+    await startOpenLinkModal();
+    expect(openLinkDialog).toHaveBeenCalledTimes(1);
+  }
+
+  it('粗体文字：显示文字末尾追加空格后确定，保留粗体只加链接', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '**粗体文字**\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-text').value).toBe('粗体文字');
+    await setField('link-text', '粗体文字 ');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(mounted.session.getCurrentMarkdown()).toBe('[**粗体文字**](https://new.example)\n');
+    expect(textMarks(editor)).toEqual([['bold', 'link']]);
+  });
+
+  it('行内代码文字：显示文字开头追加空格后确定，保留代码标记（代码排斥链接，原有行为）', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '`代码文字`\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-text').value).toBe('代码文字');
+    await setField('link-text', ' 代码文字');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    // The code mark excludes every other mark, so setLink adds nothing. That is
+    // the pre-existing plain-text behaviour; only rebuilding the text (a real
+    // text edit) can carry a link, and it then drops the code mark.
+    expect(mounted.session.getCurrentMarkdown()).toBe('`代码文字`\n');
+    expect(textMarks(editor)).toEqual([['code']]);
+  });
+
+  it('已有的粗体链接：显示文字末尾追加空格并只改地址，保留粗体', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '[**粗体链接**](https://old.example)\n');
+    selectTextRange(editor, 1, editor.state.doc.content.size - 1);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-text').value).toBe('粗体链接');
+    expect(dialogInput('link-href').value).toBe('https://old.example');
+    await setField('link-text', '粗体链接 ');
+    await setField('link-href', 'https://new.example');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(mounted.session.getCurrentMarkdown()).toBe('[**粗体链接**](https://new.example)\n');
+    expect(textMarks(editor)).toEqual([['bold', 'link']]);
+  });
+
+  it('只选中空白并只填地址：仍按原语义替换成可见的网址链接文字', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '甲  乙\n');
+    selectTextRange(editor, 2, 4);
+    const pending = startOpenLinkModal();
+    await waitForLinkDialog();
+
+    expect(dialogInput('link-text').value).toBe('  ');
+    await setField('link-href', 'https://example.com/x');
+    dialogButton('确定').click();
+    await pending;
+
+    expect(mounted.session.getCurrentMarkdown()).toBe('甲[https://example.com/x](https://example.com/x)乙\n');
+  });
+
+  it('只选中空白时缺少 textEdited 的旧结果与真实弹窗结果一致', async () => {
+    const mounted = mountApp();
+    const editor = mounted.editor as Editor;
+    setContent(editor, '甲  乙\n');
+    selectTextRange(editor, 2, 4);
+    await openLegacyInjected(mounted, { text: 'https://example.com/x', href: 'https://example.com/x' });
+
+    expect(mounted.session.getCurrentMarkdown()).toBe('甲[https://example.com/x](https://example.com/x)乙\n');
   });
 });

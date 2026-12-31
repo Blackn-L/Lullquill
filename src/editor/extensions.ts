@@ -182,12 +182,21 @@ const MarkdownParagraph = Paragraph.extend({
       text = text.slice(3);
     }
     text = leadingHtml + text;
-    // A hard break at the very end of a paragraph cannot use the two-space
-    // form: the block serializer trims/joins it away and reopening loses the
-    // break. Inline HTML survives at the end of a block (as in headings).
-    const last = content?.[content.length - 1];
-    if (last?.type === 'hardBreak' && text.endsWith('  \n')) {
-      text = text.slice(0, -3) + '<br>';
+    // Hard breaks at the very end of a paragraph cannot use the two-space
+    // form: a physical newline there is trimmed or becomes a blank line on
+    // reopen, and with several breaks the final `<br>` would stand alone as a
+    // block-level HTML block. Count the whole trailing run and emit the same
+    // number of inline `<br>` tags in one pass, before TaskItem and other
+    // parent serializers indent continuation lines.
+    let trailingHardBreaks = 0;
+    for (let i = (content?.length ?? 0) - 1; i >= 0 && content?.[i]?.type === 'hardBreak'; i -= 1) {
+      trailingHardBreaks += 1;
+    }
+    if (trailingHardBreaks > 0) {
+      const trailing = '  \n'.repeat(trailingHardBreaks);
+      if (text.endsWith(trailing)) {
+        text = text.slice(0, -trailing.length) + '<br>'.repeat(trailingHardBreaks);
+      }
     }
     // Only escape automatic links and math in plain text. Real links, code
     // and formula nodes have already supplied their own Markdown delimiters.

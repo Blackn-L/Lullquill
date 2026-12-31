@@ -1523,6 +1523,92 @@ describe('仅含硬换行的段落往返', () => {
     );
   });
 
+  function hardBreaks(count: number): JSONContent[] {
+    return Array.from({ length: count }, () => ({ type: 'hardBreak' }));
+  }
+
+  it.each([1, 2, 3, 4])('普通文字后连续 %i 个段尾硬换行全部写为 <br>，保存重开结构一致且二次保存稳定', count => {
+    expectRoundTrip(
+      paragraph({ type: 'text', text: 'A' }, ...hardBreaks(count)),
+      'A' + '<br>'.repeat(count),
+    );
+  });
+
+  it.each([1, 2, 3, 4])('普通图片后连续 %i 个段尾硬换行全部写为 <br>，保存重开图片节点一致且二次保存稳定', count => {
+    expectRoundTrip(
+      paragraph({ type: 'image', attrs: { src: 'assets/a.png', alt: '图' } }, ...hardBreaks(count)),
+      '![图](assets/a.png)' + '<br>'.repeat(count),
+    );
+  });
+
+  it.each([1, 2, 3, 4])('链接图片后连续 %i 个段尾硬换行全部写为 <br>，保存重开链接与硬换行不丢且二次保存稳定', count => {
+    expectRoundTrip(
+      paragraph(
+        {
+          type: 'image',
+          attrs: { src: 'assets/a.png', alt: '图' },
+          marks: [{ type: 'link', attrs: { href: 'https://example.org' } }],
+        },
+        ...hardBreaks(count),
+      ),
+      '[![图](assets/a.png)](https://example.org)' + '<br>'.repeat(count),
+    );
+  });
+
+  it('同一段同时存在连续段首和段尾硬换行时分别写为 <br>，保存重开结构一致且二次保存稳定', () => {
+    expectRoundTrip(
+      paragraph(...hardBreaks(2), { type: 'text', text: '中间' }, ...hardBreaks(3)),
+      '<br><br>中间<br><br><br>',
+    );
+  });
+
+  it.each([1, 2, 3, 4])('无序列表项中连续 %i 个段尾硬换行保存重开不产生 preservedBlock 且二次保存稳定', count => {
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [{
+          type: 'bulletList',
+          content: [{ type: 'listItem', content: [
+            { type: 'paragraph', content: [{ type: 'text', text: '项' }, ...hardBreaks(count)] },
+          ] }],
+        }],
+      },
+      '- 项' + '<br>'.repeat(count),
+    );
+  });
+
+  it.each([1, 2, 3, 4])('有序列表项中连续 %i 个段尾硬换行保存重开不产生 preservedBlock 且二次保存稳定', count => {
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [{
+          type: 'orderedList',
+          content: [{ type: 'listItem', content: [
+            { type: 'paragraph', content: [{ type: 'text', text: '项' }, ...hardBreaks(count)] },
+          ] }],
+        }],
+      },
+      '1. 项' + '<br>'.repeat(count),
+    );
+  });
+
+  it.each([1, 2, 3, 4])('任务项中连续 %i 个段尾硬换行保存重开不产生 preservedBlock 且二次保存稳定', count => {
+    expectRoundTrip(
+      {
+        type: 'doc',
+        content: [{
+          type: 'taskList',
+          content: [{
+            type: 'taskItem',
+            attrs: { checked: false },
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: '任务' }, ...hardBreaks(count)] }],
+          }],
+        }],
+      },
+      '- [ ] 任务' + '<br>'.repeat(count),
+    );
+  });
+
   // TipTap's ordered-list and task-item tokenizers and marked's table cell splitter
   // trim item and cell edges with String.prototype.trim(), which removes a real U+00A0.
   // Protecting it during lexing changed emphasis, autolink and checkbox parsing, so
