@@ -19,13 +19,13 @@ export async function prepareTechnicalOutput(article: HTMLElement): Promise<void
     const pre = code.closest('pre');
     if (!pre) continue;
     try {
-      const canvas = await renderMermaid(code.textContent ?? '');
+      const canvas = await renderMermaid(code.textContent ?? '', 'white');
       const image = article.ownerDocument.createElement('img');
       const png = canvas.toDataURL('image/png');
       if (!png.startsWith('data:image/png;base64,')) continue;
       image.src = png;
       image.alt = 'Mermaid 图表';
-      image.style.cssText = 'display:block;max-width:100%;height:auto;margin:1em auto;background:white';
+      image.style.cssText = 'display:block;max-width:100%;height:auto;margin:1em auto';
       image.style.width = canvas.style.width;
       pre.replaceWith(image);
     } catch {

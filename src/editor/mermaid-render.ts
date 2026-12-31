@@ -30,7 +30,10 @@ function staticDrawing(svg: string, width: number, height: number): string {
   return new XMLSerializer().serializeToString(root);
 }
 
-async function rasterize({ svg, width, height }: RenderResult): Promise<HTMLCanvasElement> {
+async function rasterize(
+  { svg, width, height }: RenderResult,
+  background: 'transparent' | 'white',
+): Promise<HTMLCanvasElement> {
   if (!(width > 0 && height > 0 && width <= 16384 && height <= 16384)) {
     throw new Error('图表尺寸过大');
   }
@@ -44,12 +47,21 @@ async function rasterize({ svg, width, height }: RenderResult): Promise<HTMLCanv
   const image = new Image();
   image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(drawing);
   await image.decode();
+  // Print engines and card canvases consume the PNG pixels, not the CSS
+  // behind the preview. Flatten exported diagrams before encoding them.
+  if (background === 'white') {
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
   context.drawImage(image, 0, 0);
   canvas.style.width = width + 'px';
   return canvas;
 }
 
-export async function renderMermaid(source: string): Promise<HTMLCanvasElement> {
+export async function renderMermaid(
+  source: string,
+  background: 'transparent' | 'white' = 'transparent',
+): Promise<HTMLCanvasElement> {
   const { render } = await import('mermaid');
   const diagram = await render('lq-diagram', source, {
     config: {
@@ -62,5 +74,5 @@ export async function renderMermaid(source: string): Promise<HTMLCanvasElement> 
       limits: { maxNodes: 500, maxEdges: 500, maxSourceLength: 50_000, maxOutputLength: 2_000_000 },
     },
   });
-  return rasterize(diagram);
+  return rasterize(diagram, background);
 }
